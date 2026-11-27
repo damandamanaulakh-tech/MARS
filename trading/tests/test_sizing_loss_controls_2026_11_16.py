@@ -92,13 +92,28 @@ def test_economic_accounting_retains_excluded_losses_without_rewriting_ledger():
 
 
 def test_all_loss_guard_is_wired_to_momentum_scan(tmp_path,monkeypatch):
+    """The subject is that an all-loss momentum record REACHES the scan. What
+    the scan then does is the owner's switch since 2026-11-27 ("cap only,
+    never block"), so both consequences are asserted here: capped by default,
+    refused when the veto is on. Either way the guard is wired."""
     from trading.tests.test_measured_kelly_momentum_only_2026_10_05 import _fresh,_losers
     e=_fresh(tmp_path,monkeypatch,_losers(20,'nifty200_momentum'))
     cash=e.portfolio.cash
     e.scan()
-    assert 'UPP.NS' not in e.portfolio.positions
-    assert any(s['reason']=='measured_kelly_no_edge' for s in e.portfolio.last_scan_skipped)
-    assert e.portfolio.cash==cash
+    # live default: it buys, at the minimum ticket and no more
+    pos=e.portfolio.positions.get('UPP.NS')
+    assert pos is not None,'cap-only must let the pick through'
+    assert pos.qty*pos.entry_price<=e.cfg.position_slab_value+pos.entry_price
+    assert e.portfolio.cash<cash
+
+    # veto on: refused outright, not a rupee moved
+    e2=_fresh(tmp_path,monkeypatch,_losers(20,'nifty200_momentum'))
+    e2.cfg.measured_kelly_block_enabled=True
+    cash2=e2.portfolio.cash
+    e2.scan()
+    assert 'UPP.NS' not in e2.portfolio.positions
+    assert any(s['reason']=='measured_kelly_no_edge' for s in e2.portfolio.last_scan_skipped)
+    assert e2.portfolio.cash==cash2
 
 
 @pytest.mark.parametrize('heat,should_open',[(.01,False),(.03,True)])

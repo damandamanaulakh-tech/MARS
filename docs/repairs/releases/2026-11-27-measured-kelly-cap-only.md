@@ -118,3 +118,73 @@ The check still pools nothing — it reads momentum exits only, which is V1.3 an
 correct. The confidence ramp's 300-trade target is untouched: it is the number
 that made the veto self-sealing, but lowering it would be a fitted constant with
 no measurement behind it, and the owner's decision removed the need.
+
+## A regression this change introduced on an owner path, and its fix
+
+**Found by the full suite, not by the targeted run.** Pushing on three
+measured-Kelly test files was not enough: the full run came back **7 failed,
+4166 passed**, and four of those failures named a subsystem this change was
+never thought to touch.
+
+`engine.strategy_batch_request` is the **owner's dated paper batch**
+(`path = "owner_strategy_batch"`, an actor, an authorized IST date, market-hours
+gated). It carries one narrow, explicit authority:
+`override_measured_performance` — permission to act despite a bad measured
+record. Before this change that override was consulted inside the veto branch,
+and `_measured_kelly_cap` returned `None` for anything other than `ACTIVE`, so
+an authorized batch carried **no cap at all** and took its full segment size.
+
+With the veto off by default, two things broke:
+
+1. **The owner's authorized batch silently shrank** from its full segment size
+   to the ₹1,50,000 minimum ticket — the exact opposite of what the authority is
+   for. `test_execution_request_reprices_quantity_stop_costs_and_segment_budget`
+   expected qty **749** and got **375** (= ₹1.5 L ÷ ₹400.4). The owner's
+   decision was about the *scan* refusing entries; it never asked for a change
+   to an owner path, and "all backend must be intact" is a standing rule.
+2. **The authority record stopped reporting itself.** Because the override was
+   only reached inside the veto branch, `override.applied` stayed `False` and
+   the `measured_performance_override` evidence row was never written, even
+   though the batch really did proceed on a no-edge reading. The owner's record
+   of having overridden anything disappeared.
+
+**Fix.** The override is now consulted whenever the reading has no edge and the
+pick is not Ocean, whichever policy is live — it lifts the no-edge
+*consequence*, which is the veto when the switch is on and the minimum-ticket
+cap when it is off. The refusal happens only when `mk_vetoes` and no authorized
+override is present. At the sizing site, an authorized override on a no-edge
+reading skips the cap, restoring the pre-change size exactly. An `ACTIVE`
+reading still caps, because `block_new_entries` is `False` there — already
+pinned by `test_positive_performance_size_cap_survives_override_authority`.
+
+Pinned by `test_authority_lifts_the_cap_only_minimum_ticket_too`, **verified to
+fail on 2e96428** (the commit that carried the regression).
+
+### The other three failures, and what each one's subject really was
+
+None was a fault; each pinned the veto as unconditional. Where the veto *is* the
+subject it is now switched on explicitly; where it was only the probe, the test
+asserts the live cap-only behaviour too, which is the sharper check because it
+is what the owner actually runs:
+
+* `test_without_explicit_override_the_same_batch_remains_blocked` — subject: the
+  override must be asked for. Veto switched on; without it there is no refusal
+  for an override to be required against.
+* `test_context_is_released_after_exception` — subject: the thread-local
+  authority is released even when the body raises. Veto switched on to keep the
+  probe sharp: a leaked authority would let the pick through.
+* `test_all_loss_guard_is_wired_to_momentum_scan` and the two `/risk` page
+  tests — now assert **both** policies: capped by default, refused with the veto
+  on. The page test gained a `veto=` argument, because a headline reading
+  BLOCKED on a day the scan is buying is the lying-screen class.
+* `test_negative_measured_edge_is_overridden_once_with_failed_gate_preserved` —
+  its first half passes unchanged under cap-only (the override is still recorded
+  with the gate still FAILED). Only its tail asserted a refusal; it now checks
+  non-persistence by the pick dropping back to the minimum ticket, then confirms
+  the outright refusal with the veto switched on.
+
+**Lesson, and it is one already written in this file's own history: run the FULL
+suite before pushing a change to a shared money-path function.** I pushed on a
+targeted run plus three files, exactly the mistake recorded on 2026-11-27 for
+the XR-060 panel gate, and the full suite named a consequence on an owner path
+that no targeted run would have reached.

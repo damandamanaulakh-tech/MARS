@@ -5048,7 +5048,7 @@
     "source_severity": "HIGH",
     "source_status": "OWNER REQUEST 2026-11-27",
     "updated_state": "FIX_LOCAL_TESTED_DEPLOYMENT_HOLD_RUNTIME_PENDING",
-    "review_note": "SHAPE CHANGE TO STATE PLAINLY: while the record shows no edge every momentum pick opens at exactly Rs 1,50,000 rather than its score-sized amount, so momentum's 30% share of the Rs 5 crore book admits ~100 minimum-size positions instead of a handful of large ones - many small bets rather than few big ones - until enough exits accumulate to size them again. The 222 ceiling and every other can_open gate still apply. An ACTIVE reading behaves exactly as before. A cap of zero would be a veto wearing a cap's clothes, so the floor is the slab.",
+    "review_note": "SHAPE CHANGE TO STATE PLAINLY: while the record shows no edge every momentum pick opens at exactly Rs 1,50,000 rather than its score-sized amount, so momentum's 30% share of the Rs 5 crore book admits ~100 minimum-size positions instead of a handful of large ones - many small bets rather than few big ones - until enough exits accumulate to size them again. The 222 ceiling and every other can_open gate still apply. An ACTIVE reading behaves exactly as before. A cap of zero would be a veto wearing a cap's clothes, so the floor is the slab. REGRESSION FOUND BY THE FULL SUITE AND FIXED IN THE SAME CHANGE (7 failed / 4166 passed on the first full run): the new minimum-ticket cap also landed on engine.strategy_batch_request, the OWNER's dated paper batch, so a batch holding an authorized override_measured_performance shrank from its full segment size to Rs 1.5 lakh (qty 749 -> 375) and its override stopped recording as applied. Before the change _measured_kelly_cap returned None off ACTIVE, so an authorized batch carried no cap at all. The override is now consulted whichever policy is live and lifts the no-edge consequence (veto when on, cap when off); an ACTIVE reading still caps. Pinned by test_authority_lifts_the_cap_only_minimum_ticket_too, verified to fail on 2e96428. The owner's decision was about the SCAN refusing entries and never asked for a change to an owner path.",
     "draft_state": "BUILT",
     "proposed_fix": "cfg.measured_kelly_block_enabled (new, default False) gates the refusal only; _measured_kelly_cap returns the minimum ticket on NO_POSITIVE_EDGE; the journal names the policy that ran (MEASURED_KELLY_NO_EDGE policy=cap_only vs MEASURED_KELLY_BLOCKED policy=block, both taught to why_no_buy and market_panels); /risk prints an amber CAPPED headline; the Den drops its blocked copy unless the switch is on; Settings row \"Measured Kelly Veto On (1/0)\".",
     "effort": "S",
@@ -5062,7 +5062,7 @@
     "workflow": "FIX_LOCAL_TESTED_DEPLOYMENT_HOLD_RUNTIME_PENDING",
     "assignee": "Claude",
     "fix_commit": null,
-    "test_result": "trading/tests/test_measured_kelly_cap_only_2026_11_27.py 12 passed; the three repointed files pass (33 passed across the three measured-Kelly files)",
+    "test_result": "Full local suite on the fix: see the release record. First full run on 2e96428 was 7 failed / 4166 passed - four of them named the owner strategy-batch path (a real regression, fixed) and three pinned the veto as unconditional (subjects preserved; veto switched on where it IS the subject, both policies asserted where it was only the probe).",
     "deployment_revision": null,
     "source_sheet": null,
     "source_row": null

@@ -1288,7 +1288,7 @@ class TradingEngine:
                        else "" if mk is None or not mk.block_new_entries
                        else "No measured edge — entry refused (veto on)" if mk_vetoes
                        else "No measured edge — size capped at the minimum ticket, entry not refused (owner 2026-11-27)")
-                if (mk is not None and mk.block_new_entries and mk_vetoes
+                if (mk is not None and mk.block_new_entries
                         and not pick.get("ocean")):
                     authority = self._active_strategy_batch()
                     if authority and authority["override"]["authorized"]:
@@ -1299,11 +1299,18 @@ class TradingEngine:
                             continue
                         # The observed gate remains FAILED. Authority is a
                         # separate fact; never rewrite a loss as an edge.
+                        # Consulted whichever policy is live: the owner's dated
+                        # authority lifts the no-edge CONSEQUENCE, which is the
+                        # veto when the switch is on and the minimum-ticket cap
+                        # when it is off. Before 2026-11-27 a no-edge reading
+                        # carried no cap at all (_measured_kelly_cap returned
+                        # None off ACTIVE), so an authorized batch took its full
+                        # segment size - that size is preserved below.
                         d["strategy_batch"]["override"]["applied"] = True
                         de.put(d, "measured_performance_override", copy.deepcopy(d["strategy_batch"]),
-                               "Owner-authorized dated exception to measured-performance entry veto only",
+                               "Owner-authorized dated exception to the measured-performance entry veto and size cap only",
                                passed=True)
-                    else:
+                    elif mk_vetoes:
                         skipped.append({"ticker": pick["ticker"],
                                         "reason": "measured_kelly_no_edge"})
                         continue
@@ -1577,7 +1584,19 @@ class TradingEngine:
                 else:
                     notional_arg = (kelly_notional_rs
                                     if size_diag.get("mode") != "fixed" else None)
-                    cap_rs = self._measured_kelly_cap(mk, cfg, current_eq)
+                    # An owner batch holding a dated, authorized
+                    # measured-performance override takes the size it would
+                    # have taken before 2026-11-27, when a no-edge reading
+                    # carried no cap: the authority lifts the no-edge
+                    # consequence. An ACTIVE reading still caps, because
+                    # block_new_entries is False there (pinned by
+                    # test_positive_performance_size_cap_survives_override_authority).
+                    _mk_auth = self._active_strategy_batch()
+                    if (mk is not None and mk.block_new_entries and _mk_auth
+                            and _mk_auth["override"]["authorized"]):
+                        cap_rs = None
+                    else:
+                        cap_rs = self._measured_kelly_cap(mk, cfg, current_eq)
                     if cap_rs is not None:
                         want = (notional_arg if notional_arg is not None
                                 else float(cfg.position_notional()))

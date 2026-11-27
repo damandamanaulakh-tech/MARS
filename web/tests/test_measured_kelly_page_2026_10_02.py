@@ -37,10 +37,16 @@ def test_the_page_counts_other_categories_exits_separately():
     assert "+ 30 other categories" in card
 
 
-def _page(trades):
+def _page(trades, veto=False):
+    """veto=True renders the pre-2026-11-27 policy. The owner's decision of
+    that day ("cap only, never block") made the refusal opt-in, so the card's
+    headline depends on the switch and both readings need covering."""
     p = state.portfolio()
+    cfg = state.cfg()
     saved = list(p.trades)
+    saved_veto = getattr(cfg, "measured_kelly_block_enabled", False)
     p.trades = list(trades)
+    cfg.measured_kelly_block_enabled = bool(veto)
     try:
         c = TestClient(app)
         r = c.post("/login", data={"email": "owner@sourceborn.in",
@@ -51,13 +57,25 @@ def _page(trades):
         return r.text
     finally:
         p.trades = saved
+        cfg.measured_kelly_block_enabled = saved_veto
 
 
-def test_a_no_edge_book_says_entries_are_blocked():
-    html = _page([_t(i, 0.02, "TAKE_PROFIT") for i in range(10)]
-                 + [_t(50 + i, -0.05, "STOP_LOSS") for i in range(30)])
+def test_a_no_edge_book_reports_the_policy_that_is_live():
+    """Owner 2026-11-27, "cap only, never block": the card must say what will
+    actually happen. A headline reading BLOCKED on a day the scan is buying is
+    the lying-screen class, so the wording follows the switch."""
+    trades = ([_t(i, 0.02, "TAKE_PROFIT") for i in range(10)]
+              + [_t(50 + i, -0.05, "STOP_LOSS") for i in range(30)])
+    html = _page(trades)
     assert "measured_kelly_marker" in html
-    assert "NEW SCAN ENTRIES BLOCKED" in html
+    card = html.split("measured_kelly_marker")[1].split("IFR OVERLAY")[0]
+    assert "NO MEASURED EDGE" in card
+    assert "NOT BLOCKED" in card, card[:400]
+    assert "NEW SCAN ENTRIES BLOCKED" not in card
+
+    vetoed = _page(trades, veto=True).split(
+        "measured_kelly_marker")[1].split("IFR OVERLAY")[0]
+    assert "NEW SCAN ENTRIES BLOCKED" in vetoed
 
 
 def test_an_edge_book_shows_the_cap():
@@ -74,9 +92,14 @@ def test_a_thin_book_says_no_cap_no_block():
     assert "All recorded exits in this category" in card and "40 net losses" in card
 
 
-def test_all_loss_strategy_sample_blocks_but_empty_sample_is_unknown():
-    html = _page([_t(i, -0.05, "STOP_LOSS") for i in range(20)])
-    assert "NEW SCAN ENTRIES BLOCKED" in html and "no net wins" in html
+def test_all_loss_strategy_sample_caps_or_blocks_but_empty_sample_is_unknown():
+    losers = [_t(i, -0.05, "STOP_LOSS") for i in range(20)]
+    card = _page(losers).split("measured_kelly_marker")[1].split("IFR OVERLAY")[0]
+    # live policy since 2026-11-27: capped, not refused - and still honest
+    # that there is no measured edge behind it
+    assert "NOT BLOCKED" in card and "no net wins" in card
+    assert "NEW SCAN ENTRIES BLOCKED" not in card
+    assert "NEW SCAN ENTRIES BLOCKED" in _page(losers, veto=True)
     html = _page([])
     card = html.split("measured_kelly_marker")[1].split("IFR OVERLAY")[0]
     assert "MEASURED EDGE UNKNOWN" in card and "NEW SCAN ENTRIES BLOCKED" not in card
