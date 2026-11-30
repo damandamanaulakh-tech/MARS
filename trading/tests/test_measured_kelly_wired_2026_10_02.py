@@ -10,6 +10,7 @@ switched on in config, but nothing called it. Now the 09:20 scan reads it:
 """
 from __future__ import annotations
 
+import pathlib
 from datetime import datetime
 
 import pytest
@@ -142,14 +143,45 @@ def test_rotation_never_sells_for_a_blocked_pick(tmp_path, monkeypatch):
     assert not [t for t in e.portfolio.trades if t.reason == "ROTATION_EXIT"]
 
 
-def test_the_scan_calls_the_check():
-    """Guards against the F-9 state returning: switched on, never called."""
+def _attrs(fn):
     import ast
     import inspect
+    return {n.attr for n in ast.walk(ast.parse(inspect.getsource(fn).lstrip()))
+            if isinstance(n, ast.Attribute)}
+
+
+def test_the_scan_calls_the_check():
+    """Guards against the F-9 state returning: switched on, never called.
+
+    UPDATED 2026-11-30: the cap moved behind `_measured_kelly_cap_for` so the
+    sizing site and the rotation shortfall share ONE rule (they had drifted:
+    rotation sized the need on the uncapped ticket). This pin follows that one
+    hop instead of pinning the old name, and asserts the hop really does end
+    at the cap - otherwise it would pass on an indirection that caps nothing.
+    """
     from trading import engine
-    tree = ast.parse(inspect.getsource(engine.TradingEngine.scan).lstrip())
-    names = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
-    assert "_measured_kelly" in names and "_measured_kelly_cap" in names
+    scan_names = _attrs(engine.TradingEngine.scan)
+    assert "_measured_kelly" in scan_names
+    assert ("_measured_kelly_cap" in scan_names
+            or "_measured_kelly_cap_for" in scan_names), scan_names
+    if "_measured_kelly_cap" not in scan_names:
+        assert "_measured_kelly_cap" in _attrs(
+            engine.TradingEngine._measured_kelly_cap_for), (
+            "the sizing site reaches a cap helper that never calls the cap")
+
+
+def test_the_sizing_site_and_rotation_share_one_cap_rule():
+    """They disagreed until 2026-11-30, and the disagreement was the defect:
+    rotation decided how much held capital to SELL from the uncapped score
+    ticket while the buy spent the capped floor. Exactly two callers, so they
+    cannot drift apart again - the _sticky_regime_brake precedent."""
+    import re
+    from trading import engine as _e
+    src = pathlib.Path(_e.__file__).read_text()
+    body = "\n".join(l for l in src.splitlines()
+                     if not l.lstrip().startswith("#"))
+    calls = re.findall(r"self\._measured_kelly_cap_for\(", body)
+    assert len(calls) == 2, f"expected 2 call sites, found {len(calls)}"
 
 
 def test_a_target_exit_is_not_clipped_as_an_outlier():

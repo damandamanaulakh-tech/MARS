@@ -285,3 +285,37 @@ the limit, and no completeness critic ran. The "~100 positions" figure in this
 record is therefore **still unverified**, and Correction 2 already shows the
 per-position size is ≥ ₹1.5 lakh rather than exactly it, so that count is an
 upper bound at best.
+
+## OWNER DECISION on the rotation consequence, 2026-11-30: "Allow it, as it works now"
+
+They were shown the reproduced measurement first — `e6634c8` sold nothing and
+bought nothing at cash ₹5,00,000; cap-only sells a near-target winner and opens
+the capped buy — together with the costs it books and the stretch to target it
+gives up, and with two narrower options offered (stand rotation down in the
+no-edge state, or cap it at one sale per new buy). They chose to keep the
+behaviour as built.
+
+So **no code changed for this**: rotation behaves the same whether or not the
+momentum record shows a measured edge, and a held winner at ≥90% of its target
+may be sold to fund a buy capped at the minimum ticket. Their decision, their
+book, with the evidence in front of them — recorded here so no later session
+"fixes" it back. `measured_kelly_block_enabled = 1` still reverses both halves.
+
+The test that pins it keeps its veto-on arm, so the alternative stays
+exercised and the switch's effect stays honest.
+
+## Also decided 2026-11-30: the split bug goes in its own PR
+
+`corporate_actions.apply_to_position` never restates the per-share rupee fields
+inside `pos.val_target`, so after a split the monthly re-mark pushes a held
+position's target back to its pre-split level. Verified by hand, left out of
+this change at the owner's choice ("its own PR, after this one").
+
+## One more thing the owner should know about "never block"
+
+Cap-only removes the **edge-based** refusal, not every refusal. When the
+rounded-up minimum ticket cannot fit `hard_room`, sector capital, heat or cash,
+`can_open` still returns `below_min_value_150000` and the pick does not open —
+see Correction 2. The skip reason is simply no longer `measured_kelly_no_edge`,
+which makes it harder to attribute on the Risk page. Surfacing that attribution
+is cheap and is **not** built here; it was offered.
