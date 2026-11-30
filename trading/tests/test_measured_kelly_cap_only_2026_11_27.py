@@ -26,6 +26,9 @@ unconditional.
 """
 from __future__ import annotations
 
+import ast
+import math
+import pathlib
 from datetime import datetime
 
 from trading.config import Config
@@ -101,14 +104,41 @@ def test_the_nine_trade_reading_that_stopped_the_live_book_now_buys(
     assert "UPP.NS" in e.portfolio.positions
 
 
-def test_the_capped_entry_opens_at_the_minimum_ticket(tmp_path, monkeypatch):
+def test_the_capped_entry_opens_at_or_just_above_the_minimum_ticket(
+        tmp_path, monkeypatch):
+    """CORRECTED 2026-11-30 after an adversarial read. My first version allowed
+    a notional BELOW the slab, which cannot happen, and I described the result
+    to the owner as "exactly Rs 1,50,000", which is wrong.
+
+    risk.can_open rounds the quantity UP to the minimum ticket in whole shares
+    (risk.py:337-344) and tests it against `hard_room`, which is deliberately
+    built WITHOUT per_stock_cap (risk.py:209). So the cap is a floor the buy
+    meets or exceeds, never a ceiling it respects exactly: the overshoot is
+    under one share's price, which is small on a mid-priced name and large on
+    an expensive one. See the MRF-scale case below.
+    """
     e = _fresh(tmp_path, monkeypatch, _no_edge())
     e.scan()
     pos = e.portfolio.positions["UPP.NS"]
     notional = pos.qty * pos.entry_price
     slab = e.cfg.position_slab_value
-    # one whole share of slack either side: the slab is rounded to shares
-    assert slab - pos.entry_price <= notional <= slab + pos.entry_price, notional
+    assert notional >= slab, (notional, slab)          # never smaller
+    assert notional < slab + pos.entry_price, notional  # under one share over
+    assert pos.qty == math.ceil(slab / pos.entry_price)
+
+
+def test_the_cap_is_a_floor_in_whole_shares_not_an_exact_amount():
+    """The arithmetic the owner-facing wording has to respect. On a share
+    priced near the minimum ticket the rounded-up quantity is TWO shares, so
+    the opened notional is close to twice the cap - MRF trades around this
+    level and is in the live universe."""
+    slab = 1_50_000.0
+    for price, want_qty in ((2_287.0, 66), (12_000.0, 13), (1_45_000.0, 2)):
+        qty = math.ceil(slab / price)
+        assert qty == want_qty, (price, qty)
+        assert qty * price >= slab
+    # the expensive case really is ~2x the cap, not a rounding crumb
+    assert math.ceil(slab / 1_45_000.0) * 1_45_000.0 == 2_90_000.0
 
 
 def test_the_veto_switched_on_refuses_exactly_as_before(tmp_path, monkeypatch):
@@ -187,6 +217,72 @@ def test_the_reading_itself_never_claims_the_entry_was_blocked(tmp_path,
     allloss = measure([_trade(i, -0.05) for i in range(12)],
                       fraction=0.29, category=MOM)
     assert "blocked" not in allloss.note.lower(), allloss.note
+
+
+def test_cap_only_lets_rotation_sell_a_winner_the_veto_had_protected(
+        tmp_path, monkeypatch):
+    """THE EXIT-SIDE CONSEQUENCE OF AN ENTRY-SIDE DECISION. Found by an
+    adversarial read on 2026-11-30 and reproduced against e6634c8.
+
+    Before the decision a no-edge reading refused every momentum pick, so the
+    gate pass produced nothing, `_rotation_exits` got an empty list and
+    returned at `if not fresh` - rotation was INERT. Cap-only lets the picks
+    through, so rotation runs: with the momentum category share short, it sells
+    a held near-target winner (a real ClosedTrade, round-trip costs, the last
+    stretch to target given up) to make room for a buy capped at the MINIMUM
+    ticket. The owner's card said "never block a buy"; it did not say "sell a
+    winner to fund the smallest bet the engine can place".
+
+    Measured at cash Rs 5,00,000 on the repo's own _scan_engine fixture:
+      e6634c8   sold nothing, bought nothing, kept OLD.NS
+      cap-only  sold OLD.NS, opened UPP.NS at ~Rs 1,50,000
+    This test pins that difference so it cannot change unnoticed, and the
+    veto-on arm shows the owner's switch restores the old behaviour exactly.
+    """
+    from trading.tests.test_audit_s4_s9_2026_10_02 import _scan_engine
+
+    e = _scan_engine(tmp_path, monkeypatch, event=None)
+    e.portfolio.trades = _no_edge()
+    e.portfolio.cash = 5_00_000.0
+    assert e.cfg.measured_kelly_block_enabled is False, 'live default'
+    e.scan()
+    sold = [t.ticker for t in e.portfolio.trades if t.reason == 'ROTATION_EXIT']
+    assert sold == ['OLD.NS'], sold
+    assert 'OLD.NS' not in e.portfolio.positions
+    opened = e.portfolio.positions['UPP.NS']
+    assert opened.qty * opened.entry_price >= e.cfg.position_slab_value
+
+    # the owner's switch puts the winner back out of reach
+    v = _scan_engine(tmp_path, monkeypatch, event=None)
+    v.portfolio.trades = _no_edge()
+    v.portfolio.cash = 5_00_000.0
+    v.cfg.measured_kelly_block_enabled = True
+    v.scan()
+    assert not [t for t in v.portfolio.trades if t.reason == 'ROTATION_EXIT']
+    assert 'OLD.NS' in v.portfolio.positions
+    assert 'UPP.NS' not in v.portfolio.positions
+
+
+def test_the_replay_measures_the_policy_that_actually_runs():
+    """trading/backtest.py had its own ungated copy of the veto - a bare
+    `return` that abandons a whole simulated day's entries. Live capped while
+    the replay still vetoed, so every momentum study would have measured a
+    policy the engine no longer runs (the repo's documented "THE BACKTEST IS
+    NOT TESTING THE APP" class). It now reads the same switch."""
+    import ast as _ast
+    src = pathlib.Path('trading/backtest.py').read_text()
+    tree = _ast.parse(src)
+    found = []
+    for node in _ast.walk(tree):
+        if not isinstance(node, _ast.If):
+            continue
+        test = _ast.unparse(node.test)
+        if 'block_new_entries' in test:
+            found.append(test)
+    assert found, 'the replay no longer reads the no-edge verdict at all'
+    for test in found:
+        assert 'measured_kelly_block_enabled' in test, (
+            'the replay vetoes on a switch the live scan does not read: ' + test)
 
 
 # --------------------------------------------------------------- the cap

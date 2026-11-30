@@ -545,7 +545,16 @@ def _try_open_positions(
     from .sizing import position_notional_for
     sizing_engine = TradingEngine(cfg, portfolio)
     mk = sizing_engine._measured_kelly(pd.Timestamp(next_date).to_pydatetime())
-    if mk is not None and mk.block_new_entries:
+    # OWNER 2026-11-27 "cap only, never block". This veto must read the same
+    # switch the live scan reads, or the replay measures a policy the engine no
+    # longer runs: a bare return here abandons the WHOLE day's entries, so a
+    # momentum replay would silently stop buying for whole simulated days and
+    # understate deployment - the measured shape of the 2026-09-12 divergence,
+    # where the return ratio tracked the deployment ratio at 0.27. With the
+    # switch off the no-edge reading falls through to the cap below, which is
+    # what live does.
+    if (mk is not None and mk.block_new_entries
+            and bool(getattr(cfg, "measured_kelly_block_enabled", False))):
         return
     for pick in ranked:
         ticker = pick["ticker"]

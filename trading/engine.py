@@ -1507,7 +1507,8 @@ class TradingEngine:
                 cleared = []
         try:
             rotated_out = [] if side_pass else self._rotation_exits(
-                cleared, now, entries_blocked=entries_blocked, history=history)
+                cleared, now, entries_blocked=entries_blocked, history=history,
+                mk=mk)
         except Exception as e:
             log.exception("rotation exits failed — picks proceed on cash as-is: %s", e)
             rotated_out = []
@@ -1591,12 +1592,7 @@ class TradingEngine:
                     # consequence. An ACTIVE reading still caps, because
                     # block_new_entries is False there (pinned by
                     # test_positive_performance_size_cap_survives_override_authority).
-                    _mk_auth = self._active_strategy_batch()
-                    if (mk is not None and mk.block_new_entries and _mk_auth
-                            and _mk_auth["override"]["authorized"]):
-                        cap_rs = None
-                    else:
-                        cap_rs = self._measured_kelly_cap(mk, cfg, current_eq)
+                    cap_rs = self._measured_kelly_cap_for(mk, cfg, current_eq)
                     if cap_rs is not None:
                         want = (notional_arg if notional_arg is not None
                                 else float(cfg.position_notional()))
@@ -3252,7 +3248,7 @@ class TradingEngine:
     def _rotation_exits(self, picks: list, now: datetime,
                         entries_blocked: bool = False,
                         history: Optional[dict] = None, *,
-                        _reserved_cash: float = 0.0) -> list:
+                        _reserved_cash: float = 0.0, mk=None) -> list:
         """OWNER ORDER 2026-09-04 ("skipper exit suggestion is there but not
         executed — make it happen"): the F6 rotation suggester EXECUTES.
 
@@ -3423,8 +3419,12 @@ class TradingEngine:
         def _ticket(pk: dict) -> float:
             if pk.get("ocean"):
                 return float(getattr(cfg, "ocean_position_value", 0) or 0)
-            return float(position_notional_for(
+            want = float(position_notional_for(
                 cfg, eq, score=pk.get("score"), close=_close_of(pk))[0] or 0)
+            # Size the need on what the buy will really spend, not on the
+            # score ticket it would have taken with a measured edge.
+            cap = self._measured_kelly_cap_for(mk, cfg, eq)
+            return min(want, cap) if cap is not None else want
 
         # (b) the owner's cash trigger.
         cash_floor = float(getattr(cfg, "rotation_cash_trigger_pct", 0.05) or 0.0)
@@ -3446,7 +3446,7 @@ class TradingEngine:
                 for category, group in groups.items():
                     rotated.extend(self._rotation_exits(group, now,
                         entries_blocked=entries_blocked, history=history,
-                        _reserved_cash=reserved))
+                        _reserved_cash=reserved, mk=mk))
                     current_eq = self.portfolio.cash + sum(
                         float(p.qty) * float(p.entry_price)
                         for p in self.portfolio.positions.values())
@@ -4069,6 +4069,23 @@ class TradingEngine:
                                      "entry is capped at the minimum ticket "
                                      "until the record shows an edge.")})
         return r
+
+    def _measured_kelly_cap_for(self, mk, cfg, equity: float):
+        """The cap a new entry will ACTUALLY face, owner override included.
+
+        ONE rule for the two places that must agree: the sizing site, which
+        caps the buy, and the rotation shortfall, which decides how much held
+        capital to sell to fund it. When they disagreed (2026-11-27, found by
+        an adversarial read of the cap-only change) rotation sized the need on
+        the UNCAPPED score ticket - Rs 6-25 lakh for a strong score - while the
+        buy spent only the Rs 1.5 lakh floor, so it could sell several
+        near-target winners to free cash the capped entries could never use.
+        """
+        auth = self._active_strategy_batch()
+        if (mk is not None and mk.block_new_entries and auth
+                and auth["override"]["authorized"]):
+            return None
+        return self._measured_kelly_cap(mk, cfg, equity)
 
     @staticmethod
     def _measured_kelly_cap(mk, cfg, equity: float):

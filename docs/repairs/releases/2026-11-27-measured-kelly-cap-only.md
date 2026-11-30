@@ -188,3 +188,100 @@ suite before pushing a change to a shared money-path function.** I pushed on a
 targeted run plus three files, exactly the mistake recorded on 2026-11-27 for
 the XR-060 panel gate, and the full suite named a consequence on an owner path
 that no targeted run would have reached.
+
+## What an adversarial read found afterwards (2026-11-30), and two corrections
+
+13 refuters were set on this change's own claims, one per claim, each told to
+disprove it. **The pass was cut short by a weekly usage limit: 9 of 17 agents
+died, including all four verifiers and the completeness critic.** Its summary
+therefore returned `confirmed_problems: []`, which is an artifact of the
+verifiers never running, not a clean bill of health. Four refutations were left
+unverified, three claims were never attacked, and nothing played the
+completeness critic. **Every finding below was then checked by hand against the
+code, and the two behavioural ones were reproduced by running the real engine
+against `e6634c8`** — that is the evidence, not the agents' say-so.
+
+### CORRECTION 1 — "exits are untouched" was wrong, and the reason is the point
+
+The exit CODE is untouched: nothing in `exits.py`, `danger.py`, `targets.py` or
+the drawdown governor changed, and none of them reads the switch or the Kelly
+reading. But **a held position can now be sold where it could not before**, and
+it follows from the entry-side decision.
+
+Before, a no-edge reading refused every momentum pick, so the gate pass produced
+nothing, `_rotation_exits` received an empty list and returned at `if not fresh`
+— **rotation was inert.** Cap-only lets the picks through, so rotation runs.
+
+Reproduced on the repo's own `_scan_engine` fixture at cash ₹5,00,000:
+
+| | sold | bought |
+|---|---|---|
+| `e6634c8` (veto always on) | nothing | nothing |
+| cap-only (shipped default) | **OLD.NS**, a near-target winner | UPP.NS at ₹1,50,007 |
+
+So a held winner at ≥90% of its target is closed at market — a real
+`ClosedTrade`, round-trip costs paid, the last stretch to target given up — to
+free category-share room for a buy capped at the **minimum** ticket. The owner's
+card said "never block a buy"; it did not say "sell a winner to fund the
+smallest bet the engine can place". **That is an owner decision and is put to
+them, not decided here.** `measured_kelly_block_enabled = 1` restores the old
+behaviour on both counts. Pinned by
+`test_cap_only_lets_rotation_sell_a_winner_the_veto_had_protected`.
+
+### CORRECTION 2 — "exactly ₹1,50,000" was wrong
+
+`risk.can_open` rounds the quantity **UP** to the minimum ticket in whole shares
+(`risk.py:337-344`) and tests it against `hard_room`, which is deliberately
+built **without** `per_stock_cap` (`risk.py:209`, "the money that may not be
+exceeded, whatever the rounding below does"). So the measured-Kelly cap is a
+**floor the buy meets or exceeds, not a ceiling it respects**:
+
+* ₹2,287 share → 66 shares → ₹1,50,942 (+₹942)
+* ₹12,000 share → 13 shares → ₹1,56,000 (+4%)
+* ₹1,45,000 share (MRF is in the live universe) → **2 shares → ₹2,90,000, close
+  to twice the cap**
+
+And in the other direction, when `hard_room`, sector capital, heat or cash
+cannot fit the rounded-up quantity, the pick is **refused** rather than opened
+small — so cap-only can still produce a block, under
+`below_min_value_150000` instead of `measured_kelly_no_edge`. The mechanism
+pre-dates this change; what is new is that the no-edge reading is routed onto it
+for the first time. My own first test allowed a notional *below* the slab, which
+cannot happen; it now pins `slab <= notional < slab + one share`.
+
+### FIXED — the replay was measuring the superseded policy
+
+`trading/backtest.py:548` held its own **ungated** copy of the veto, and a bare
+`return` that abandons a whole simulated day's entries. Live capped; the replay
+still vetoed. Every momentum study imports this path, and this repo's standing
+rule is that a money-path rule changes only on measured evidence — a replay
+measuring a retired policy is that rule's input corrupted. It now reads the same
+switch. **Consequence to state: a momentum replay re-run after this will not
+match one run before it**, because it now stops abandoning whole days; that is
+the replay becoming honest, not a regression. Pinned by
+`test_the_replay_measures_the_policy_that_actually_runs`, verified to fail on
+`76a0ce2`.
+
+### CHANGED, BUT WITH NO MEASURED EFFECT — say so plainly
+
+The rotation shortfall was sized from the **uncapped** score ticket (`_ticket`
+→ `position_notional_for`, ₹6-25 lakh for a strong score) while the buy spends
+the ₹1.5 lakh floor — verified: lines 3390-3600 contained no measured-Kelly
+reference at all. In principle rotation could free, and therefore sell, several
+times what the capped entries can use. Both sites now share one rule,
+`_measured_kelly_cap_for`, so they cannot drift apart again.
+
+**I could not demonstrate that this changes any outcome.** Probed at cash ₹5 L,
+₹20 L and ₹60 L, and with four near-target winners instead of one, the result is
+byte-identical before and after the fix. It is kept as a consistency repair on
+two numbers that describe the same quantity, and it is safe by construction —
+`min(want, cap) <= want`, so it can only ever reduce selling — but it is **not**
+a demonstrated behavioural fix and is not claimed as one.
+
+### Still unattacked
+
+`shape-100`, `persistence` and the `split-bug` claim were never reached before
+the limit, and no completeness critic ran. The "~100 positions" figure in this
+record is therefore **still unverified**, and Correction 2 already shows the
+per-position size is ≥ ₹1.5 lakh rather than exactly it, so that count is an
+upper bound at best.
