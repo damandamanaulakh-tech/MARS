@@ -4153,7 +4153,7 @@ class TradingEngine:
             "ts": now.isoformat(), "action": "INTRADAY_ENTRIES_OFF",
             "category": "intraday", "picks": names[:20], "n": len(names),
             "why": (f"Intraday found {len(names)} pick(s) and bought none — "
-                    "the Intraday Entries switch is off in Settings. The "
+                    "the Intraday Entries switch is off (MARS Den, Algo settings). The "
                     "trades are still shown on the scan page. Held intraday "
                     "positions keep their stops, targets and the 15:25 "
                     "square-off; your own BUY button still works."),

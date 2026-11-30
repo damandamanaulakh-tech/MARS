@@ -116,6 +116,32 @@ def is_capped(cfg, category: Optional[str]) -> bool:
     return bool(category) and category in capped_segments(cfg)
 
 
+def configured_share(cfg, category: Optional[str]) -> Optional[float]:
+    """The fraction STORED for this segment, whether or not a bar applies.
+
+    Two questions were one until 2026-11-30: "what share is configured?" and
+    "does a ceiling apply?". share() answers the second (None = no bar);
+    this answers the first, so the allocation the owner typed - and the boot
+    migration that stores it - can still be read and pinned for a segment
+    whose bar is switched off, and a screen can show "30%, inactive".
+    """
+    if category is None:
+        return None
+    field = SHARE_FIELDS.get(category)
+    if field is None:
+        return None
+    try:
+        v = float(getattr(cfg, field, 0.0) or 0.0)
+    except (TypeError, ValueError):
+        v = 0.0
+    return max(0.0, v)
+
+
+def configured_total(cfg) -> float:
+    """Sum of all six STORED shares - the owner's allocation as typed."""
+    return float(sum((configured_share(cfg, c) or 0.0) for c in SHARE_FIELDS))
+
+
 def share(cfg, category: Optional[str]) -> Optional[float]:
     """This category's fraction of deployable capital, or None when no
     budget applies (switched off, an unknown category, or a segment the

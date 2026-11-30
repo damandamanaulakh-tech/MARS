@@ -8,6 +8,7 @@ from trading import orders
 from trading.config import Config
 from trading.engine import TradingEngine
 from trading.paper import Portfolio
+from trading import category_budget as _cb
 from web import auth, state, buy_desk
 from web.main import app
 
@@ -17,6 +18,11 @@ def isolated(monkeypatch, tmp_path):
     cfg = Config(state_dir=str(tmp_path), mode="intraday", starting_capital=1_000_000)
     cfg.apply_mode_preset()
     cfg.cash_reserve_pct = 0
+    # 2026-11-30: the owner freed Momentum, Short, Swing and Positional from
+    # the total-capital bar. This file's subject is the segment-budget
+    # MECHANISM, so every bar is restored for it; the live default is pinned
+    # in test_owner_bars_and_intraday_switch_2026_11_30.py.
+    cfg.budget_capped_segments = tuple(_cb.SHARE_FIELDS)
     p = Portfolio(cfg=cfg, cash=1_000_000)
     monkeypatch.setattr(p, "save", lambda: None)
     eng = TradingEngine(cfg, portfolio=p)

@@ -194,6 +194,9 @@ def test_switched_off_the_intraday_pass_shows_the_trades_and_buys_none(
     assert len(lines) == 1, lines
     assert "UPP.NS" in lines[0]["picks"]
     assert "switch is off" in lines[0]["why"]
+    # it names where the switch really lives - the algo switches moved
+    # from /settings to the Den in October, and /settings shows none
+    assert "MARS Den" in lines[0]["why"]
 
 
 def test_switched_on_the_same_pass_buys(tmp_path, monkeypatch):

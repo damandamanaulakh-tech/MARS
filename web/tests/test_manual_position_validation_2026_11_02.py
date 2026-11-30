@@ -103,6 +103,11 @@ def test_import_reconciles_existing_holding_even_if_segment_is_full(book, monkey
     from trading.config import Config
     cfg = Config()
     cfg.budget_share_swing = 0.0
+    # Swing has had no total-capital bar since the owner's 2026-11-30 order;
+    # the bar is restored here because this test's subject is that an import
+    # reconciles an existing holding EVEN WHEN its segment is full.
+    from trading import category_budget as _cb
+    cfg.budget_capped_segments = tuple(_cb.SHARE_FIELDS)
     monkeypatch.setattr(routes.state, "cfg", lambda: cfg)
     response = routes.add_manual_position(
         object(), ticker="TEST", qty=2, entry_price=100.0,

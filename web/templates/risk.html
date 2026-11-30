@@ -146,7 +146,7 @@
     Counts strategy exits only (stop, target, trail, max-hold, decay, rotation, danger) — never your own sells, square-offs, the kill switch or the drawdown ladder.
     {% if mk_modes %}Since 2026-10-05 ("make it momentum only") it reads momentum exits only and gates momentum buys only; the other four categories and Ocean are neither counted nor blocked by it. A trade closed before that date carries no category tag, so it is placed by its own entry record (momentum / owner buy / Ocean); one that cannot be placed is left out.{% endif %}
     The cap never goes below the ₹{{ cfg.position_slab_value|inr }} slab and never raises a size. Your own BUY button and the Buy Desk are not blocked by it.
-    {% if not mk_vetoes %}<strong>Owner decision 2026-11-27 — "cap only, never block":</strong> a reading with no measured edge now caps every new scan entry at the minimum ticket instead of refusing it, so the book can go on recording exits. Switch "Measured Kelly Veto On" back to 1 in Settings to restore the refusal.{% endif %}
+    {% if not mk_vetoes %}<strong>Owner decision 2026-11-27 — "cap only, never block":</strong> a reading with no measured edge now caps every new scan entry at the minimum ticket instead of refusing it, so the book can go on recording exits. Switch "Measured Kelly Veto On" back to 1 in MARS Den → 9 · Algo settings to restore the refusal.{% endif %}
   </div>
 </div>
 {% endif %}

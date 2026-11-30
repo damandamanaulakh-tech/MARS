@@ -140,7 +140,7 @@
           <td class="px-4 py-2 font-semibold min-w-[9rem]">{{ c.name }}{% if c.active %} <span class="text-[9px] uppercase tracking-widest bg-ink text-white px-1.5 py-0.5">live</span>{% endif %}
             <div class="text-[10px] text-ink-faint font-normal">{{ c.bar }} bars · {{ c.history }} history{% if c.square_off %} · square-off {{ c.square_off }}{% endif %}</div></td>
           <td class="px-2 py-2 text-right tabular-nums font-bold" data-den-floor="{{ c.key }}">{{ c.floor }}{% if c.floor != c.preset_floor %}<div class="text-[10px] text-amber-700 font-normal">preset {{ c.preset_floor }}</div>{% endif %}</td>
-          <td class="px-2 py-2 text-right tabular-nums">{% if c.share_pct is not none %}{{ c.share_pct }}%{% else %}—{% endif %}</td>
+          <td class="px-2 py-2 text-right tabular-nums">{% if c.share_pct is not none %}{{ c.share_pct }}%{% else %}<span class="text-emerald-700 text-xs font-bold" title="No total-capital bar since the owner's 2026-11-30 order">no bar</span>{% endif %}</td>
           <td class="px-2 py-2 text-xs text-ink-soft min-w-[10rem]">{{ c.scorer }}</td>
           <td class="px-2 py-2 text-right tabular-nums text-red-700">{{ c.stop_pct }}%{% if c.atr_stop %}<div class="text-[10px] text-amber-700">floor of {{ eng.stop.k }}×ATR, cap −{{ eng.stop.cap_pct }}%</div>{% endif %}</td>
           <td class="px-2 py-2 text-right tabular-nums" data-den-target-k="{{ c.key }}">{{ c.target_k }}×</td>

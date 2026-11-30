@@ -142,3 +142,101 @@ while testing nothing.
 
 `/risk` was rendered for real (200, four NO BAR cells, the note present, the
 false sentence gone) rather than trusted from the template.
+
+## What the first full suite found: 43 failed / 4147 passed
+
+Run before any push, and it was red. **Nothing reached the remote.** All 43
+were read individually rather than adjusted in bulk, because a real defect
+hides easily among forty legitimate ones — that is how the owner-batch
+regression in OWN-KELLY-01 surfaced the same morning.
+
+**No defect in the change was found.** Every failure was a test asserting the
+per-segment ceiling the owner had just removed for four segments. They fall
+into four groups, each handled by what the test is actually *about*:
+
+| Group | Files | What was done |
+|---|---|---|
+| The bar mechanism is the subject | `test_category_budgets_2026_10_04` (12), `test_owner_bucket_2026_10_21` (6), `test_final_allocation_owner_refusals_2026_11_25` (4), `test_owner_segment_entries` (3), `test_six_segment_engine_2026_11_21` (2), `test_strategy_batch_engine_2026_11_26` (2), `test_owner_bucket_page_2026_10_21` (1), `test_manual_position_validation_2026_11_02` (1) | All six bars restored **in the fixture**, with a dated comment. `test_category_budgets` already had `_historical_shares()` for exactly this purpose from the 2026-11-21 allocation change; it was extended, not bypassed. |
+| The STORED allocation is the subject | `test_allocation_order_2026_11_21` (3) | Repointed to a new `category_budget.configured_share()`. See below. |
+| The live default / the docs are the subject | `test_the_owner_split_is_the_default`, `test_final_set_v1_3` (1), `test_category_budgets_page_2026_10_04` (2), `test_six_segment_cash_shares_2026_11_21` (3) | The fact changed, so the pinned text changed with it and the pins got **stricter**: each now asserts which segments bar and which do not. The two page tests pin **both** states. |
+| The bar was only the probe | `test_volume_gates_2026_11_26` (2) | Subject is "the volume reading never refuses a daily-segment buy". The cashless fixture book used to be refused by Momentum's share; it is now refused one step later by the minimum-ticket rule (`below_min_value_150000`). Pinned exactly, plus an explicit "no volume reason". |
+
+### A design point the failures exposed
+
+`cb.share()` had been answering two questions at once: *what share is
+configured?* and *does a ceiling apply?* Making it return `None` for a freed
+segment broke the tests of the boot migration, whose subject is the number the
+owner typed and the store kept — which had not changed at all.
+`configured_share()` / `configured_total()` now answer the first question;
+`share()` keeps the second (`None` = no bar). The stored allocation can still
+be read, pinned, and shown as "30%, inactive".
+
+## The two owner decisions interact — in the owner's favour
+
+One of the 43 was my own pin from that morning,
+`test_cap_only_lets_rotation_sell_a_winner_the_veto_had_protected`. It recorded
+the exit-side consequence of "cap only, never block": with Momentum's segment
+share short, rotation sold a held near-target winner to make room for a
+minimum-ticket buy. The owner was shown that measurement and chose to keep it.
+
+**That sale was driven by the share, not by cash.** With Momentum freed from
+the bar there is no share to run short of, and the same scenario at cash
+₹5,00,000 now sells nothing:
+
+| State | Sold | Held after |
+|---|---|---|
+| Live default — cap-only, Momentum unbarred | **nothing** | OLD.NS **and** UPP.NS (capped buy) |
+| Bars restored, cap-only (the morning's finding) | OLD.NS | UPP.NS |
+| Bars restored, veto on (before either decision) | nothing | OLD.NS |
+
+So the consequence accepted in the morning is, for the four freed segments,
+removed by the afternoon's decision. A sale driven by a genuine **cash**
+shortfall is still possible; the share-driven one is gone. The test was
+rewritten to pin all three states so none can change unnoticed.
+
+## Three more screens that would have lied, found by rendering
+
+Rendering every affected page — not reading templates — found what the first
+pass missed:
+
+* The **Den sandbox** printed `{{ r.live_share_pct }}%` unguarded and would
+  have rendered **"None%"** for each freed segment. Now "no bar".
+* **`APP_BRIEF.md`**, the owner's own manual, still listed all six as ceilings
+  ("₹1.5 crore, ₹50 lakh, ₹1.2 crore…") and said unused room is "never lent to
+  another segment". Rewritten, with the measured cost stated, and its pin
+  tightened to require the statement of which segments bar.
+* **`FINAL_SET_V1_3.md`**, the test-pinned live record, stated the six-share
+  split as live. Row updated and dated; the pin now checks the page against
+  `capped_segments()` in both directions.
+
+`/`, `/risk`, `/scan` and `/den` all return 200 with no `None%` and none of the
+stale "never lent" claims; pinned by
+`test_no_screen_prints_a_freed_segment_as_zero_or_none`.
+
+## Where the Intraday switch actually lives — a correction
+
+My first note to the owner, and the first draft of the manual, said the switch
+is in **Settings**. It is not: the algo switches moved to **MARS Den → 9 · Algo
+settings** in October, and `/settings` shows none of them. The switch was on
+the right screen all along; my description of it was wrong, and so was the
+journal line's wording. All three are corrected.
+
+Proven end to end rather than assumed: posting `intraday_entries_enabled=0` to
+the save route returns 303 `saved=ok`, flips the config from True to False,
+leaves the Ocean, Kelly and share switches untouched, and
+`state.engine().cfg` reads the new value. It is rendered as `1`/`0`, never
+"True" — a "True" in a number box shows empty and posts "", which the save
+would read as OFF.
+
+`budget_capped_segments` itself is **not** on any form: restoring a bar is a
+code setting. The four inactive share fields now say so, rather than pointing
+the owner at a field that does not exist.
+
+## A reporting error of mine, recorded because it nearly mattered
+
+While the first suite ran I told the owner four times that it showed
+"0 failures". The check grepped for `^FAILED` lines, which pytest writes only
+in its end-of-run summary — so it could not have detected a failure. The
+real-time signal is the `F` characters in the progress bar, and there were 35
+of them at the time. The gate held because the push waited for the finished
+run; the reassurance was worthless and is corrected here.

@@ -12,6 +12,7 @@ from datetime import datetime
 
 import pytest
 
+from trading import category_budget as cb
 from trading.config import Config
 from trading.paper import PaperPosition, Portfolio
 from trading.portfolio_marks import remember
@@ -31,6 +32,15 @@ def _historical_shares(cfg):
     cfg.budget_share_intraday = cfg.budget_share_short = 0.15
     cfg.budget_share_swing = cfg.budget_share_positional = 0.15
     cfg.budget_share_ocean = 0.0
+    # 2026-11-30: the owner freed Momentum, Short, Swing and Positional from
+    # the total-capital bar ("apart from the Intraday & Ocean there will be no
+    # bar"). This file's subject is the BAR MECHANISM - a full share refuses,
+    # rotation frees a share, another category still gets cash - so every bar
+    # is restored here, exactly as the shares above were on 2026-11-21. The
+    # live default (only two segments barred) is pinned in
+    # test_owner_bars_and_intraday_switch_2026_11_30.py and in
+    # test_the_owner_split_is_the_default below.
+    cfg.budget_capped_segments = tuple(cb.SHARE_FIELDS)
     return cfg
 
 
@@ -74,9 +84,21 @@ def test_the_owner_split_is_the_default():
     expected = {MOM: 0.30, "intraday": 0.10, "short": 0.24,
                 "swing": 0.24, "positional": 0.10, "ocean": 0.02}
     assert set(cb.SHARE_FIELDS) == set(expected)
+    # the owner's STORED split is unchanged...
     for mode, fraction in expected.items():
-        assert cb.share(cfg, mode) == pytest.approx(fraction), mode
-    assert cb.share_total(cfg) == pytest.approx(1.0)
+        assert cb.configured_share(cfg, mode) == pytest.approx(fraction), mode
+    assert cb.configured_total(cfg) == pytest.approx(1.0)
+    # ...but by their 2026-11-30 order only Intraday and Ocean still BAR a
+    # segment by default: "apart from the Intraday & Ocean there will be no
+    # bar for fixed capital use in total". share() answers "does a ceiling
+    # apply", so it reads None for the freed four.
+    assert cb.capped_segments(cfg) == ("intraday", "ocean")
+    for mode, fraction in expected.items():
+        if mode in ("intraday", "ocean"):
+            assert cb.share(cfg, mode) == pytest.approx(fraction), mode
+        else:
+            assert cb.share(cfg, mode) is None, mode
+    assert cb.share_total(cfg) == pytest.approx(0.12)
 
 
 def test_a_position_belongs_to_the_category_it_was_opened_under():
@@ -425,3 +447,14 @@ def test_the_owners_manual_states_the_live_shares():
     from trading import category_budget as cb
     for category, field in cb.SHARE_FIELDS.items():
         assert f"**{cb.LABELS[category]} {getattr(cfg, field) * 100:.0f}%**" in brief
+    # ...and since the owner's 2026-11-30 order the manual must say which of
+    # them still BAR anything. A manual that lists six ceilings while four are
+    # switched off would tell the owner money is capped when it is not.
+    flat = " ".join(brief.split())
+    assert "only **Intraday 10%** and **Ocean 2%** still have a ceiling" in flat
+    assert ("**Momentum, Short, Swing and Positional have no total-capital "
+            "bar**") in flat
+    assert "never lent to another segment" not in flat
+    assert cb.capped_segments(cfg) == ("intraday", "ocean")
+    # the intraday switch is in the manual too
+    assert "Intraday Entries On" in flat and cfg.intraday_entries_enabled is True

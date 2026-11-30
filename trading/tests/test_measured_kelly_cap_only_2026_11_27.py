@@ -219,48 +219,64 @@ def test_the_reading_itself_never_claims_the_entry_was_blocked(tmp_path,
     assert "blocked" not in allloss.note.lower(), allloss.note
 
 
-def test_cap_only_lets_rotation_sell_a_winner_the_veto_had_protected(
+def test_cap_only_rotation_sale_was_share_driven_and_the_bar_decides_it(
         tmp_path, monkeypatch):
-    """THE EXIT-SIDE CONSEQUENCE OF AN ENTRY-SIDE DECISION. Found by an
-    adversarial read on 2026-11-30 and reproduced against e6634c8.
+    """THREE STATES, because two owner decisions meet here.
 
-    Before the decision a no-edge reading refused every momentum pick, so the
-    gate pass produced nothing, `_rotation_exits` got an empty list and
-    returned at `if not fresh` - rotation was INERT. Cap-only lets the picks
-    through, so rotation runs: with the momentum category share short, it sells
-    a held near-target winner (a real ClosedTrade, round-trip costs, the last
-    stretch to target given up) to make room for a buy capped at the MINIMUM
-    ticket. The owner's card said "never block a buy"; it did not say "sell a
-    winner to fund the smallest bet the engine can place".
+    (1) Morning of 2026-11-30. An adversarial read found that "cap only, never
+        block" had an exit-side consequence: under the veto a no-edge reading
+        refused every momentum pick, so `_rotation_exits` got an empty list
+        and was INERT; cap-only let the picks through, and with Momentum's
+        segment share short, rotation SOLD a held near-target winner to make
+        room for a buy capped at the minimum ticket. Reproduced against
+        e6634c8 at cash Rs 5,00,000, shown to the owner, who chose
+        "Allow it, as it works now".
 
-    Measured at cash Rs 5,00,000 on the repo's own _scan_engine fixture:
-      e6634c8   sold nothing, bought nothing, kept OLD.NS
-      cap-only  sold OLD.NS, opened UPP.NS at ~Rs 1,50,000
-    This test pins that difference so it cannot change unnoticed, and the
-    veto-on arm shows the owner's switch restores the old behaviour exactly.
+    (2) Afternoon of 2026-11-30. The owner then freed Momentum (with Short,
+        Swing and Positional) from the total-capital bar. That sale had been
+        driven by the SHARE, not by cash - so with no share to run short of,
+        the same scenario now sells NOTHING: the winner is kept and the
+        capped buy opens beside it.
+
+    So the consequence the owner accepted in the morning is, for the four
+    freed segments, removed by their own afternoon decision. A sale driven by
+    a real CASH shortfall remains possible; the share-driven one is gone.
+    Each arm below is one of those states, so none can change unnoticed.
     """
+    from trading import category_budget as cb
     from trading.tests.test_audit_s4_s9_2026_10_02 import _scan_engine
 
-    e = _scan_engine(tmp_path, monkeypatch, event=None)
-    e.portfolio.trades = _no_edge()
-    e.portfolio.cash = 5_00_000.0
-    assert e.cfg.measured_kelly_block_enabled is False, 'live default'
-    e.scan()
-    sold = [t.ticker for t in e.portfolio.trades if t.reason == 'ROTATION_EXIT']
-    assert sold == ['OLD.NS'], sold
-    assert 'OLD.NS' not in e.portfolio.positions
+    def run(*, bars, veto):
+        e = _scan_engine(tmp_path, monkeypatch, event=None)
+        e.portfolio.trades = _no_edge()
+        e.portfolio.cash = 5_00_000.0
+        if bars:
+            e.cfg.budget_capped_segments = tuple(cb.SHARE_FIELDS)
+        e.cfg.measured_kelly_block_enabled = veto
+        e.scan()
+        sold = [t.ticker for t in e.portfolio.trades
+                if t.reason == 'ROTATION_EXIT']
+        return e, sold
+
+    # LIVE DEFAULT: cap-only, Momentum unbarred -> winner kept, capped buy opens
+    e, sold = run(bars=False, veto=False)
+    assert e.cfg.budget_capped_segments == ("intraday", "ocean"), 'live default'
+    assert sold == [], sold
+    assert 'OLD.NS' in e.portfolio.positions
     opened = e.portfolio.positions['UPP.NS']
     assert opened.qty * opened.entry_price >= e.cfg.position_slab_value
 
-    # the owner's switch puts the winner back out of reach
-    v = _scan_engine(tmp_path, monkeypatch, event=None)
-    v.portfolio.trades = _no_edge()
-    v.portfolio.cash = 5_00_000.0
-    v.cfg.measured_kelly_block_enabled = True
-    v.scan()
-    assert not [t for t in v.portfolio.trades if t.reason == 'ROTATION_EXIT']
-    assert 'OLD.NS' in v.portfolio.positions
-    assert 'UPP.NS' not in v.portfolio.positions
+    # bars restored, cap-only: the morning's measured consequence
+    e, sold = run(bars=True, veto=False)
+    assert sold == ['OLD.NS'], sold
+    assert 'OLD.NS' not in e.portfolio.positions
+    assert 'UPP.NS' in e.portfolio.positions
+
+    # bars restored, veto on: the pre-decision behaviour - inert
+    e, sold = run(bars=True, veto=True)
+    assert sold == []
+    assert 'OLD.NS' in e.portfolio.positions
+    assert 'UPP.NS' not in e.portfolio.positions
 
 
 def test_the_replay_measures_the_policy_that_actually_runs():

@@ -29,7 +29,12 @@ def _position(ticker, *, mode, tags=()):
 
 @pytest.mark.parametrize("reserve", [0.0, 0.20, 0.40])
 def test_fund_summary_counts_ocean_once_with_the_same_deployable_base(tmp_path, reserve):
+    """The subject is the SIX-SHARE ARITHMETIC: one deployable base, Ocean
+    counted once, the limits summing to it. The owner freed four segments from
+    the bar on 2026-11-30, so all six bars are restored here to keep that
+    arithmetic under test; the live default is pinned by the test below."""
     cfg = Config(state_dir=str(tmp_path), cash_reserve_pct=reserve)
+    cfg.budget_capped_segments = tuple(cb.SHARE_FIELDS)
     p = Portfolio.fresh(cfg)
     p.positions = {
         "MOM.NS": _position("MOM.NS", mode=cb.MOMENTUM, tags=["owner_pick"]),
@@ -53,6 +58,31 @@ def test_fund_summary_counts_ocean_once_with_the_same_deployable_base(tmp_path, 
         assert rows[segment]["limit"] == pytest.approx(summary["equity"] * (1 - reserve) * share)
     assert rows[cb.OCEAN]["pnl_vs_share"] == pytest.approx(-1000 / rows[cb.OCEAN]["limit"] * 100)
     assert rows[cb.MOMENTUM]["allocated"] == 10_000.0
+
+
+def test_fund_summary_shows_a_freed_segment_as_no_bar_not_as_zero(tmp_path):
+    """Owner 2026-11-30: only Intraday and Ocean keep a total-capital bar. A
+    freed segment must read None - which the dashboard prints as a dash with
+    its note - and never 0, which would say "no money allowed", the opposite
+    of the truth."""
+    cfg = Config(state_dir=str(tmp_path))
+    p = Portfolio.fresh(cfg)
+    p.positions = {"MOM.NS": _position("MOM.NS", mode=cb.MOMENTUM)}
+    p.cash = cfg.starting_capital - 10_000.0
+    summary = mp.fund_summary(p, cfg, {"MOM.NS": 110.0}, live_count=1)
+    rows = {row["category"]: row for row in summary["rows"]}
+    for seg in (cb.MOMENTUM, "short", "swing", "positional"):
+        r = rows[seg]
+        assert r["limit"] is None and r["share"] is None, r
+        assert r["free"] is None and r["full"] is False, r
+        assert r["over_limit"] is None and r["pnl_vs_share"] is None, r
+        assert r["note"] == "no total-capital bar", r
+    for seg in ("intraday", cb.OCEAN):
+        assert rows[seg]["limit"] is not None and rows[seg]["note"] == ""
+    # what it holds is still counted and shown
+    assert rows[cb.MOMENTUM]["allocated"] == 10_000.0
+    assert rows[cb.MOMENTUM]["open"] == 1
+    assert summary["share_total"] == pytest.approx(0.12)
 
 
 def test_disabling_shares_does_not_restore_a_separate_ocean_bucket(tmp_path):

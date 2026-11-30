@@ -81,8 +81,8 @@
             <tr class="border-b border-line last:border-0">
               <td class="px-2 py-1">{{ r.label }}</td>
               <td class="px-2 py-1 text-right tabular-nums">₹{{ r.used | inr }}</td>
-              <td class="px-2 py-1 text-right tabular-nums">{{ r.live_share_pct }}%{% if r.live_limit is not none %} <span class="text-ink-faint">₹{{ r.live_limit | inr }}</span>{% endif %}</td>
-              <td class="px-2 py-1 text-right tabular-nums font-bold">{{ r.draft_share_pct }}%{% if r.draft_limit is not none %} <span class="text-ink-faint font-normal">₹{{ r.draft_limit | inr }}</span>{% endif %}</td>
+              <td class="px-2 py-1 text-right tabular-nums">{% if r.live_share_pct is not none %}{{ r.live_share_pct }}%{% if r.live_limit is not none %} <span class="text-ink-faint">₹{{ r.live_limit | inr }}</span>{% endif %}{% else %}<span class="text-emerald-700 text-xs font-bold" data-den-no-bar>no bar</span>{% endif %}</td>
+              <td class="px-2 py-1 text-right tabular-nums font-bold">{% if r.draft_share_pct is not none %}{{ r.draft_share_pct }}%{% if r.draft_limit is not none %} <span class="text-ink-faint font-normal">₹{{ r.draft_limit | inr }}</span>{% endif %}{% else %}<span class="text-emerald-700 text-xs font-bold">no bar</span>{% endif %}</td>
               <td class="px-2 py-1 text-right tabular-nums">{% if r.draft_left is not none %}₹{{ r.draft_left | inr }}{% else %}—{% endif %}</td>
             </tr>
             {% endfor %}

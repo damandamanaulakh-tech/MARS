@@ -853,8 +853,13 @@ def fund_summary(p, cfg, prices: dict, live_count: int) -> dict:
 
     rows = []
     for cat in cb.SHARE_FIELDS:
+        # owner 2026-11-30: a freed segment has NO total-capital bar. Its
+        # limit and share read None (the template prints a dash, never Rs 0),
+        # and the note says why so the dash is not mistaken for missing data.
+        freed = budgets_on and not cb.is_capped(cfg, cat)
         rows.append(_row(cat, cb.LABELS[cat], cb.limit(cfg, cat, equity),
-                         cb.share(cfg, cat)))
+                         cb.share(cfg, cat),
+                         note=("no total-capital bar" if freed else "")))
     # Entry provenance does not create a separate allocation bucket.
     known = set(cb.SHARE_FIELDS)
     for cat in sorted({cb.category_of(x) for x in positions} - known):
