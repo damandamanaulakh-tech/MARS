@@ -16,7 +16,10 @@ Atlas, not in any repo — repo moves never touch money or memory.
 ## 2026-11-30 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-27 block below is history)
 - **MAIN = `334c836`. THREE PRs MERGED ON THE OWNER'S WORD: #234 (`e6634c8`, 27 Nov, the twelve
   high-severity repairs), #235 (`9a25fe1`, 30 Nov 12:46 IST), #236 (`334c836`, 30 Nov 13:47 IST).**
-  Branch `claude/youthful-planck-uwbt6o` was reset onto main after each. No PR of mine is open.
+  Branch `claude/youthful-planck-uwbt6o` was reset onto main after each.
+  **PR #237 (DRAFT, NOT MERGED) = VAL-16, the split fix, plus this block.** It began as a
+  docs-only PR; the fix was added to it because this is the only branch a session may push
+  to. **If it is squash-merged the title must NOT carry `[skip render]`** - it is code now.
 - **LIVE PROOF OF #234, read from /healthz 30 Nov 13:48 IST:** `scan_universe.last_rebuild`
   **2026-11-27** (was stuck on 2026-09-30 for 58 days), scan list 887 / 1200, `history_tickers`
   **2387** (was 2233), `write_error None`. OPS-03 is proven. The #236 deploy had NOT landed at
@@ -43,7 +46,8 @@ Atlas, not in any repo — repo moves never touch money or memory.
     15:25 square-off, owner BUY and Buy Desk are not gated. **It lives in MARS Den section 9
     (Algo settings), NOT /settings - /settings shows no algo switch at all.**
   * Den section 13: "Move them out of the way" (inert assumptions collapsed). VAL-06: declined.
-  * **Split bug: "Its own PR, after this one" - NOT YET BUILT, see OPEN.**
+  * **Split bug: "Its own PR, after this one" - BUILT as VAL-16 in PR #237, see the VAL-16
+    bullet below. Not merged; nothing merges without the owner's word.**
 - **THE TWO DECISIONS INTERACT:** the rotation sale cap-only made possible (a near-target winner
   sold to fund a minimum-ticket buy) was driven by momentum's SHARE. With momentum unbarred the
   same scenario (cash Rs 5,00,000, `_scan_engine` fixture) sells NOTHING. A cash-driven sale is
@@ -65,19 +69,50 @@ Atlas, not in any repo — repo moves never touch money or memory.
   an UNGATED copy of the veto, so replays measured a retired policy - it reads the switch now, so
   **a momentum replay re-run after 30 Nov will not match one run before it.**
 - **OPEN, none started unless stated:**
-  * **SPLIT BUG (owner: own PR).** `trading/corporate_actions.py apply_to_position` restates qty,
-    entry, stop, target, peak and `last_mark` but never `pos.val_target`; `engine.py` (~2958-3001)
-    re-marks from `vt["t_entry"]` via `VE.remarked_target` and assigns it to `pos.target_price`, so
-    after a 1:10 split the target returns to ~10x. FIX (rebuild from these lines - the scratchpad
-    copy dies with the container): just before the `orig_qty` block, if `pos.val_target` is a
-    dict, divide `base`, `t_entry`, `k_atr_target`, `old_target` by `ratio` (only when > 0), append
-    `ca_key(ca)` to `vt["corporate_actions"]`, leave `sensex_entry` / `sector_entry` (index levels),
-    `beta` and the `remarks` history alone. Needs a test that fails first + a release record.
+  * **VAL-16 SPLIT FIX - BUILT, PR #237, NOT MERGED.** Release record
+    `docs/repairs/releases/2026-11-30-split-restates-valuation-target.md`. THE FAULT:
+    `corporate_actions.apply_to_position` restated qty / entry / stop / target / peak / last mark
+    but never `pos.val_target`; `engine._valuation_remark` computes `T_m` from `vt["t_entry"]` and
+    ASSIGNS it to `pos.target_price`, so the first monthly re-mark after a 1:10 split wrote
+    Rs 1,411.20 over a correct Rs 141.12 - take-profit unreachable AND `VAL_TARGET_DOWN` dead
+    (912 vs a 95 close). Stop / trail / max-hold were fine. Valuation-targeted positions only.
+    FOUR PARTS, do not re-derive:
+    (1) `ca.restate_val_target` (called inside `apply_to_position`) divides
+    `VAL_TARGET_PRICE_FIELDS = (base, t_entry, k_atr_target, old_target)` and each remark row's
+    `VAL_REMARK_PRICE_FIELDS = (target, close)`; index levels, beta, dates untouched; the action
+    is recorded in `vt["corporate_actions"]` {key, ex_date, ratio}. Both tuples are pinned against
+    the engine's two val_target builders by `ast` - a new per-share field fails a test.
+    (2) **STRADDLE GUARD, needed BECAUSE of (1):** an ex-date AFTER the month-end being re-marked
+    leaves the stored month-end close on the OLD basis (the CA history re-fetch lands later), so a
+    restated target reads as far below the price = a false `VAL_TARGET_DOWN` = a wrong SALE.
+    `ca.val_target_straddle(vt, me_iso)` -> the target still moves, `exit_due` is NOT set, the
+    row's close is None, journal `judgement: skipped_corporate_action`; next month is judged.
+    Mutation-checked (guard off -> `exit_due True`).
+    (3) **LEGACY POSITIONS ARE NOT REPAIRED.** `ca.val_target_unrestated(pos)` = keys in
+    `pos.ca_applied` with ex-date AFTER `vt["anchor_date"]` that the target does not record. The
+    re-mark skips them (journal `VALUATION_REMARK` skipped, reason
+    `anchors_predate_corporate_action`, once a month) and `/positions` marks the row
+    (`val_target_stale_marker`, `_target_source()["stale_actions"]`). The target is left where it
+    is. A deterministic repair exists if one ever shows up (anchors / ratio from
+    `actions_for`; correct target = last remark row's target else t_entry, / ratio) - NOT built,
+    offer it with the position's numbers on screen.
+    (4) the restatement is wrapped: a raise between the price fields and the `ca_applied` stamp
+    would make the next pass apply the split TWICE. Body carries `val_target_restated`.
+    **THERE IS NO OWNER ROUTE THAT SETS A TARGET ON A HELD POSITION** (row 24 of the 27 Nov
+    review) - my first journal wording told the owner to "type the level"; never write that.
+    NOT DETECTED (legacy only): a target anchored on/before an ex-date whose action was applied
+    AFTER that anchor. **TIMING: the re-mark for a closed month runs on the FIRST pass of the next
+    month - Tue 2026-12-01 re-marks November.** Whether the live book holds an affected position
+    is unknown from a session; a marked row on /positions after a deploy is the answer.
+    Guard test repointed (disclosed in the PR): `test_corporate_actions_imports_nothing_from_web_
+    or_the_valuation_chain` checked the bare WORD "valuation" in the file; it now reads the import
+    graph by `ast`, with a second test proving the reader.
   * Momentum-first starvation: if Short/Swing/Positional sit idle after #236, that is the cause;
     a per-segment floor is the offered remedy. Not observed live yet.
   * `below_min_value_150000` is not attributed on the Risk page (offered, not built).
-  * The "~100 positions" figure, the persistence claim and the split-bug claim were NEVER
-    adversarially attacked (the refute run died on a usage limit). `combined-research` was still
+  * The "~100 positions" figure and the persistence claim were NEVER adversarially attacked;
+    the split-bug claim was reproduced on main and is fixed (VAL-16), but its fix has had no
+    independent refute pass either (the refute run died on a usage limit). `combined-research` was still
     running on `59ebba6` when #236 merged, on the owner's explicit "merge 236 now".
   * Per-job memory logging (OPS-01 choice), XR-060B, the 14:30 catch-up, the scan fetch budget,
     and everything in the 11-27 OPEN list below are unchanged.
@@ -108,6 +143,12 @@ Atlas, not in any repo — repo moves never touch money or memory.
     (`test_completed_intraday_2026_11_12`), or the pass stops at
     `intraday_data_intraday_provider_unavailable` and the test tests nothing.
     `docs/repairs/backlog.json` is `indent=2` - rewriting it at another indent buries the diff.
+  * **A fixture ex-date must be a TRADING day.** 2026-10-20 is Dussehra: the adjuster ignored
+    the action (correctly) and six tests failed on an empty `applied` list. Use 2026-10-21.
+  * `engine.apply_corporate_actions(today=, actions_for=, now=)` + `engine._valuation_pass` is
+    the real path for a split test; helpers `_engine / _Levels / _month_levels / _ser /
+    NOW_REMARK / _journal` import from `test_valuation_exit_2026_10_21`.
+  * The hawkscan session hook cannot run here: no `hawk` CLI, no HAWK_API_KEY.
 
 ## 2026-11-27 — CURRENT STATE (history; read the 11-30 block above first)
 - **PR #234, DRAFT, NOT MERGED. Head `1a83ce3`, ten commits. Full local suite 4,161 passed, 0 failed,
