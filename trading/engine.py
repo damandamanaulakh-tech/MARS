@@ -2928,6 +2928,33 @@ class TradingEngine:
         target, diag = VE.target_from_record(rec, pos.entry_price, today)
         if target is None:
             return
+        from . import corporate_actions as _ca
+        late = _ca.applied_after(pos, (rec or {}).get("asof"))
+        if late:
+            # VAL-16, the second door: the stored record was valued BEFORE a
+            # split / bonus this position has since absorbed, so its base is
+            # on the OLD per-share basis while the entry it is compared with
+            # is on the new one. A record that did not clear entry x 1.05 the
+            # evening before clears it ten times over the morning after, and
+            # the target would be set ~ratio x above the price. Wait for a
+            # record valued on or after the ex-date (the evening precompute).
+            today_iso = now.date().isoformat()
+            if not any(e.get("action") == "VALUATION_RETARGET_WAITING"
+                       and e.get("ticker") == t
+                       and str(e.get("ts", "")).startswith(today_iso)
+                       for e in self.portfolio.decision_journal[-300:]):
+                self.portfolio.decision_journal.append({
+                    "ts": now.isoformat(), "action": "VALUATION_RETARGET_WAITING",
+                    "ticker": t, "record_asof": str((rec or {}).get("asof") or ""),
+                    "corporate_actions": late,
+                    "why": (f"{t}: its valuation record is dated "
+                            f"{(rec or {}).get('asof')}, before the split or bonus "
+                            f"it has since been through ({', '.join(late)}). A "
+                            "target from that record would be on the old "
+                            "per-share price, so it is not used; the position "
+                            "keeps its current target until a record valued on "
+                            "or after that date is stored.")})
+            return
         # the study's re-target read a verdict on that same close: a price
         # now above base x 1.10 or the range high would read unattractive
         if not VE.retarget_price_ok(rec, price)[0]:
@@ -3040,15 +3067,17 @@ class TradingEngine:
                         f"{leg} {k_an}->{k_me}) — target left at "
                         f"{pos.target_price:,.2f} this month, as the study skipped it.")})
             return
-        # A corporate action that took effect after this month-end leaves the
-        # stored close of that day on an ambiguous per-share basis (the history
-        # re-fetch lands later). The target still moves; this one month is not
-        # JUDGED against that close - a wrong comparison would sell the name.
-        straddle = _ca.val_target_straddle(vt, me_iso)
+        # A corporate action that took effect AFTER the bar the month would be
+        # judged against leaves that close on an ambiguous per-share basis (the
+        # back-adjusted history re-fetch may not have landed). The target still
+        # moves; the month is not JUDGED against that close - a wrong
+        # comparison would sell the name. The date compared is the bar's own:
+        # a missing month-end bar makes an earlier one stand in for it.
+        close, close_src, bar_day = self._month_end_bar(pos.ticker, history, me, prices)
+        ref_day = bar_day if (close_src == "history" and bar_day is not None) else me
+        straddle = _ca.val_target_straddle(vt, ref_day.isoformat())
         if straddle:
             close, close_src = None, "corporate_action"
-        else:
-            close, close_src = self._month_end_close(pos.ticker, history, me, prices)
         if (not straddle and close_src != "history"
                 and (self._ist(now).date() - me).days <= VE.REMARK_CLOSE_WAIT_DAYS):
             # the study compared T_m with the stock's OWN month-end close; the
@@ -3092,7 +3121,8 @@ class TradingEngine:
                     f"{beta if beta is not None else 1.0:.2f}). "
                     + ("Not judged against the month-end close this month: "
                        f"{', '.join(str(c.get('key')) for c in straddle)} took "
-                       f"effect after {me_iso}, so the stored close of that day "
+                       f"effect after {ref_day.isoformat()}, the day of the "
+                       "stored close it would be compared with, so that close "
                        "may still be on the old per-share basis. The judgement "
                        "resumes next month."
                        if straddle else
@@ -3105,10 +3135,11 @@ class TradingEngine:
         })
 
     @staticmethod
-    def _month_end_close(ticker: str, history: dict, me, prices: dict):
-        """(close, source): the stock's own stored close on or before the
-        month-end when its history reaches that day, else the live price
-        of this pass ("live_mark"), else (None, "none")."""
+    def _month_end_bar(ticker: str, history: dict, me, prices: dict):
+        """(close, source, bar_day): the stock's own stored close on or
+        before the month-end when its history reaches that day - with the
+        DATE of that bar - else the live price of this pass ("live_mark",
+        no bar), else (None, "none", None)."""
         frame = (history or {}).get(ticker)
         try:
             c = frame["Close"].dropna()
@@ -3116,13 +3147,13 @@ class TradingEngine:
             if len(c) and c.index[-1].date() >= me:
                 part = c[c.index <= pd.Timestamp(me)]
                 if len(part):
-                    return float(part.iloc[-1]), "history"
+                    return float(part.iloc[-1]), "history", part.index[-1].date()
         except Exception:
             pass
         px = (prices or {}).get(ticker)
         if px and float(px) > 0:
-            return float(px), "live_mark"
-        return None, "none"
+            return float(px), "live_mark", None
+        return None, "none", None
 
     def _stop_for(self, pick: dict, fill_price: float,
                   cfg: Optional[Config] = None) -> float:

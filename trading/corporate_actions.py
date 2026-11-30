@@ -461,8 +461,13 @@ def leaves_whole_share(pos, ca: dict) -> bool:
 # Per-share RUPEE fields inside pos.val_target. Index levels (sensex_entry,
 # sector_entry) and beta are NOT per-share and must never be divided.
 VAL_TARGET_PRICE_FIELDS = ("base", "t_entry", "k_atr_target", "old_target")
-# ... and inside each row of its re-mark history.
+# ... and inside each row of its re-mark history (the close only for a
+# month-end before the ex-date - see restate_val_target).
 VAL_REMARK_PRICE_FIELDS = ("target", "close")
+# The records that ARE a valuation target (valuation_exit.SOURCE_SET, pinned
+# equal by a test - this module must not import the valuation chain). A
+# k x ATR or hand-set record has no anchor the monthly re-mark reads.
+VAL_TARGET_SOURCES = ("valuation", "retarget")
 
 
 def _recorded_actions(vt) -> list:
@@ -475,7 +480,7 @@ def _recorded_actions(vt) -> list:
 
 def restate_val_target(pos, ca: dict) -> bool:
     """Put the valuation target's own anchors on the post-action per-share
-    basis. Returns True when something was restated.
+    basis. Returns True when a valuation target's anchor was restated.
 
     THE FAULT (found 2026-11-27, fixed 2026-11-30): apply_to_position restated
     qty, entry, stop, target, peak and last_mark, but never pos.val_target.
@@ -486,17 +491,27 @@ def restate_val_target(pos, ca: dict) -> bool:
     same number with the close, could no longer fire. The position was left
     with only its stop, trail and max-hold.
 
-    Restated: base / t_entry / k_atr_target / old_target, and the target /
-    close of every re-mark history row - the Positions page prints the LAST
-    row's target beside the live price, so a pre-action figure left there
-    would read as a target ten times away. The rule is the one already used
-    for last_mark above: a retained price is kept on the same per-share basis
-    as quantity and entry; its date and its index moves are an observation and
-    are left exactly as recorded.
+    Restated: base / t_entry / k_atr_target / old_target, and the target of
+    every re-mark history row - the Positions page prints the LAST row's
+    target beside the live price, so a pre-action figure left there would
+    read as a target ten times away. A row's CLOSE is restated only when the
+    row's month-end is BEFORE the ex-date: a close recorded on or after it
+    was already read off a post-action bar (an action applied late - the
+    owner's audit restatement has no five-session limit - would otherwise
+    divide it a second time). The rule is the one already used for last_mark:
+    a retained price is kept on the same per-share basis as quantity and
+    entry; its date and its index moves are an observation and are left
+    exactly as recorded.
 
-    The action is recorded on the val_target WITH its ex-date and ratio, so
-    the re-mark can tell that a month-end before that date has a stored close
-    on an ambiguous basis (see engine._valuation_remark).
+    The action is recorded on the record WITH its ex-date and ratio, so the
+    re-mark can tell that a close read off a bar before that date is on an
+    ambiguous basis (see engine._valuation_remark).
+
+    Returns True only when the record IS a valuation target
+    (VAL_TARGET_SOURCES) - i.e. an anchor the re-mark reads was restated. A
+    k x ATR or hand-set record still has its stored prices restated and the
+    action recorded, and returns False: no valuation anchor moved, and the
+    journal must not say one did.
     """
     vt = getattr(pos, "val_target", None)
     if not isinstance(vt, dict) or not vt:
@@ -519,70 +534,104 @@ def restate_val_target(pos, ca: dict) -> bool:
     for fld in VAL_TARGET_PRICE_FIELDS:
         if fld in vt:
             vt[fld] = _div(vt[fld])
+    ex_date = str(ca.get("ex_date") or "")[:10]
     rows = vt.get("remarks")
     if isinstance(rows, list):
         new_rows = []
         for row in rows:
             if isinstance(row, dict):
                 row = dict(row)
-                for fld in VAL_REMARK_PRICE_FIELDS:
-                    if fld in row:
-                        row[fld] = _div(row[fld])
+                if "target" in row:
+                    row["target"] = _div(row["target"])
+                row_end = str(row.get("month_end") or "")[:10]
+                # a close of a month-end on or after the ex-date is already
+                # on the new basis; an undated row's close is left alone
+                if "close" in row and row_end and ex_date and row_end < ex_date:
+                    row["close"] = _div(row["close"])
             new_rows.append(row)
         vt["remarks"] = new_rows
     recorded = _recorded_actions(vt)
-    recorded.append({"key": ca_key(ca), "ex_date": str(ca.get("ex_date") or ""),
-                     "ratio": ratio})
+    recorded.append({"key": ca_key(ca), "ex_date": ex_date, "ratio": ratio})
     vt["corporate_actions"] = recorded
     pos.val_target = vt
-    return True
+    return vt.get("source") in VAL_TARGET_SOURCES
 
 
-def val_target_unrestated(pos) -> list:
-    """Keys of corporate actions this position absorbed AFTER its valuation
-    target was anchored, which the val_target does not record.
-
-    Non-empty means the target's anchors are still on the PRE-action
-    per-share basis: the position went through a split or bonus before
-    restate_val_target existed (2026-11-30). Its anchors cannot be repaired
-    from the record alone - whether an earlier re-mark already wrote a wrong
-    target is not recoverable - so the re-mark names the position and leaves
-    it alone rather than writing a target off by the ratio again.
-    An action dated on or before the anchor is fine: the target was set after
-    it, on the new basis.
-    """
-    vt = getattr(pos, "val_target", None) or {}
-    if not isinstance(vt, dict):
+def applied_after(pos, day_iso) -> list:
+    """Keys of the corporate actions this position has absorbed whose ex-date
+    is AFTER `day_iso` (ISO dates compare chronologically). Nothing dated =
+    nothing listed."""
+    day = str(day_iso or "")[:10]
+    if not day:
         return []
-    anchor = str(vt.get("anchor_date") or "")[:10]
-    if not anchor:
-        return []
-    recorded = {str(c.get("key")) for c in _recorded_actions(vt)}
     out = []
     for key in (getattr(pos, "ca_applied", None) or []):
         key = str(key)
-        if key in recorded:
-            continue
-        ex_date = key.rsplit("|", 1)[-1][:10]
-        if ex_date > anchor:            # ISO dates compare chronologically
+        if key.rsplit("|", 1)[-1][:10] > day:
             out.append(key)
     return out
 
 
-def val_target_straddle(vt: dict, month_end_iso: str) -> list:
-    """Recorded corporate actions that took effect AFTER this month-end.
+def val_target_basis_day(vt) -> str:
+    """The day a valuation target's per-share basis belongs to: the `asof` of
+    the stored record it was set from, else the day it was set. The record is
+    the truth here - a target set on an ex-date morning still came from the
+    evening before, i.e. from pre-action prices."""
+    if not isinstance(vt, dict):
+        return ""
+    return (str(vt.get("asof") or "")[:10] or str(vt.get("anchor_date") or "")[:10])
 
-    For such a month the position is already on the post-action basis while
-    the stock's stored close of the month-end may not be: the adjuster queues
-    a history re-fetch, but it lands later, and in the pass that applies the
-    action the store still holds the old-basis bar. Comparing a post-action
-    target with a pre-action close reads as a target far below the price - a
-    false VAL_TARGET_DOWN and a wrong SALE, the very fault class this module
-    exists to prevent. The re-mark still moves the target (index moves do not
-    depend on the action); it does not JUDGE that one month.
+
+def val_target_unrestated(pos) -> list:
+    """Keys of the corporate actions this position absorbed that its
+    valuation target was never restated for.
+
+    An action counts when its ex-date is AFTER the day the target's basis
+    belongs to (val_target_basis_day) and the target does not record it. Two
+    ways a position gets here, both from before 2026-11-30:
+
+      * the target was set, then the split was applied - and the adjuster of
+        the day restated the position but not the target's anchors;
+      * the split was applied, and the target was then set in the same pass
+        from the stored record of the evening before - a pre-split base
+        against a post-split entry (the re-target guard in
+        engine._valuation_retarget_one now refuses that).
+
+    Either way the anchors are on the old per-share basis. They cannot be
+    repaired from the record alone - whether a re-mark already wrote a wrong
+    target is not recoverable - so the re-mark names the position and leaves
+    it alone rather than writing a target off by the ratio again.
+    A target whose record is dated on or after the ex-date is fine.
     """
+    vt = getattr(pos, "val_target", None) or {}
+    if not isinstance(vt, dict):
+        return []
+    recorded = {str(c.get("key")) for c in _recorded_actions(vt)}
+    return [k for k in applied_after(pos, val_target_basis_day(vt))
+            if k not in recorded]
+
+
+def val_target_straddle(vt: dict, close_day_iso: str) -> list:
+    """Recorded corporate actions that took effect AFTER the day of the close
+    a re-mark is about to judge against.
+
+    The position is on the post-action basis; a stored bar from before the
+    ex-date may not be - the adjuster queues a history re-fetch that replaces
+    the series with a back-adjusted one, but in the pass that applies the
+    action (and until that re-fetch lands) the store still holds the old bars.
+    Comparing a post-action target with a pre-action close reads as a target
+    far below the price: a false VAL_TARGET_DOWN and a wrong SALE, the very
+    fault class this module exists to prevent. The re-mark still moves the
+    target (index moves do not depend on the action); it does not JUDGE it
+    against that close.
+
+    The caller passes the date of the bar it would use, not just the
+    month-end: a month-end bar missing from the store makes the last earlier
+    bar stand in for it, and that one can predate an ex-date inside the month.
+    """
+    day = str(close_day_iso or "")[:10]
     return [c for c in _recorded_actions(vt)
-            if str(c.get("ex_date") or "")[:10] > str(month_end_iso)[:10]]
+            if str(c.get("ex_date") or "")[:10] > day]
 
 
 def apply_to_position(pos, ca: dict) -> dict:
@@ -593,8 +642,15 @@ def apply_to_position(pos, ca: dict) -> dict:
     target's own per-share anchors and re-mark history ÷ ratio
     (restate_val_target), custom_levels untouched, the action recorded in
     pos.ca_applied. Returns the journal
-    body {before, after, cash_credit, remainder_shares}. Never sells."""
+    body {before, after, cash_credit, remainder_shares}. Never sells.
+
+    ALL OR ONCE: everything the stamp and the returned body need is read off
+    the action BEFORE the position is touched, so a malformed action raises
+    with the position unchanged; after the core fields are restated the stamp
+    is written at once and nothing below it can raise."""
     ratio = float(ca["ratio"])
+    key = ca_key(ca)
+    subject, ex_date, kind = ca["subject"], ca["ex_date"], ca["kind"]
     before = {"qty": int(pos.qty), "entry_price": round(float(pos.entry_price), 4),
               "stop_price": round(float(getattr(pos, "stop_price", 0.0) or 0.0), 4),
               "target_price": round(float(getattr(pos, "target_price", 0.0) or 0.0), 4),
@@ -610,35 +666,46 @@ def apply_to_position(pos, ca: dict) -> dict:
         v = float(getattr(pos, fld, 0.0) or 0.0)
         if v > 0:
             setattr(pos, fld, v / ratio)
+    # THE STAMP COMES NEXT, before any secondary record is touched. qty and
+    # the price fields above are now restated; a raise between here and the
+    # stamp would leave the position restated but unstamped, and the next pass
+    # would restate it AGAIN (qty x 100 on a 1:10). Each secondary record below
+    # is restated in its own guard: a damaged one is logged and left, and the
+    # function still returns the body the caller credits cash and journals from.
+    applied = list(getattr(pos, "ca_applied", None) or [])
+    applied.append(key)
+    pos.ca_applied = applied
+    who = getattr(pos, "ticker", "?")
     # Keep retained marks on the same per-share basis as quantity/entry.
     # Preserve the original observation time; a split is not a new quote.
-    from .portfolio_marks import last_mark
-    mark = last_mark(pos)
-    if mark:
-        pos.last_mark = {**mark, "price": float(mark["price"]) / ratio,
-                         "corporate_actions": list(mark.get("corporate_actions") or [])
-                                              + [ca_key(ca)]}
+    try:
+        from .portfolio_marks import last_mark
+        mark = last_mark(pos)
+        if mark:
+            done = mark.get("corporate_actions")
+            pos.last_mark = {**mark, "price": float(mark["price"]) / ratio,
+                             "corporate_actions": (list(done) if isinstance(done, list)
+                                                   else []) + [key]}
+    except Exception:                               # noqa: BLE001
+        log.exception("last mark not restated for %s", who)
     try:
         val_restated = restate_val_target(pos, ca)
     except Exception:                               # noqa: BLE001
-        # NEVER raise between the price fields above and the ca_applied stamp
-        # below: the position would be left restated but unstamped, and the
-        # next pass would restate it AGAIN. A valuation target left behind is
-        # caught by val_target_unrestated - named, never re-marked.
-        log.exception("valuation target not restated for %s",
-                      getattr(pos, "ticker", "?"))
+        # a valuation target left behind is caught by val_target_unrestated:
+        # named on the Positions page, never re-marked
+        log.exception("valuation target not restated for %s", who)
         val_restated = False
-    if getattr(pos, "orig_qty", 0):
-        pos.orig_qty = int(math.floor(pos.orig_qty * ratio + 1e-9))
-    applied = list(getattr(pos, "ca_applied", None) or [])
-    applied.append(ca_key(ca))
-    pos.ca_applied = applied
+    try:
+        if getattr(pos, "orig_qty", 0):
+            pos.orig_qty = int(math.floor(pos.orig_qty * ratio + 1e-9))
+    except Exception:                               # noqa: BLE001
+        log.exception("orig_qty not restated for %s", who)
     after = {"qty": int(pos.qty), "entry_price": round(pos.entry_price, 4),
              "stop_price": round(float(getattr(pos, "stop_price", 0.0) or 0.0), 4),
              "target_price": round(float(getattr(pos, "target_price", 0.0) or 0.0), 4),
              "peak_price": round(float(getattr(pos, "peak_price", 0.0) or 0.0), 4)}
-    return {"ticker": pos.ticker, "subject": ca["subject"], "ex_date": ca["ex_date"],
-            "kind": ca["kind"], "ratio": ratio, "before": before, "after": after,
+    return {"ticker": pos.ticker, "subject": subject, "ex_date": ex_date,
+            "kind": kind, "ratio": ratio, "before": before, "after": after,
             "remainder_shares": round(remainder, 6), "cash_credit": round(credit, 2),
             "val_target_restated": bool(val_restated),
             "source": ca.get("source", "")}

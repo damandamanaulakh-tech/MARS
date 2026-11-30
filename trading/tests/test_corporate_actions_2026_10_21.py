@@ -300,7 +300,13 @@ def test_corporate_actions_imports_nothing_from_web_or_the_valuation_chain():
     src = _code(ROOT / "trading" / "corporate_actions.py")
     assert not re.search(r"^\s*(from|import)\s+web\b", src, re.M)
     assert "from web" not in src and "import web" not in src
-    # and it stays inside the two helpers it has always used
+    # a static reader cannot see a dynamic import - and the old word check
+    # did catch one that named the valuation chain - so none is allowed at all
+    for dynamic in ("importlib", "__import__", "sys.modules"):
+        assert dynamic not in src, dynamic
+    # its package-relative imports stay the two helpers it has always used
+    # (an absolute `from trading import x` is caught by the web / valuation
+    # checks above only - the same reach the old test had)
     assert {m for m in mods if m.startswith(".")} <= {
         ".calendars", ".calendars.is_trading_day",
         ".portfolio_marks", ".portfolio_marks.last_mark"}

@@ -27,9 +27,25 @@ THREE THINGS ARE PINNED HERE, each through the real engine path
 
 Index levels (Sensex / sector at entry) and beta are NOT per-share numbers
 and must not move.
+
+AN INDEPENDENT REVIEW OF THE FIRST CUT (same day) found a SECOND DOOR to the
+same damage and four smaller faults; each is pinned in the last section:
+
+  4. the stored valuation RECORD of the evening before a split is on the old
+     per-share basis, so a held k x ATR position was re-targeted from it the
+     morning after (Rs 980 on a Rs 100 share) - refused now, until a record
+     valued on or after the ex-date exists;
+  5. "the valuation anchor moved" was claimed for k x ATR and hand-set
+     records, which have none;
+  6. a late-applied action divided a history close that was already on the
+     new basis;
+  7. the month was judged against whatever bar stood in for a missing
+     month-end bar, which can predate an ex-date inside the month;
+  8. two more places between the price fields and the stamp could raise.
 """
 from __future__ import annotations
 
+import json
 from datetime import date, datetime, timedelta
 
 import pandas as pd
@@ -47,8 +63,12 @@ SPLIT_1_TO_10 = ("Face Value Split (Sub-Division) - From Rs 10/- Per Share "
 
 @pytest.fixture
 def levels(monkeypatch):
+    """Index levels + (empty by default) stored valuation records."""
     lv = _Levels(_month_levels())
-    monkeypatch.setattr(VE, "_RECORD_READER", lambda tickers: {})
+    lv.records = {}
+    monkeypatch.setattr(VE, "_RECORD_READER",
+                        lambda tickers: {t: lv.records[t] for t in tickers
+                                         if t in lv.records})
     monkeypatch.setattr(VE, "_LEVEL_READER", lv)
     return lv
 
@@ -130,9 +150,12 @@ def test_a_split_restates_the_valuation_anchors_with_the_shares(tmp_path, levels
         {"key": "TCS|2026-10-21", "ex_date": "2026-10-21", "ratio": 10.0}]
     assert pos.ca_applied == ["TCS|2026-10-21"]
     assert ca.val_target_unrestated(pos) == []
-    # and it survives the JSON round trip the book is saved through
-    back = PaperPosition.from_dict(pos.to_dict())
-    assert back.val_target == vt
+    # and it survives the JSON text the book is saved as - serialised, not
+    # just copied
+    text = json.dumps(pos.to_dict(), default=str)
+    back = PaperPosition.from_dict(json.loads(text))
+    assert back.val_target == vt and back.ca_applied == ["TCS|2026-10-21"]
+    assert ca.val_target_unrestated(back) == []
 
 
 def test_the_monthly_remark_after_a_split_stays_on_the_new_basis(tmp_path, levels):
@@ -262,13 +285,56 @@ def test_a_split_after_the_month_end_does_not_judge_that_month(tmp_path, levels)
     assert last["close"] == pytest.approx(95.0) and last["close_source"] == "history"
 
 
-def test_a_split_inside_the_month_is_judged_normally(tmp_path, levels):
-    """The guard is for a month-end BEFORE the ex-date only. A split on the
-    21st leaves the 30 Oct bar on the new basis - that month is judged."""
+def test_a_split_on_the_month_end_itself_is_judged_normally(tmp_path, levels):
+    """The guard is for a close read off a bar BEFORE the ex-date only. A
+    split on 30 Oct leaves the 30 Oct bar on the new basis (earlier bars, not
+    yet re-fetched, still read 1,000): that month is judged, and indices -20%
+    put the target at 91.20, at or below the 95 close - a real exit."""
+    levels.series[("sensex", None)] = _ser({"2026-10-05": 1000, "2026-10-30": 800,
+                                            "2026-11-02": 790})
+    levels.series[("sector", "IT")] = _ser({"2026-10-05": 500, "2026-10-30": 400,
+                                            "2026-11-02": 398})
+    e = _engine(tmp_path)
+    pos = _pre_split_pos()
+    e.portfolio.positions["TCS.NS"] = pos
+    assert _split(e, "2026-10-30")
+    stepped = _hist("2026-11-02", 1000.0, {"2026-10-30": 95.0, "2026-11-02": 96.0})
+    e._valuation_pass({"TCS.NS": 96.0}, stepped, NOW_REMARK)
+    assert pos.target_price == pytest.approx(91.2)
+    assert pos.val_target["exit_due"] is True
+    j = _journal(e, "VALUATION_REMARK")[-1]
+    assert j["close"] == pytest.approx(95.0) and "judgement" not in j
+
+
+def test_a_missing_month_end_bar_is_not_judged_against_a_pre_split_close(tmp_path, levels):
+    """Split on 28 Oct; the store has no bar for 28-30 Oct but does have
+    2 Nov. The last bar on or before the month-end is then 27 Oct - Rs 1,000,
+    pre-split - standing in for the month-end close. 141.12 against 1,000
+    reads as VAL_TARGET_DOWN and would SELL. The guard compares the ex-date
+    with the day of the bar actually used, not with the month-end."""
+    e = _engine(tmp_path)
+    pos = _pre_split_pos()
+    e.portfolio.positions["TCS.NS"] = pos
+    assert _split(e, "2026-10-28")
+    hist = _hist("2026-11-02", 1000.0, {"2026-11-02": 101.0})
+    frame = hist["TCS.NS"]
+    hist["TCS.NS"] = frame.drop([pd.Timestamp(d) for d in
+                                 ("2026-10-28", "2026-10-29", "2026-10-30")])
+    close, source, bar_day = e._month_end_bar("TCS.NS", hist, date(2026, 10, 30), {})
+    assert (close, source, bar_day) == (1000.0, "history", date(2026, 10, 27))
+    e._valuation_pass({"TCS.NS": 101.0}, hist, NOW_REMARK)
+    assert pos.target_price == pytest.approx(141.12)
+    assert pos.val_target["exit_due"] is False
+    j = _journal(e, "VALUATION_REMARK")[-1]
+    assert j["judgement"] == "skipped_corporate_action" and j["close"] is None
+    assert "2026-10-27" in j["why"]
+
+
+def test_the_guard_compares_with_the_day_of_the_close_used():
     vt = {"corporate_actions": [{"key": "TCS|2026-10-21", "ex_date": "2026-10-21",
                                  "ratio": 10.0}]}
     assert ca.val_target_straddle(vt, "2026-10-30") == []
-    assert ca.val_target_straddle(vt, "2026-10-21") == []     # ex-date == month-end
+    assert ca.val_target_straddle(vt, "2026-10-21") == []     # the ex-date's own bar
     assert ca.val_target_straddle(vt, "2026-10-19") == vt["corporate_actions"]
     assert ca.val_target_straddle({}, "2026-10-30") == []
     assert ca.val_target_straddle(None, "2026-10-30") == []
@@ -399,7 +465,8 @@ def test_a_k_atr_and_a_retargeted_position_are_restated_too():
     pos = _pre_split_pos()
     pos.val_target = {"source": "k_atr", "k_atr_target": 1250.0,
                       "reason": "not_judged:unattractive"}
-    assert ca.restate_val_target(pos, _action()) is True
+    # False: its stored target is restated, but it has no valuation ANCHOR
+    assert ca.restate_val_target(pos, _action()) is False
     assert pos.val_target["k_atr_target"] == pytest.approx(125.0)
     assert pos.val_target["reason"] == "not_judged:unattractive"
     assert ca.val_target_unrestated(pos) == []          # no anchor: never "stale"
@@ -436,25 +503,43 @@ def test_a_failed_restatement_never_leaves_the_split_unstamped(tmp_path, levels,
         "anchors_predate_corporate_action"
 
 
-def test_the_journal_line_says_the_valuation_anchor_moved(tmp_path, levels):
+def _apply_to(tmp_path, name, val_target):
+    """One 1:10 split through the engine on a position carrying `val_target`."""
+    pos = _pre_split_pos()
+    pos.ticker, pos.val_target = "INFY.NS", val_target
+    e = _engine(tmp_path / name)
+    e.portfolio.positions["INFY.NS"] = pos
+    line = e.apply_corporate_actions(
+        today=date(2026, 10, 21), now=datetime(2026, 10, 21, 5, 0),
+        actions_for=lambda s: ca.parse_rows([{
+            "symbol": "INFY", "exDate": "21-Oct-2026", "subject": SPLIT_1_TO_10,
+            "source": "nse_api"}]))[0]
+    return pos, line
+
+
+def test_the_journal_line_says_the_valuation_anchor_moved_only_when_one_did(tmp_path, levels):
     e = _engine(tmp_path)
     pos = _pre_split_pos()
     e.portfolio.positions["TCS.NS"] = pos
     line = _split(e, "2026-10-21")[0]
     assert line["val_target_restated"] is True
     assert "the valuation target's own anchor" in line["why"]
-    # a position with no valuation target says nothing of the kind
-    plain = _pre_split_pos()
-    plain.ticker, plain.val_target = "INFY.NS", {}
-    e2 = _engine(tmp_path / "b")
-    e2.portfolio.positions["INFY.NS"] = plain
-    line = e2.apply_corporate_actions(
-        today=date(2026, 10, 21), now=datetime(2026, 10, 21, 5, 0),
-        actions_for=lambda s: ca.parse_rows([{
-            "symbol": "INFY", "exDate": "21-Oct-2026", "subject": SPLIT_1_TO_10,
-            "source": "nse_api"}]))[0]
-    assert line["val_target_restated"] is False
-    assert "valuation target" not in line["why"]
+    # THE PRODUCTION SHAPES THAT HAVE NO VALUATION TARGET. Every position
+    # opened since item 19 carries a non-empty record, so the first cut's
+    # "any non-empty dict" claimed an anchor moved on nearly every split.
+    for name, record in [
+            ("k_atr", {"source": "k_atr", "reason": "below_margin", "k_atr_target": 1250.0}),
+            ("owner", {"source": "owner", "replaced": "valuation",
+                       "reason": "hand-typed target on the order ticket"}),
+            ("empty", {})]:
+        other, line = _apply_to(tmp_path, name, record)
+        assert line["val_target_restated"] is False, name
+        assert "valuation target" not in line["why"], name
+        assert other.qty == 1000 and other.ca_applied == ["INFY|2026-10-21"], name
+    # ... while a k x ATR record's own stored target still moves with the shares
+    other, _ = _apply_to(tmp_path, "k_atr2", {"source": "k_atr", "k_atr_target": 1250.0})
+    assert other.val_target["k_atr_target"] == pytest.approx(125.0)
+    assert other.val_target["corporate_actions"][0]["key"] == "INFY|2026-10-21"
 
 
 @pytest.mark.parametrize("damaged", [5, "x", {"key": "TCS|2026-10-21"}, [1, None, "row"]])
@@ -472,27 +557,215 @@ def test_a_damaged_record_list_reads_as_nothing_recorded(damaged):
 
 
 def test_the_price_fields_named_are_the_ones_the_engine_writes():
-    """A per-share field added to the valuation target later must be added to
-    the restated set too. The two builders in engine.py are read as code: a
-    new numeric key that is not an index level, beta or a date fails here."""
+    """A per-share field added to the valuation record later must be added to
+    the restated set too. Every place that BUILDS or WRITES a key of that
+    record is read as code - engine.py's two valuation builders, its k x ATR
+    builders, the hand-set record in orders.py, and every `vt[...] = ...`
+    assignment - and a key that is not a known non-price field fails here."""
     import ast
     from pathlib import Path
-    src = Path(ca.__file__).resolve().parent.joinpath("engine.py").read_text()
-    tree = ast.parse(src)
-    keys = set()
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Dict):
-            continue
-        names = [k.value for k in node.keys if isinstance(k, ast.Constant)]
-        if "t_entry" in names and "anchor_date" in names:
-            keys |= set(names)
-    assert keys, "the valuation-target builders were not found in engine.py"
+    root = Path(ca.__file__).resolve().parent
+    sources = ("valuation", "retarget", "k_atr", "owner")
+    keys, builders = set(), 0
+    for name in ("engine.py", "orders.py"):
+        tree = ast.parse(root.joinpath(name).read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Dict):
+                pairs = {k.value: v for k, v in zip(node.keys, node.values)
+                         if isinstance(k, ast.Constant)}
+                src = pairs.get("source")
+                is_record = (isinstance(src, ast.Constant) and src.value in sources
+                             and ("reason" in pairs or "t_entry" in pairs))
+                if is_record or ("t_entry" in pairs and "anchor_date" in pairs):
+                    keys |= set(pairs)
+                    builders += 1
+            elif isinstance(node, ast.Assign):
+                for tgt in node.targets:
+                    if (isinstance(tgt, ast.Subscript) and isinstance(tgt.value, ast.Name)
+                            and tgt.value.id == "vt"
+                            and isinstance(tgt.slice, ast.Constant)):
+                        keys.add(tgt.slice.value)
+    assert builders >= 5, f"only {builders} record builders found - the reader is broken"
     not_per_share = {"source", "asof", "verdict", "family", "sensex_entry",
                      "sector_entry", "sector_index", "beta", "entry_fill_date",
                      "anchor_date", "last_remark_month", "remarks", "exit_due",
-                     "retargeted", "retarget_date"}
+                     "retargeted", "retarget_date", "reason", "replaced"}
     assert keys - not_per_share == set(ca.VAL_TARGET_PRICE_FIELDS)
     row = VE.remark_entry("2026-10", date(2026, 10, 30), 0.1, 0.15, 1.2, 141.12,
                           100.0, "IT")
     assert set(row) - {"month", "month_end", "sensex_move", "sector_move", "beta",
                        "sector_leg"} == set(ca.VAL_REMARK_PRICE_FIELDS)
+    # this module may not import the valuation chain, so the two lists of
+    # "what is a valuation target" are pinned equal here instead
+    assert tuple(ca.VAL_TARGET_SOURCES) == tuple(VE.SOURCE_SET)
+
+
+# ------------------------------- the review's findings, each pinned (4 - 8)
+
+def _held_k_atr(target=1250.0):
+    """Held on k x ATR at Rs 1,000: its record did not qualify at the buy."""
+    pos = _pre_split_pos()
+    pos.entry_date = datetime(2026, 9, 1)
+    pos.target_price = target
+    pos.val_target = {"source": "k_atr", "reason": "below_margin",
+                      "k_atr_target": target}
+    return pos
+
+
+def _record(asof, base, **kw):
+    r = {"ticker": "TCS.NS", "asof": asof, "verdict": "watch", "range_status": "OK",
+         "base_target": base, "low": base * 0.8, "high": base * 1.2,
+         "family": "earnings", "method": "pe", "sector_index": "IT", "beta": 1.2,
+         "version": "2026-10-14", "drafted": False, "note": "fixture"}
+    r.update(kw)
+    return r
+
+
+def test_a_record_valued_before_the_split_never_retargets_a_held_position(tmp_path, levels):
+    """THE SECOND DOOR. Friday's record: base Rs 980 against an entry of
+    Rs 1,000 - below the 5% margin, no valuation target. Monday the stock
+    splits 1:10. The adjuster makes the entry Rs 100, and that same record now
+    clears the margin ten times over: the position was re-targeted to Rs 980
+    on a Rs 100 share, and re-marked from 980 every month after."""
+    levels.records["TCS.NS"] = _record("2026-10-30", 980.0)
+    e = _engine(tmp_path)
+    pos = _held_k_atr()
+    e.portfolio.positions["TCS.NS"] = pos
+    # before the split the record does not qualify - nothing happens
+    e._valuation_pass({"TCS.NS": 1000.0}, _hist("2026-10-30", 1000.0),
+                      datetime(2026, 10, 30, 5, 0))
+    assert pos.val_target["source"] == "k_atr" and pos.target_price == 1250.0
+    _split(e, "2026-11-02", now=NOW_REMARK)
+    assert pos.entry_price == pytest.approx(100.0)
+    assert pos.target_price == pytest.approx(125.0)
+    for hours in (0, 1):                      # two passes the same morning
+        e._valuation_pass({"TCS.NS": 100.0}, _hist("2026-11-02", 100.0),
+                          NOW_REMARK + timedelta(hours=hours))
+    assert pos.val_target["source"] == "k_atr"            # NOT re-targeted
+    assert pos.target_price == pytest.approx(125.0)       # not 980
+    assert not _journal(e, "VALUATION_RETARGET")
+    waiting = _journal(e, "VALUATION_RETARGET_WAITING")
+    assert len(waiting) == 1                               # once a day a name
+    assert waiting[0]["ticker"] == "TCS.NS"
+    assert waiting[0]["record_asof"] == "2026-10-30"
+    assert waiting[0]["corporate_actions"] == ["TCS|2026-11-02"]
+
+
+def test_a_record_valued_on_or_after_the_ex_date_retargets_as_before(tmp_path, levels):
+    """The guard waits for a fresh record; it does not switch the re-target
+    off. The evening after the split the record is valued at the new price."""
+    e = _engine(tmp_path)
+    pos = _held_k_atr()
+    e.portfolio.positions["TCS.NS"] = pos
+    _split(e, "2026-11-02", now=NOW_REMARK)
+    # a fresh record still below the margin: no target, and nothing "waiting"
+    levels.records["TCS.NS"] = _record("2026-11-02", 98.0)
+    e._valuation_pass({"TCS.NS": 100.0}, _hist("2026-11-03", 100.0),
+                      datetime(2026, 11, 3, 5, 0))
+    assert pos.val_target["source"] == "k_atr"
+    assert not _journal(e, "VALUATION_RETARGET_WAITING")
+    # a fresh record above it: re-targeted on the NEW basis
+    levels.series[("sensex", None)] = _ser({"2026-11-02": 1105, "2026-11-03": 1110})
+    levels.series[("sector", "IT")] = _ser({"2026-11-02": 580, "2026-11-03": 582})
+    levels.records["TCS.NS"] = _record("2026-11-02", 112.0)
+    e._valuation_pass({"TCS.NS": 100.0}, _hist("2026-11-03", 100.0),
+                      datetime(2026, 11, 3, 6, 0))
+    assert pos.val_target["source"] == "retarget"
+    assert pos.target_price == pytest.approx(112.0)
+    assert pos.val_target["t_entry"] == pytest.approx(112.0)
+    assert ca.val_target_unrestated(pos) == []
+
+
+def test_the_stale_check_reads_the_day_of_the_record_not_the_day_it_was_used():
+    """A position the OLD code re-targeted through that door: split applied
+    and target set the SAME morning (anchor = ex-date), from the record of the
+    evening before. Dated by its anchor it looks healthy; dated by its record
+    it is what it is - a pre-split base on a post-split position."""
+    pos = _legacy_stale_pos(target=980.0)
+    pos.ca_applied = ["TCS|2026-11-02"]
+    pos.val_target.update({"source": "retarget", "retargeted": True,
+                           "retarget_date": "2026-11-02", "asof": "2026-10-30",
+                           "anchor_date": "2026-11-02", "t_entry": 980.0, "base": 980.0})
+    assert ca.val_target_basis_day(pos.val_target) == "2026-10-30"
+    assert ca.val_target_unrestated(pos) == ["TCS|2026-11-02"]
+    # the same position with a record valued on the ex-date is healthy
+    pos.val_target["asof"] = "2026-11-02"
+    assert ca.val_target_unrestated(pos) == []
+    # a record with no asof falls back to the day the target was set
+    pos.val_target.pop("asof")
+    assert ca.val_target_basis_day(pos.val_target) == "2026-11-02"
+    assert ca.val_target_unrestated(pos) == []
+    pos.val_target["anchor_date"] = "2026-10-05"
+    assert ca.val_target_unrestated(pos) == ["TCS|2026-11-02"]
+    # nothing dated = nothing claimed
+    assert ca.applied_after(pos, "") == [] and ca.applied_after(pos, None) == []
+    assert ca.val_target_basis_day(None) == ""
+
+
+def test_a_late_applied_action_does_not_divide_a_close_already_on_the_new_basis():
+    """The owner's audit restatement applies an action with no five-session
+    limit. By then a re-mark row for a month-end AFTER the ex-date exists: its
+    target was computed from the old anchor (old scale - divide it), its close
+    was read off a post-split bar (already right - leave it)."""
+    before_ex = {"month": "2026-09", "month_end": "2026-09-30", "sensex_move": 0.02,
+                 "sector_move": 0.03, "beta": 1.2, "target": 1180.0, "close": 990.0,
+                 "sector_leg": "IT"}
+    after_ex = {"month": "2026-10", "month_end": "2026-10-30", "sensex_move": 0.10,
+                "sector_move": 0.15, "beta": 1.2, "target": 1411.2, "close": 100.0,
+                "sector_leg": "IT"}
+    undated = {"month": "2026-08", "target": 1150.0, "close": 980.0}
+    pos = _pre_split_pos(anchor="2026-09-01", entry_date="2026-09-01",
+                         remarks=[undated, before_ex, after_ex])
+    pos.target_price = 1411.2
+    body = ca.apply_to_position(pos, _action(ex="2026-10-21"))
+    assert body["val_target_restated"] is True
+    rows = pos.val_target["remarks"]
+    assert rows[1]["target"] == pytest.approx(118.0)
+    assert rows[1]["close"] == pytest.approx(99.0)          # before the ex-date
+    assert rows[2]["target"] == pytest.approx(141.12)
+    assert rows[2]["close"] == pytest.approx(100.0)         # NOT 10.0
+    assert rows[0]["target"] == pytest.approx(115.0)
+    assert rows[0]["close"] == 980.0                        # undated: left alone
+    assert pos.target_price == pytest.approx(141.12)
+    assert pos.val_target["t_entry"] == pytest.approx(120.0)
+
+
+@pytest.mark.parametrize("damage", ["last_mark", "orig_qty"])
+def test_a_damaged_secondary_record_never_leaves_the_split_unstamped(tmp_path, levels,
+                                                                     damage):
+    """Two more places sat between the price fields and the stamp. Either
+    raising left the position restated but unstamped - restated AGAIN on the
+    next pass - and lost the caller its cash credit and its journal line."""
+    e = _engine(tmp_path)
+    pos = _pre_split_pos()
+    if damage == "last_mark":
+        # a VALID mark (so it is read) whose action list is not a list
+        pos.last_mark = {"price": 1010.0, "source": "upstox_ltp",
+                         "received_at": "2026-10-20T10:00:00", "corporate_actions": 5}
+    else:
+        pos.orig_qty = "not a number"
+    e.portfolio.positions["TCS.NS"] = pos
+    applied = _split(e, "2026-10-21")
+    assert len(applied) == 1                                # the body came back
+    assert pos.qty == 1000 and pos.entry_price == pytest.approx(100.0)
+    assert pos.ca_applied == ["TCS|2026-10-21"]
+    assert pos.val_target["t_entry"] == pytest.approx(120.0)   # the rest still ran
+    assert _split(e, "2026-10-21") == [] and pos.qty == 1000   # never twice
+    assert len(_journal(e, "CORPORATE_ACTION_APPLIED")) == 1
+    if damage == "last_mark":
+        # the mark itself is still restated; its damaged list reads as empty
+        assert pos.last_mark["price"] == pytest.approx(101.0)
+        assert pos.last_mark["corporate_actions"] == ["TCS|2026-10-21"]
+
+
+@pytest.mark.parametrize("missing", ["symbol", "ex_date", "subject", "kind", "ratio"])
+def test_a_malformed_action_raises_before_the_position_is_touched(missing):
+    """Everything the stamp and the body need is read first: a malformed
+    action must fail with the position UNCHANGED, never half restated."""
+    pos = _pre_split_pos()
+    before = json.dumps(pos.to_dict(), default=str, sort_keys=True)
+    action = _action()
+    action.pop(missing)
+    with pytest.raises((KeyError, TypeError, ValueError)):
+        ca.apply_to_position(pos, action)
+    assert json.dumps(pos.to_dict(), default=str, sort_keys=True) == before

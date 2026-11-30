@@ -12,10 +12,14 @@ dict (the 2026-08-21 lesson: a fixture must model the live book's shape):
     marked on its row - the engine no longer re-marks it, and a caveat that
     lives only in the journal is one the owner never sees;
   * a healthy position carries no such mark;
-  * the restated target survives the Mongo hydrate and the save mirror.
+  * the restated target survives the JSON text, the Mongo hydrate and the
+    save mirror (the save wrapper is really called);
+  * the owner's AUDIT restatement (/trades/correct), the adjuster's second
+    caller, restates a valuation target too.
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime
 
 from fastapi.testclient import TestClient
@@ -108,7 +112,7 @@ def test_a_position_without_a_valuation_target_is_never_marked_stale():
     assert _target_source(pos)["stale_actions"] == []
 
 
-def test_the_restated_target_survives_the_mongo_hydrate_and_the_save_mirror(
+def test_the_restated_target_survives_json_the_mongo_hydrate_and_the_save_mirror(
         tmp_path, monkeypatch):
     from web import db as history_db
     monkeypatch.setattr(history_db, "closed_history_policy", lambda: {})
@@ -119,9 +123,66 @@ def test_the_restated_target_survives_the_mongo_hydrate_and_the_save_mirror(
         {"key": "ZZSPLIT|2026-11-04", "ex_date": "2026-11-04", "ratio": 10.0}]
     from trading.config import Config
     p2 = Portfolio.fresh(Config(state_dir=str(tmp_path)))
-    state._hydrate_portfolio_from_mongo(
-        p2, {"cash": 1.0, "positions": {pos.ticker: pos.to_dict()}})
+    # the hydrate, from a document that has really been through JSON text
+    doc = json.loads(json.dumps(
+        {"cash": 1.0, "positions": {pos.ticker: pos.to_dict()}}, default=str))
+    state._hydrate_portfolio_from_mongo(p2, doc)
     back = p2.positions[pos.ticker]
     assert back.val_target == pos.val_target
     assert back.ca_applied == ["ZZSPLIT|2026-11-04"]
     assert ca.val_target_unrestated(back) == []
+    # the save mirror: the wrapper is CALLED and what it sends is JSON-clean
+    sent = {}
+    monkeypatch.setattr(history_db, "is_connected", lambda: True)
+    monkeypatch.setattr(history_db, "save_portfolio",
+                        lambda d, doc_id="default": sent.update(d))
+    p2.save()
+    mirrored = sent["positions"][pos.ticker]
+    assert mirrored["val_target"] == pos.val_target
+    assert json.loads(json.dumps(mirrored["val_target"])) == pos.val_target
+    # and the JSON file the book writes to disk reads back the same
+    from trading.paper import Portfolio as _P
+    again = _P.load_or_fresh(Config(state_dir=str(tmp_path)))
+    assert again.positions[pos.ticker].val_target == pos.val_target
+
+
+def test_the_owners_audit_restatement_restates_the_valuation_target_too(tmp_path):
+    """/trades/correct -> trade_audit.apply_corrections calls the SAME
+    adjuster, with no five-session limit. A split the daily job missed is
+    applied by the owner weeks later; the valuation anchor must move then."""
+    from trading.config import Config
+    from web import trade_audit as ta
+    split = ("Face Value Split (Sub-Division) - From Rs 10/- Per Share "
+             "To Rs 5/- Per Share")
+    rows = [{"symbol": "BLSE", "exDate": "06-Oct-2026", "isin": "INE0NLT01010",
+             "subject": split}]
+    daily = [{"date": d, "open": o, "high": h, "low": lo, "close": c} for d, o, h, lo, c in [
+        ("2026-09-30", 161.5, 166.0, 160.55, 164.3), ("2026-10-01", 165.5, 167.4, 159.15, 161.0),
+        ("2026-10-05", 162.5, 163.9, 158.0, 159.6), ("2026-10-06", 163.7, 164.0, 160.05, 160.9),
+        ("2026-10-07", 158.3, 160.75, 156.5, 158.2), ("2026-10-08", 156.15, 160.8, 155.2, 157.55)]]
+    cfg = Config(state_dir=str(tmp_path), mode="nifty200_momentum")
+    cfg.apply_mode_preset()
+    p = Portfolio.fresh(cfg)
+    pos = PaperPosition(ticker="BLSE.NS", qty=100, entry_price=320.16,
+                        entry_date=datetime(2026, 10, 1, 4, 5), sector="IT",
+                        peak_price=330.0, entry_score=70.0, reasoning="f",
+                        mode="nifty200_momentum", stop_price=304.15, target_price=384.19)
+    pos.val_target = {"source": "valuation", "base": 384.19, "asof": "2026-09-30",
+                      "verdict": "attractive", "family": "earnings", "t_entry": 384.19,
+                      "k_atr_target": 390.0, "anchor_date": "2026-10-01",
+                      "entry_fill_date": "2026-10-01", "remarks": [],
+                      "last_remark_month": None, "exit_due": False}
+    p.positions = {pos.ticker: pos}
+    res = ta.audit_all(p, [], lambda *a: daily, lambda *a: None, lambda s: rows,
+                       cfg=cfg, budget=0)
+    out = ta.apply_corrections(p, res, [res["rows"][0]["id"]], cfg=cfg)
+    assert len(out["done"]) == 1 and pos.qty == 200
+    assert pos.ca_applied == ["BLSE|2026-10-06"]
+    vt = pos.val_target
+    assert abs(vt["t_entry"] - 384.19 / 2) < 1e-9 and abs(vt["base"] - 384.19 / 2) < 1e-9
+    assert abs(vt["k_atr_target"] - 195.0) < 1e-9
+    assert vt["corporate_actions"] == [
+        {"key": "BLSE|2026-10-06", "ex_date": "2026-10-06", "ratio": 2.0}]
+    assert abs(pos.target_price - vt["t_entry"]) < 1e-9
+    assert ca.val_target_unrestated(pos) == []
+    assert _target_source(pos)["stale_actions"] == []
