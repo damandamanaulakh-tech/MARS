@@ -60,9 +60,23 @@ def test_category_shares_match_the_config():
     c, d = Config(), _doc()
     assert c.category_budgets_enabled is True
     from trading import category_budget as cb
+    # every STORED share is still printed on the page...
     for category, field in cb.SHARE_FIELDS.items():
         assert f"**{cb.LABELS[category]} {getattr(c, field) * 100:.0f}%**" in d
-    assert cb.share_total(c) == 1.0
+    assert cb.configured_total(c) == 1.0
+    # ...but since the owner's 2026-11-30 order only two of them BAR anything,
+    # and the page must say which. Pinned on the config AND the page, so
+    # neither can drift from the other.
+    assert cb.capped_segments(c) == ("intraday", cb.OCEAN)
+    flat = " ".join(d.split())
+    assert ("Only **Intraday 10%** and **Ocean 2%** of deployable equity "
+            "after reserve still cap a segment") in flat
+    assert ("**Momentum, Short, Swing and Positional have NO total-capital "
+            "bar**") in flat
+    for category in cb.SHARE_FIELDS:
+        barred = category in cb.capped_segments(c)
+        assert (cb.share(c, category) is not None) is barred, category
+    assert abs(cb.share_total(c) - 0.12) < 1e-9   # the ring-fenced part only
 
 
 def test_reserve_ladder_matches_risk_v2():

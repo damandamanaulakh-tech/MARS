@@ -1254,9 +1254,27 @@ class TradingEngine:
         # minimum ticket (owner 2026-11-27, "cap only, never block") and only
         # refuses the entry while cfg.measured_kelly_block_enabled is on.
         mk = self._measured_kelly(now) if picks else None
+        # OWNER REQUEST 2026-11-30: the intraday segment has its own switch.
+        # OFF means "show me the trade but do not add a position in that":
+        # the pass above has already scored and STORED the picks and the scan
+        # matrix, so every screen still lists them; each is refused here and
+        # lands in last_scan_skipped, so the page reads shown-not-bought
+        # rather than silently empty. Held intraday positions are untouched -
+        # their stops, targets and the 15:25 square-off all still run - and
+        # the owner's own BUY button and the Buy Desk are not gated by it.
+        intraday_off = (cfg.mode == "intraday" and not bool(
+            getattr(cfg, "intraday_entries_enabled", True)))
         cleared: list = []
         for pick in picks:
             with de.capture(pick["decision"]):
+                if intraday_off:
+                    de.put(pick["decision"], "intraday_switch", False, True,
+                           passed=False,
+                           reason="Intraday entries switched off by the owner "
+                                  "— shown, not bought")
+                    skipped.append({"ticker": pick["ticker"],
+                                    "reason": "intraday_entries_off"})
+                    continue
                 try:
                     self._check_entry_persistence(pick["decision"])
                 except ValueError as exc:
@@ -1716,6 +1734,7 @@ class TradingEngine:
                     raise
                 opened.append(pick["ticker"])
         self._journal_budget_full(skipped, now)
+        self._journal_intraday_off(skipped, now)
         self._journal_loss_halt(skipped, now)
 
         if side_pass:
@@ -4115,6 +4134,30 @@ class TradingEngine:
             return None
         cap = float(mk.fraction) * float(equity)
         return max(cap, floor)
+
+    def _journal_intraday_off(self, skipped: list, now: datetime) -> None:
+        """ONE line a day when the owner's intraday switch refused this pass's
+        picks (owner request 2026-11-30). Once a day, not once a stock: the
+        intraday pass can list ~100 names and a line each would bury the
+        journal. A refusal the owner cannot see is the lying-screen class."""
+        names = [r["ticker"] for r in skipped
+                 if r.get("reason") == "intraday_entries_off"]
+        if not names:
+            return
+        today_iso = now.date().isoformat()
+        if any(e.get("action") == "INTRADAY_ENTRIES_OFF"
+               and str(e.get("ts", "")).startswith(today_iso)
+               for e in self.portfolio.decision_journal):
+            return
+        self.portfolio.decision_journal.append({
+            "ts": now.isoformat(), "action": "INTRADAY_ENTRIES_OFF",
+            "category": "intraday", "picks": names[:20], "n": len(names),
+            "why": (f"Intraday found {len(names)} pick(s) and bought none — "
+                    "the Intraday Entries switch is off (MARS Den, Algo settings). The "
+                    "trades are still shown on the scan page. Held intraday "
+                    "positions keep their stops, targets and the 15:25 "
+                    "square-off; your own BUY button still works."),
+        })
 
     def _journal_budget_full(self, skipped: list, now: datetime) -> None:
         """One CATEGORY_BUDGET_FULL line per category per day when this pass

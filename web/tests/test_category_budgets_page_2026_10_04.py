@@ -43,9 +43,33 @@ def test_the_risk_page_shows_all_six_shares():
         card = html.split("category_budget_marker")[1].split("IFR OVERLAY")[0]
         for label in ("Momentum", "Intraday", "Short", "Swing", "Positional", "Ocean"):
             assert label in card, label
-        for fraction in ("30%", "10%", "24%", "2%"):
-            assert fraction in card
+        # what each segment has SPENT is shown whichever policy is live
         assert "₹10,00,000" in card and "₹3,00,000" in card
+
+        # LIVE DEFAULT since the owner's 2026-11-30 order: only Intraday and
+        # Ocean are barred. The freed four must read NO BAR - never 0% / Rs 0,
+        # which would say "no money allowed", the opposite of the truth.
+        for seg in ("nifty200_momentum", "short", "swing", "positional"):
+            assert f'data-no-bar="{seg}"' in card, seg
+        for seg in ("intraday", "ocean"):
+            assert f'data-no-bar="{seg}"' not in card, seg
+        assert "10%" in card and "2%" in card          # the two live bars
+        assert "NO total-capital bar" in card
+        assert "never lent to another category" not in card
+
+        # with every bar restored the card reads as it did on 2026-11-21
+        cfg = state.cfg()
+        kept = cfg.budget_capped_segments
+        try:
+            from trading import category_budget as cb
+            cfg.budget_capped_segments = tuple(cb.SHARE_FIELDS)
+            card = _client().get("/risk").text.split(
+                "category_budget_marker")[1].split("IFR OVERLAY")[0]
+            for fraction in ("30%", "10%", "24%", "2%"):
+                assert fraction in card, fraction
+            assert "data-no-bar=" not in card
+        finally:
+            cfg.budget_capped_segments = kept
     finally:
         p.positions = saved
 
@@ -153,9 +177,26 @@ def test_the_scan_page_names_the_category_share():
                               "components": {}, "timing_pass": True,
                               "reasoning": "fixture", "last_close": 3000.0}]
         p.scan_matrix = {"mode": "swing", "rows": {}, "score_floor": 60.0}
+        # LIVE DEFAULT since 2026-11-30: Swing has no total-capital bar, and
+        # the page says so rather than going silent about the share
         html = _client().get("/scan").text
-        assert "category_budget_slot_marker" in html
+        assert "category_budget_nobar_marker" in html
+        assert "category_budget_slot_marker" not in html
         assert "<strong>swing</strong>" in html
+        assert "no total-capital bar" in html
+
+        # with every bar restored it names the share that is left
+        cfg = state.cfg()
+        kept = cfg.budget_capped_segments
+        try:
+            from trading import category_budget as cb
+            cfg.budget_capped_segments = tuple(cb.SHARE_FIELDS)
+            html = _client().get("/scan").text
+            assert "category_budget_slot_marker" in html
+            assert "category_budget_nobar_marker" not in html
+            assert "<strong>swing</strong>" in html
+        finally:
+            cfg.budget_capped_segments = kept
     finally:
         p.last_scan_picks, p.scan_matrix = saved
 

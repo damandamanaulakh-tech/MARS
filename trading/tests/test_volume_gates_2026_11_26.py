@@ -243,8 +243,14 @@ def test_in_a_daily_segment_the_spike_is_read_and_never_refuses(tmp_path, monkey
     row = result.ranked[0]
     assert row["ticker"] == "UPP.NS"
     # the pick went on to the cash gates (this fixture's book has no cash):
-    # nothing about volume stopped it on the way
-    assert [s["reason"] for s in result.skipped] == ["category_budget_full"]
+    # nothing about volume stopped it on the way. Until 2026-11-30 the cash
+    # gate that refused it was Momentum's segment share; the owner then freed
+    # Momentum from the total-capital bar, so the same cashless book is now
+    # refused one step later, by the minimum-ticket rule. Either way the
+    # subject holds: the refusal is a MONEY reason, never a volume one.
+    reasons = [s["reason"] for s in result.skipped]
+    assert reasons == ["below_min_value_150000"], reasons
+    assert not any("volume" in r for r in reasons)
     gates = row["volume_gates"]
     assert gates["gate2"]["blocks"] is False and gates["gate2"]["ratio"] is not None
     assert gates["gate1"]["applies"] is False                    # Momentum's timing is off
@@ -267,7 +273,10 @@ def test_a_failed_reading_costs_the_columns_never_the_daily_scan(tmp_path, monke
     monkeypatch.setattr("trading.engine.volume_gates", lambda *a, **k: 1 / 0)
     result = e.scan()
     assert result.ranked[0]["volume_gates"] is None
-    assert [s["reason"] for s in result.skipped] == ["category_budget_full"]   # as without the fault
+    # exactly the reason the same scan gives WITHOUT the fault (see the test
+    # above): the failed reading changed nothing about the decision
+    reasons = [s["reason"] for s in result.skipped]
+    assert reasons == ["below_min_value_150000"], reasons
     assert e.portfolio.scan_matrix["rows"]["UPP.NS"]["vol"] is None
     assert e.portfolio.scan_matrix["volume_gates"]["gate2"] == {
         "need": 1.5, "blocks": False, "known": 0, "passed": 0, "stopped": 0}

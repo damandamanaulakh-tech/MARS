@@ -20,7 +20,7 @@ down every single decision it makes — nothing is ever hidden or deleted.
 | 08:50 | Refreshes the full NSE list from Upstox (auto — ~2,400+ stocks, new listings enter same day) |
 | 09:20 | Scans the market: momentum first (a fresh ~50-stock slice of the whole NSE list daily, spread across the alphabet, plus everything held), then intraday, short, swing, positional — all five categories execute trades (your order 2026-08-30) |
 | every 30 min, 09:15-15:30 | Checks every stop and target at live prices (your order 2026-09-10). While a scan is running, the scan itself runs this check between categories, so no 30-minute slot is skipped (your order 2026-10-04) |
-| 14:30 | A second scan of all five categories, each within its own cash share (your order 2026-10-04 — it used to scan one category and stop at 60% invested) |
+| 14:30 | A second scan of all five categories (Intraday and Ocean within their own cash share; the other four on whatever cash is left — your orders 2026-10-04 and 2026-11-30 — it used to scan one category and stop at 60% invested) |
 | 15:25 | Force-sells every intraday position — no exceptions, ever |
 | 15:35 | Marks all positions at the closing prices (no buying or selling after 15:30) |
 | always | Journals every buy, sell, hold, failure and reason |
@@ -56,19 +56,31 @@ one-page record, every number checked against the code, is
    Ocean are neither counted nor blocked. The reading is on the Risk page;
    Settings switches it off. Your own BUY button and the Buy Desk are never
    blocked by it.
-   **Cash share per segment (owner order 2026-11-21):** **Momentum 30%**,
-   **Intraday 10%**, **Swing 24%**, **Short 24%**, **Positional 10%** and
-   **Ocean 2%**. Together these allocate 100% of deployable equity, after
-   the regime reserve. On a ₹5 crore book with no reserve, the ceilings are
-   ₹1.5 crore, ₹50 lakh, ₹1.2 crore, ₹1.2 crore, ₹50 lakh and ₹10 lakh.
-   A correction's 20% reserve shrinks every share by 20%; unused room stays
-   cash and is never lent to another segment. Positions count at entry cost.
+   **Total-capital bar (your order 2026-11-30):** only **Intraday 10%** and
+   **Ocean 2%** still have a ceiling — on a ₹5 crore book with no reserve,
+   ₹50 lakh and ₹10 lakh. **Momentum, Short, Swing and Positional have no
+   total-capital bar**: they draw on whatever cash the book has left, first
+   come first served. Momentum is scanned first each day, so it gets first
+   call — expect it to take most of the free cash on a day it has many
+   picks, and the other three to get less (measured before you chose: with
+   no shares a month ran Momentum 158 trades, Short 1, Swing 0, Positional
+   0). Their stored shares — **Momentum 30%**, **Swing 24%**, **Short 24%**,
+   **Positional 10%** — are kept but inactive, so a bar can be put back.
+   A correction's 20% reserve still shrinks what every segment can deploy; an
+   unused Intraday or Ocean share stays cash. Positions count at entry cost.
    Ocean also keeps its ₹1,68,750 ticket and eight-position ceiling.
+   **Per-trade rules are unchanged** — the ₹1.5 lakh minimum, the slab
+   sizing, the 5% ceiling per stock.
+   **Intraday has its own switch** (MARS Den → 9 · Algo settings → "Intraday Entries On", your
+   order 2026-11-30): switched off, the intraday scan still lists every
+   pick but opens no position; anything already held keeps its stop, target
+   and the 15:25 square-off, and your own BUY button still works.
    Owner BUY, limit fills and Buy Desk positions count under their stored
    strategy, with owner provenance shown separately (order 2026-11-03).
-   Existing holdings are not sold merely because a new share is smaller;
-   overfull segments have no room for new buys or adds until room returns.
-   The Risk page and dashboard show all six shares. MARS Den can edit them.
+   Existing holdings are not sold merely because a share is smaller; an
+   overfull Intraday or Ocean segment has no room for new buys or adds until
+   room returns. The Risk page and dashboard show which segments are barred
+   and which have no bar.
    **Momentum buys no longer wait for a candle pattern** (your order
    2026-10-04, "off for momentum" — 12 years measured, the wait added
    nothing). Intraday, short, swing and positional still wait, and each of
@@ -85,7 +97,7 @@ one-page record, every number checked against the code, is
    2026-10-04; the fixed 0.213 was ON 84% of days, so Ocean had bought
    nothing in 12 years of data); and **nothing below ₹1,50,000 ever
    opens from a scan** (your order 2026-10-04, "no 25 k is needed" — the
-   old ₹25,000 dust guard is gone). When cash, a category's share, the
+   old ₹25,000 dust guard is gone). When cash, an Intraday or Ocean share, the
    sector limit or the risk limit leaves less than ₹1.5 lakh, the trade is
    rounded up to ₹1.5 lakh if there is room, otherwise it is skipped —
    never opened small.

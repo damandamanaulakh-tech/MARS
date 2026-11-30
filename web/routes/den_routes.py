@@ -1186,7 +1186,11 @@ def _sandbox_book(cfg, p, draft: dict) -> dict:
             "breadth_pct": _pct(reading["pct"]) if reading else None,
             "live_blocks": _blocks(cfg), "draft_blocks": _blocks(c2),
             "shares": shares, "shares_on": bool(cb.enabled(cfg)),
-            "draft_share_total_pct": _pct(cb.share_total(c2))}
+            "draft_share_total_pct": _pct(cb.share_total(c2)),
+            # owner 2026-11-30: a typed share for a freed segment does nothing
+            "uncapped_labels": cb.uncapped_labels(c2),
+            "capped_labels": [cb.LABELS[k] for k in cb.SHARE_FIELDS
+                              if k in cb.capped_segments(c2)]}
 
 
 def _sandbox(cfg, p, saved_flag: Optional[str]) -> dict:

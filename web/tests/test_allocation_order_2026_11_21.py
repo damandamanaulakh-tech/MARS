@@ -35,8 +35,11 @@ def test_order_is_one_atomic_merge_and_preserves_unrelated_settings(monkeypatch)
     assert saved["category_budgets_enabled"] is True
     for cat, fraction in cb.OWNER_SHARES.items():
         assert saved[cb.SHARE_FIELDS[cat]] == fraction
-        assert cb.share(cfg, cat) == fraction
-    assert cb.share_total(cfg) == pytest.approx(1)
+        # the STORED allocation: since 2026-11-30 only Intraday and Ocean
+        # still bar a segment (share() reads None for the freed four), but
+        # the migration's subject is what was stored, and that is unchanged
+        assert cb.configured_share(cfg, cat) == fraction
+    assert cb.configured_total(cfg) == pytest.approx(1)
 
 
 def test_restart_retains_later_deliberate_edit_and_does_not_reapply(monkeypatch):
@@ -52,8 +55,9 @@ def test_restart_retains_later_deliberate_edit_and_does_not_reapply(monkeypatch)
             setattr(cfg, key, value)
     assert not state._migrate_segment_allocation(cfg, deepcopy(saved))
     assert len(calls) == 1
-    assert cb.share(cfg, cb.MOMENTUM) == .28
-    assert cb.share(cfg, cb.OCEAN) == .04
+    assert cb.configured_share(cfg, cb.MOMENTUM) == .28
+    assert cb.configured_share(cfg, cb.OCEAN) == .04
+    assert cb.share(cfg, cb.OCEAN) == .04   # Ocean still bars: live too
 
 
 def test_failed_store_does_not_mark_complete_and_next_boot_retries(monkeypatch):
@@ -61,7 +65,7 @@ def test_failed_store_does_not_mark_complete_and_next_boot_retries(monkeypatch):
     cfg = Config(budget_share_momentum=.40)
     assert not state._migrate_segment_allocation(cfg, deepcopy(saved))
     assert cb.OWNER_ALLOCATION_MARKER not in saved
-    assert cb.share(cfg, cb.MOMENTUM) == .30
+    assert cb.configured_share(cfg, cb.MOMENTUM) == .30
     assert not state._migrate_segment_allocation(Config(), deepcopy(saved))
     assert len(calls) == 2
 

@@ -34,7 +34,7 @@ Paper money only. Nothing here can place a real order.
 | Biggest single trade | 5% of the book (₹25 lakh) | 2026-09-10 |
 | Smallest trade | **₹1,50,000**. A short trade is rounded up to ₹1.5L if there is room, otherwise skipped | 2026-10-04 ("no 25 k is needed") |
 | Most positions at once | 222. This is a ceiling, not a target | 2026-09-10 |
-| Cash share per category | **Momentum 30%**, **Intraday 10%**, **Swing 24%**, **Short 24%**, **Positional 10%**, **Ocean 2%** of deployable equity after reserve. Unused shares stay cash; owner entries use their stored strategy. | 2026-11-21 (supersedes 2026-10-04 split) |
+| Total-capital bar per category | Only **Intraday 10%** and **Ocean 2%** of deployable equity after reserve still cap a segment. **Momentum, Short, Swing and Positional have NO total-capital bar**: they draw on whatever cash the book has left, first come first served, and Momentum is scanned first so it gets first call. Their stored shares — **Momentum 30%**, **Swing 24%**, **Short 24%**, **Positional 10%** — are kept but inactive, so a bar can be restored by one setting. An unused Intraday or Ocean share stays cash; owner entries use their stored strategy. Per-trade rules are unchanged. | 2026-11-30 owner order ("apart from the Intraday & Ocean there will be no bar for fixed capital use in total"); supersedes the 2026-11-21 six-share split for four segments |
 | Ocean (dip-buying engine) trade | ₹1,68,750, up to 8 at once, also bounded by its 2% share | 2026-08-30 ticket; 2026-11-21 budget |
 | Measured-Kelly check | On, **momentum only**. If momentum's own closed trades show no edge after costs, the momentum scan opens nothing new; if they show an edge, each momentum trade is capped at the size that record supports. Intraday, short, swing, positional and Ocean are neither counted in the reading nor blocked by it | 2026-10-02 ("F9- write it"); 2026-10-05 ("make it momentum only") |
 | Cash kept back | 0% normally, 20% in a correction, 40% in a panic | 2026-07-27 |
@@ -94,7 +94,7 @@ so no slot is skipped (2026-10-04). 15:35 only marks prices.
 | Drawdown ladder (from peak) | −5% → new trades 75% size · −8% → no new trades · −10% → cut half · −15% → mostly cash · −20% → close everything. Each level cuts once |
 | Total risk at stop | At most 25% of equity, each held position counted at its own stop |
 | Danger layer | On. 12 calibration-verified tripwires watch held names: 1 fire tightens the stop (never tighter than the position's own stop width at entry — the category's stop, or its wider ATR stop), 2 or more sell half |
-| Rotation | On. A holding 90%+ of the way to its target can be sold to fund a fresh pick when cash, or that category's share, is short |
+| Rotation | On. A holding 90%+ of the way to its target can be sold to fund a fresh pick when cash is short — or, for Intraday and Ocean only, when that segment's share is short (the other four have no share to run short of since 2026-11-30) |
 | Ocean | On, behind four rails (VIX knife, the panel's own damage line, reclaim bar, danger veto). Expect it to be rare |
 | Macro halt | Budget and election-result days halt new buys. RBI policy days do **not** |
 

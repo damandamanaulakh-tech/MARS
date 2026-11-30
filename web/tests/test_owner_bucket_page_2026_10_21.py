@@ -103,11 +103,34 @@ def test_allocation_help_distinguishes_share_checks_from_other_scan_gates():
 
 
 def test_legacy_overfull_owner_allocation_is_visible_without_a_sale():
-    book = {"BIG.NS": _pos("BIG.NS", 4_00_00_000.0, tags=["owner_pick"])}
-    with _Book(book) as p:
-        before_cash = p.cash
-        html = _client().get("/risk").text
-        dashboard = _client().get("/").text
-        assert p.positions == book and p.cash == before_cash
-    assert "over limit; existing holdings retained" in html
-    assert "over limit · holdings retained" in dashboard
+    # Momentum has had no total-capital bar since the owner's 2026-11-30
+    # order, so nothing can be "over limit" there by default. This test's
+    # subject is that an over-limit legacy holding is SHOWN and never sold,
+    # so the bar is restored for it and put back afterwards.
+    from trading import category_budget as cb
+    from web import state as _state
+    cfg = _state.cfg()
+    kept = cfg.budget_capped_segments
+    cfg.budget_capped_segments = tuple(cb.SHARE_FIELDS)
+    try:
+        book = {"BIG.NS": _pos("BIG.NS", 4_00_00_000.0, tags=["owner_pick"])}
+        with _Book(book) as p:
+            before_cash = p.cash
+            html = _client().get("/risk").text
+            dashboard = _client().get("/").text
+            assert p.positions == book and p.cash == before_cash
+        assert "over limit; existing holdings retained" in html
+        assert "over limit · holdings retained" in dashboard
+
+        # and under the live default the same holding is simply not over
+        # anything: no bar, so no over-limit warning, and still no sale
+        cfg.budget_capped_segments = kept
+        with _Book(book) as p:
+            before_cash = p.cash
+            html = _client().get("/risk").text
+            assert p.positions == book and p.cash == before_cash
+        card = html.split("category_budget_marker")[1].split("IFR OVERLAY")[0]
+        assert "over limit; existing holdings retained" not in card
+        assert 'data-no-bar="nifty200_momentum"' in card
+    finally:
+        cfg.budget_capped_segments = kept

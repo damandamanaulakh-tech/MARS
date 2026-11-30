@@ -22,6 +22,11 @@ def book(tmp_path, monkeypatch):
                  mode=cb.MOMENTUM, cash_reserve_pct=0.0)
     cfg.apply_mode_preset()
     cfg.cash_reserve_pct = 0.0
+    # 2026-11-30: the owner freed Momentum, Short, Swing and Positional from
+    # the total-capital bar. This file's subject is the segment-budget
+    # MECHANISM, so every bar is restored for it; the live default is pinned
+    # in test_owner_bars_and_intraday_switch_2026_11_30.py.
+    cfg.budget_capped_segments = tuple(cb.SHARE_FIELDS)
     p = Portfolio.fresh(cfg)
     eng = TradingEngine(cfg, portfolio=p)
     monkeypatch.setattr(p, "save", lambda: True)

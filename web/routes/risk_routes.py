@@ -121,11 +121,17 @@ def risk_view(request: Request):
     # cost, and what is left — the numbers risk.can_open refuses on.
     budgets = None
     budget_total = None
+    uncapped_labels: list = []
+    capped_labels: list = []
     try:
         from trading import category_budget as cb
         if cb.enabled(cfg):
             budgets = cb.usage(cfg, eng.portfolio.positions, equity)
             budget_total = cb.share_total(cfg)
+            # owner 2026-11-30: which segments still carry a total-capital bar
+            uncapped_labels = cb.uncapped_labels(cfg)
+            capped_labels = [cb.LABELS[c] for c in cb.SHARE_FIELDS
+                             if c in cb.capped_segments(cfg)]
     except Exception:
         budgets = None
 
@@ -145,6 +151,8 @@ def risk_view(request: Request):
             "mk_cap": mk_cap,
             "mk_on": bool(getattr(cfg, "measured_kelly_enabled", False)),
             "mk_vetoes": bool(getattr(cfg, "measured_kelly_block_enabled", False)),
+            "uncapped_labels": uncapped_labels,
+            "capped_labels": capped_labels,
             "mk_modes": mk_modes,
             "budgets": budgets,
             "budget_total": budget_total,

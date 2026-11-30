@@ -36,6 +36,11 @@ def _cfg(tmp_path=None):
     cfg.budget_share_intraday = cfg.budget_share_short = 0.15
     cfg.budget_share_swing = cfg.budget_share_positional = 0.15
     cfg.budget_share_ocean = 0.0
+    # 2026-11-30: the owner freed Momentum, Short, Swing and Positional from
+    # the total-capital bar. This file's subject is the segment-budget
+    # MECHANISM, so every bar is restored for it; the live default is pinned
+    # in test_owner_bars_and_intraday_switch_2026_11_30.py.
+    cfg.budget_capped_segments = tuple(cb.SHARE_FIELDS)
     return cfg
 
 

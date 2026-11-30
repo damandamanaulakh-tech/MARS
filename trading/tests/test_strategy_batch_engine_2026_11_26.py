@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import pytest
 from freezegun import freeze_time
 
+from trading import category_budget as _cb
 from trading import quote_evidence as qe
 from trading.paper import PaperPosition
 from trading.portfolio_marks import remember
@@ -213,6 +214,10 @@ def test_override_cannot_bypass_other_entry_checks(tmp_path, monkeypatch, gate):
         e.portfolio.positions[pos.ticker] = pos
         e.portfolio.cash = 35_000_000.
         e.cfg.cash_reserve_pct = 0.
+        # Momentum has had no total-capital bar since the owner's 2026-11-30
+        # order, so the bar is restored here: this case's subject is that the
+        # override cannot bypass a segment budget WHEN ONE APPLIES.
+        e.cfg.budget_capped_segments = tuple(_cb.SHARE_FIELDS)
     elif gate == 'persistence':
         e.portfolio.save_error = 'isolated write refusal'
         monkeypatch.setattr(e.portfolio, 'save', lambda: False)
@@ -453,6 +458,9 @@ def test_execution_request_reprices_quantity_stop_costs_and_segment_budget(
     e.cfg.sizing_mode = 'fixed'
     e.cfg.position_size_value = 400_000.
     e.cfg.budget_share_momentum = .006  # isolated 300,000 share of 50,000,000
+    # restored for this test (momentum is unbarred by default since the
+    # owner's 2026-11-30 order): its subject is repricing against the budget
+    e.cfg.budget_capped_segments = tuple(_cb.SHARE_FIELDS)
     e.cfg.cash_reserve_pct = 0.
     e.cfg.slippage_bps = 10.
     calls, morning, afternoon = _old_scan_then_execution_quote(monkeypatch, batch_clock)

@@ -99,7 +99,14 @@ def test_cash_share_header_comes_right_after_floor(den_html):
         floor_at = next(i for i, (_, attrs, _) in enumerate(tds) if "data-den-floor" in attrs)
         assert floor_at == names.index("Floor"), key
         share = _text(tds[floor_at + 1][2])
-        assert re.fullmatch(r"\d+(\.\d+)?%|—", share), (key, share)
+        # "no bar" joined the allowed values on 2026-11-30, when the owner
+        # freed Momentum, Short, Swing and Positional from the total-capital
+        # bar: a freed segment says so instead of showing a bare dash.
+        assert re.fullmatch(r"\d+(\.\d+)?%|—|no bar", share), (key, share)
+        if key in ("nifty200_momentum", "short", "swing", "positional"):
+            assert share == "no bar", (key, share)
+        elif key == "intraday":
+            assert share.endswith("%"), (key, share)   # still barred
 
 
 def test_category_cell_wraps(den_html):
