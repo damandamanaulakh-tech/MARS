@@ -1338,9 +1338,11 @@ def apply_corrections(portfolio, result: dict, ids: list, cfg=None, side: str = 
                 delta_cash = pos.qty * (old - base)
                 pos.entry_price = base
                 total_credit = 0.0
+                anchor_moved = False
                 for ca in _pending_actions(pos, r):
                     body = apply_to_position(pos, ca)
                     total_credit += float(body["cash_credit"])
+                    anchor_moved = anchor_moved or bool(body.get("val_target_restated"))
                 delta_cash += total_credit
                 new = float(pos.entry_price)
             else:
@@ -1369,9 +1371,13 @@ def apply_corrections(portfolio, result: dict, ids: list, cfg=None, side: str = 
                                     "high": r["buy"]["day_high"],
                                     "minute": r["buy"]["minute_price"]}},
                 "delta_cash": round(delta_cash, 2), "owner": True, "forced": bool(force),
+                **({"val_target_restated": bool(anchor_moved)} if rs else {}),
                 "why": ((f"Owner restated the open position for {'; '.join(rs['actions'])}: "
                          f"qty × {rs['ratio']:g}, entry ÷ {rs['ratio']:g}, stop/target/peak ÷ "
-                         f"{rs['ratio']:g} — the ex-date adjuster's own maths; nothing sold.")
+                         f"{rs['ratio']:g}"
+                         + (f", and the valuation target's own anchor ÷ {rs['ratio']:g}"
+                            if anchor_moved else "")
+                         + " — the ex-date adjuster's own maths; nothing sold.")
                         if rs else
                         ("Owner corrected the entry to the real Upstox candle price at the fill "
                          "minute (+5 bps slippage, the engine's own fill rule). Stop/target "

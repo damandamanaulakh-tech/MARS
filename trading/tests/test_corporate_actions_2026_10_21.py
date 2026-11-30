@@ -271,11 +271,73 @@ def _code(path: Path) -> str:
     return "\n".join(lines)
 
 
+def _imported_modules(path: Path) -> set:
+    """Every module a file imports, read as CODE (the syntax tree), so prose
+    in a docstring can neither satisfy nor trip the boundary."""
+    import ast
+    mods = set()
+    for node in ast.walk(ast.parse(path.read_text())):
+        if isinstance(node, ast.Import):
+            mods |= {a.name for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            base = "." * node.level + (node.module or "")
+            mods.add(base)
+            # `from . import x` names the module in the alias, not the base
+            mods |= {f"{base}.{a.name}".replace("..", ".") if node.module
+                     else base + a.name for a in node.names}
+    return mods
+
+
 def test_corporate_actions_imports_nothing_from_web_or_the_valuation_chain():
+    # 2026-11-30 (VAL-16): the adjuster now restates the valuation TARGET's
+    # own per-share anchors on a held position, so the word appears in its
+    # prose. This test's subject is the IMPORT GRAPH - the old check was the
+    # bare word anywhere in the file's text - and that is now read as code.
+    mods = _imported_modules(ROOT / "trading" / "corporate_actions.py")
+    assert mods, "no imports found - the reader is broken"
+    assert not any(m == "web" or m.startswith("web.") for m in mods)
+    assert not any("valuation" in m for m in mods)
     src = _code(ROOT / "trading" / "corporate_actions.py")
     assert not re.search(r"^\s*(from|import)\s+web\b", src, re.M)
-    assert "valuation" not in src
     assert "from web" not in src and "import web" not in src
+    # A static import reader cannot see a reach that is not an import
+    # statement. The old word check caught those that named the chain; the
+    # same reach is kept for CODE (prose is free): no identifier in the file
+    # contains the word, and the dynamic routes are refused by spelling.
+    import ast
+    tree = ast.parse((ROOT / "trading" / "corporate_actions.py").read_text())
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            names.add(node.attr)
+        elif isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.arg):
+            names.add(node.arg)
+        elif isinstance(node, ast.alias):
+            names.update(filter(None, (node.name, node.asname)))
+    assert not [n for n in names if "valuation" in n.lower()]
+    for dynamic in ("importlib", "__import__", "sys.modules", "pkgutil",
+                    "exec(", "eval(", "from sys import"):
+        assert dynamic not in src, dynamic
+    # its package-relative imports stay the two helpers it has always used
+    assert {m for m in mods if m.startswith(".")} <= {
+        ".calendars", ".calendars.is_trading_day",
+        ".portfolio_marks", ".portfolio_marks.last_mark"}
+
+
+def test_the_import_reader_would_catch_a_valuation_import(tmp_path):
+    """The reader itself, proven on a file that breaks the boundary each way."""
+    bad = tmp_path / "bad.py"
+    for line in ("from .valuation import pipeline", "from . import valuation_exit",
+                 "import trading.valuation.terms", "from trading import valuation",
+                 "def f():\n    from .valuation_exit import level"):
+        bad.write_text(f'"""a docstring that never says the word"""\n{line}\n')
+        assert any("valuation" in m for m in _imported_modules(bad)), line
+    bad.write_text('"""valuation is only mentioned here"""\nimport math\n')
+    assert not any("valuation" in m for m in _imported_modules(bad))
 
 
 def test_engine_reaches_the_adjuster_but_never_the_network_fetch():

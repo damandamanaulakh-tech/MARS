@@ -139,16 +139,30 @@ def _target_source(pos) -> dict:
     src = vt.get("source") or ""
     out = {"kind": "legacy", "base": None, "asof": "", "verdict": "",
            "retarget_date": "", "exit_due": False, "remark_month": "",
-           "remark_target": None, "reason": ""}
+           "remark_target": None, "reason": "", "stale_actions": [],
+           "suspect_actions": []}
     if src in ("valuation", "retarget"):
         rows = vt.get("remarks") or []
         last = rows[-1] if rows else {}
+        try:
+            # a split / bonus this target's anchors were never restated for
+            # (positions adjusted before 2026-11-30): the engine no longer
+            # re-marks it, and the row has to say so
+            from trading.corporate_actions import (val_target_suspect,
+                                                   val_target_unrestated)
+            stale = list(val_target_unrestated(pos))
+            # set right after a split from a valuation dated before it: may
+            # be on either basis - still re-marked, shown for a look
+            suspect = list(val_target_suspect(pos))
+        except Exception:
+            stale, suspect = [], []
         out.update({"kind": src, "base": vt.get("base"),
                     "asof": str(vt.get("asof") or ""), "verdict": vt.get("verdict") or "",
                     "retarget_date": vt.get("retarget_date") or "",
                     "exit_due": bool(vt.get("exit_due")),
                     "remark_month": last.get("month") or "",
-                    "remark_target": last.get("target")})
+                    "remark_target": last.get("target"),
+                    "stale_actions": stale, "suspect_actions": suspect})
     elif src == "owner":
         out.update({"kind": "owner", "reason": vt.get("reason") or ""})
     elif src == "k_atr":
