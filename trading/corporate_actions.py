@@ -460,7 +460,9 @@ def leaves_whole_share(pos, ca: dict) -> bool:
 
 # Per-share RUPEE fields inside pos.val_target. Index levels (sensex_entry,
 # sector_entry) and beta are NOT per-share and must never be divided.
-VAL_TARGET_PRICE_FIELDS = ("base", "t_entry", "k_atr_target", "old_target")
+VAL_RECORD_BASIS_FIELDS = ("base", "t_entry")
+VAL_POSITION_BASIS_FIELDS = ("k_atr_target", "old_target")
+VAL_TARGET_PRICE_FIELDS = VAL_RECORD_BASIS_FIELDS + VAL_POSITION_BASIS_FIELDS
 # ... and inside each row of its re-mark history (the close only for a
 # month-end before the ex-date - see restate_val_target).
 VAL_REMARK_PRICE_FIELDS = ("target", "close")
@@ -479,8 +481,8 @@ def _recorded_actions(vt) -> list:
 
 
 def restate_val_target(pos, ca: dict) -> bool:
-    """Put the valuation target's own anchors on the post-action per-share
-    basis. Returns True when a valuation target's anchor was restated.
+    """Put the valuation record's per-share numbers on the post-action basis.
+    Returns True when a valuation target's ANCHOR was restated.
 
     THE FAULT (found 2026-11-27, fixed 2026-11-30): apply_to_position restated
     qty, entry, stop, target, peak and last_mark, but never pos.val_target.
@@ -491,27 +493,38 @@ def restate_val_target(pos, ca: dict) -> bool:
     same number with the close, could no longer fire. The position was left
     with only its stop, trail and max-hold.
 
-    Restated: base / t_entry / k_atr_target / old_target, and the target of
-    every re-mark history row - the Positions page prints the LAST row's
-    target beside the live price, so a pre-action figure left there would
-    read as a target ten times away. A row's CLOSE is restated only when the
-    row's month-end is BEFORE the ex-date: a close recorded on or after it
-    was already read off a post-action bar (an action applied late - the
-    owner's audit restatement has no five-session limit - would otherwise
-    divide it a second time). The rule is the one already used for last_mark:
-    a retained price is kept on the same per-share basis as quantity and
-    entry; its date and its index moves are an observation and are left
-    exactly as recorded.
+    TWO KINDS OF NUMBER LIVE IN THE RECORD, on two different bases:
 
-    The action is recorded on the record WITH its ex-date and ratio, so the
-    re-mark can tell that a close read off a bar before that date is on an
-    ambiguous basis (see engine._valuation_remark).
+      * POSITION-basis (VAL_POSITION_BASIS_FIELDS: k_atr_target, old_target)
+        were read off the position itself, so they are on whatever basis the
+        position was on - the one being restated now. Always divided.
+      * RECORD-basis (VAL_RECORD_BASIS_FIELDS: base, t_entry - and the target
+        of every re-mark row, which is computed from t_entry) came from the
+        stored valuation record, valued at the close of val_target["asof"].
+        They are divided only when that close is from BEFORE the ex-date. A
+        record valued on or after it is already on the new basis: an action
+        applied late (the adjuster looks back five sessions; the owner's
+        audit restatement has no limit) must not divide it a second time -
+        that would leave every later re-mark low by the ratio, an early
+        take-profit and a false VAL_TARGET_DOWN. This is the same reading of
+        a record's date that engine._valuation_retarget_one uses to refuse a
+        re-target: before the ex-date = old basis, on or after = new.
+
+    A re-mark row's CLOSE is its own observation: divided only when the row's
+    month-end is before the ex-date (a later one was read off a post-action
+    bar), whatever the anchors do. Index levels, beta, dates and the recorded
+    index moves are not per-share numbers and are never touched.
+
+    The action is recorded on the record WITH its ex-date, its ratio and
+    whether the anchors were restated, so the re-mark can tell that a close
+    read off a bar before that date is on an ambiguous basis (see
+    engine._valuation_remark).
 
     Returns True only when the record IS a valuation target
-    (VAL_TARGET_SOURCES) - i.e. an anchor the re-mark reads was restated. A
-    k x ATR or hand-set record still has its stored prices restated and the
-    action recorded, and returns False: no valuation anchor moved, and the
-    journal must not say one did.
+    (VAL_TARGET_SOURCES) AND its anchor was divided. A k x ATR or hand-set
+    record still has its stored prices restated and the action recorded, and
+    returns False: no valuation anchor moved, and the journal must not say
+    one did.
     """
     vt = getattr(pos, "val_target", None)
     if not isinstance(vt, dict) or not vt:
@@ -531,17 +544,25 @@ def restate_val_target(pos, ca: dict) -> bool:
         return fv / ratio if math.isfinite(fv) and fv > 0 else value
 
     vt = dict(vt)
-    for fld in VAL_TARGET_PRICE_FIELDS:
+    ex_date = str(ca.get("ex_date") or "")[:10]
+    basis_day = (str(vt.get("asof") or "")[:10]
+                 or str(vt.get("anchor_date") or "")[:10])
+    # undated on either side = cannot be shown to be on the new basis already
+    anchors_old = not (basis_day and ex_date) or basis_day < ex_date
+    for fld in VAL_POSITION_BASIS_FIELDS:
         if fld in vt:
             vt[fld] = _div(vt[fld])
-    ex_date = str(ca.get("ex_date") or "")[:10]
+    if anchors_old:
+        for fld in VAL_RECORD_BASIS_FIELDS:
+            if fld in vt:
+                vt[fld] = _div(vt[fld])
     rows = vt.get("remarks")
     if isinstance(rows, list):
         new_rows = []
         for row in rows:
             if isinstance(row, dict):
                 row = dict(row)
-                if "target" in row:
+                if anchors_old and "target" in row:
                     row["target"] = _div(row["target"])
                 row_end = str(row.get("month_end") or "")[:10]
                 # a close of a month-end on or after the ex-date is already
@@ -551,10 +572,22 @@ def restate_val_target(pos, ca: dict) -> bool:
             new_rows.append(row)
         vt["remarks"] = new_rows
     recorded = _recorded_actions(vt)
-    recorded.append({"key": ca_key(ca), "ex_date": ex_date, "ratio": ratio})
+    recorded.append({"key": ca_key(ca), "ex_date": ex_date, "ratio": ratio,
+                     "anchors_restated": bool(anchors_old)})
     vt["corporate_actions"] = recorded
     pos.val_target = vt
-    return vt.get("source") in VAL_TARGET_SOURCES
+    return bool(anchors_old) and vt.get("source") in VAL_TARGET_SOURCES
+
+
+_ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}$")
+
+
+def _ex_day(key) -> str:
+    """The ex-date of a ca_applied key ("SYMBOL|YYYY-MM-DD"), or "" when the
+    key does not end in a date - a hand-edited or damaged key must not read
+    as "after" every day (letters sort above digits)."""
+    tail = str(key).rsplit("|", 1)[-1][:10]
+    return tail if _ISO_DAY.match(tail) else ""
 
 
 def applied_after(pos, day_iso) -> list:
@@ -564,51 +597,72 @@ def applied_after(pos, day_iso) -> list:
     day = str(day_iso or "")[:10]
     if not day:
         return []
-    out = []
-    for key in (getattr(pos, "ca_applied", None) or []):
-        key = str(key)
-        if key.rsplit("|", 1)[-1][:10] > day:
-            out.append(key)
-    return out
+    return [str(k) for k in (getattr(pos, "ca_applied", None) or [])
+            if _ex_day(k) > day]
 
 
-def val_target_basis_day(vt) -> str:
-    """The day a valuation target's per-share basis belongs to: the `asof` of
-    the stored record it was set from, else the day it was set. The record is
-    the truth here - a target set on an ex-date morning still came from the
-    evening before, i.e. from pre-action prices."""
-    if not isinstance(vt, dict):
-        return ""
-    return (str(vt.get("asof") or "")[:10] or str(vt.get("anchor_date") or "")[:10])
+def absorbed_actions(pos) -> list:
+    """Every corporate action this position has absorbed (its ca_applied
+    keys). Non-empty = the position's per-share basis has changed since it was
+    bought, and a stored valuation - built from the company's statements at
+    whatever share count they carried when last fetched - cannot be shown to
+    include that change (measured 2026-11-30: TRENT's FY26 EPS in the
+    committed statements is on the pre-bonus 355 M shares two months after its
+    1:2 bonus, while the balance-sheet count beside it reads 533 M)."""
+    return [str(k) for k in (getattr(pos, "ca_applied", None) or []) if str(k)]
 
 
 def val_target_unrestated(pos) -> list:
-    """Keys of the corporate actions this position absorbed that its
-    valuation target was never restated for.
+    """Keys of the corporate actions this position absorbed AFTER its
+    valuation target was set, which the target does not record.
 
-    An action counts when its ex-date is AFTER the day the target's basis
-    belongs to (val_target_basis_day) and the target does not record it. Two
-    ways a position gets here, both from before 2026-11-30:
-
-      * the target was set, then the split was applied - and the adjuster of
-        the day restated the position but not the target's anchors;
-      * the split was applied, and the target was then set in the same pass
-        from the stored record of the evening before - a pre-split base
-        against a post-split entry (the re-target guard in
-        engine._valuation_retarget_one now refuses that).
-
-    Either way the anchors are on the old per-share basis. They cannot be
-    repaired from the record alone - whether a re-mark already wrote a wrong
-    target is not recoverable - so the re-mark names the position and leaves
-    it alone rather than writing a target off by the ratio again.
-    A target whose record is dated on or after the ex-date is fine.
+    Non-empty means the target's anchors are CERTAINLY still on the
+    pre-action per-share basis: the target existed when the action was
+    applied, and the adjuster of the day (before 2026-11-30) restated the
+    position but not the target. They cannot be repaired from the record alone
+    - whether a re-mark already wrote a wrong target is not recoverable - so
+    the re-mark names the position and leaves it alone rather than writing a
+    target off by the ratio again. An action dated on or before the day the
+    target was set is not listed here (see val_target_suspect).
     """
     vt = getattr(pos, "val_target", None) or {}
     if not isinstance(vt, dict):
         return []
     recorded = {str(c.get("key")) for c in _recorded_actions(vt)}
-    return [k for k in applied_after(pos, val_target_basis_day(vt))
+    return [k for k in applied_after(pos, vt.get("anchor_date"))
             if k not in recorded]
+
+
+def val_target_suspect(pos) -> list:
+    """Keys of absorbed corporate actions this valuation target MAY not be
+    on the right per-share basis for - neither certainly stale
+    (val_target_unrestated) nor certainly restated:
+
+      * an action dated on or before the day the target was set, not recorded
+        on it: the target was set AFTER the split, from a stored valuation
+        that may or may not include it (the second door - Rs 980 on a Rs 100
+        share - or a healthy target; engine._valuation_retarget_one refuses
+        to create one since 2026-11-30);
+      * an action recorded WITHOUT its anchors being restated: applied late to
+        a target whose record was valued on or after the ex-date.
+
+    The dates cannot tell which, so nothing is frozen: the re-mark runs as
+    normal - a healthy target is not stopped, a broken one is no worse off
+    than before - and the Positions page asks the owner to look at it.
+    """
+    vt = getattr(pos, "val_target", None) or {}
+    if not isinstance(vt, dict) or vt.get("source") not in VAL_TARGET_SOURCES:
+        return []
+    recorded = {str(c.get("key")): c for c in _recorded_actions(vt)}
+    certain = set(applied_after(pos, vt.get("anchor_date")))
+    out = []
+    for key in absorbed_actions(pos):
+        if key in certain:
+            continue
+        rec = recorded.get(key)
+        if rec is None or rec.get("anchors_restated") is False:
+            out.append(key)
+    return out
 
 
 def val_target_straddle(vt: dict, close_day_iso: str) -> list:

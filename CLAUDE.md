@@ -70,43 +70,82 @@ Atlas, not in any repo — repo moves never touch money or memory.
   **a momentum replay re-run after 30 Nov will not match one run before it.**
 - **OPEN, none started unless stated:**
   * **VAL-16 SPLIT FIX - BUILT, PR #237, NOT MERGED.** Release record
-    `docs/repairs/releases/2026-11-30-split-restates-valuation-target.md`. THE FAULT:
+    `docs/repairs/releases/2026-11-30-split-restates-valuation-target.md` - READ IT before
+    touching `corporate_actions.py` or `_valuation_remark`. THE FAULT:
     `corporate_actions.apply_to_position` restated qty / entry / stop / target / peak / last mark
     but never `pos.val_target`; `engine._valuation_remark` computes `T_m` from `vt["t_entry"]` and
     ASSIGNS it to `pos.target_price`, so the first monthly re-mark after a 1:10 split wrote
     Rs 1,411.20 over a correct Rs 141.12 - take-profit unreachable AND `VAL_TARGET_DOWN` dead
     (912 vs a 95 close). Stop / trail / max-hold were fine. Valuation-targeted positions only.
-    FOUR PARTS, do not re-derive:
-    (1) `ca.restate_val_target` (called inside `apply_to_position`) divides
-    `VAL_TARGET_PRICE_FIELDS = (base, t_entry, k_atr_target, old_target)` and each remark row's
-    `VAL_REMARK_PRICE_FIELDS = (target, close)`; index levels, beta, dates untouched; the action
-    is recorded in `vt["corporate_actions"]` {key, ex_date, ratio}. Both tuples are pinned against
-    the engine's two val_target builders by `ast` - a new per-share field fails a test.
-    (2) **STRADDLE GUARD, needed BECAUSE of (1):** an ex-date AFTER the month-end being re-marked
-    leaves the stored month-end close on the OLD basis (the CA history re-fetch lands later), so a
-    restated target reads as far below the price = a false `VAL_TARGET_DOWN` = a wrong SALE.
-    `ca.val_target_straddle(vt, me_iso)` -> the target still moves, `exit_due` is NOT set, the
-    row's close is None, journal `judgement: skipped_corporate_action`; next month is judged.
-    Mutation-checked (guard off -> `exit_due True`).
-    (3) **LEGACY POSITIONS ARE NOT REPAIRED.** `ca.val_target_unrestated(pos)` = keys in
-    `pos.ca_applied` with ex-date AFTER `vt["anchor_date"]` that the target does not record. The
-    re-mark skips them (journal `VALUATION_REMARK` skipped, reason
-    `anchors_predate_corporate_action`, once a month) and `/positions` marks the row
-    (`val_target_stale_marker`, `_target_source()["stale_actions"]`). The target is left where it
-    is. A deterministic repair exists if one ever shows up (anchors / ratio from
-    `actions_for`; correct target = last remark row's target else t_entry, / ratio) - NOT built,
-    offer it with the position's numbers on screen.
-    (4) the restatement is wrapped: a raise between the price fields and the `ca_applied` stamp
-    would make the next pass apply the split TWICE. Body carries `val_target_restated`.
+    **THE FIRST CUT WAS WRONG IN SEVEN PLACES - an independent reviewer found them, a second
+    three-reader pass and my own read of `valuation_exit_feed.py` found more. Do not re-derive:**
+    (1) `ca.restate_val_target` (inside `apply_to_position`) divides `VAL_TARGET_PRICE_FIELDS =
+    (base, t_entry, k_atr_target, old_target)` and each remark row's TARGET; a row's CLOSE only
+    when the row's `month_end` is BEFORE the ex-date (a late-applied action - the owner's audit
+    route `web/trade_audit.apply_corrections` is a SECOND CALLER with no five-session limit -
+    would divide an already-new-basis close twice). Index levels, beta, dates untouched. The
+    action is recorded in `vt["corporate_actions"]` {key, ex_date, ratio}. Returns True ONLY for
+    a `valuation` / `retarget` record (`VAL_TARGET_SOURCES`, pinned == `VE.SOURCE_SET`): every
+    position opened since item 19 carries a non-empty record, k x ATR and hand-set ones too, so
+    "any non-empty dict" journaled a moved anchor on nearly every split.
+    (2) **THE SECOND DOOR (pre-existing, same damage, NO re-mark needed):** the adjuster makes
+    the entry Rs 100 and `_valuation_retarget_one` then accepts a stored base of Rs 980 against
+    it ("upside 880%") - a record that failed `base > entry x 1.05` the day before. **CLOSED BY
+    REFUSING OUTRIGHT: a position with ANY absorbed action (`ca.absorbed_actions`) is never
+    re-targeted from a valuation**; journal `VALUATION_RETARGET_HELD_BACK` once per position
+    (flag `vt["retarget_held_back"]`). I first waited for "a record valued on/after the ex-date"
+    - WRONG, it only delays the door: **a record's `asof` is the date of the PRICE it was valued
+    at (`price_date`), while its base comes from statement per-share figures at the share count
+    they carried when fetched. MEASURED: TRENT FY26 `basic_eps` 48.37 on 355.5 M shares (pre-
+    bonus) two months after its 1:2 bonus of 2026-06-04, `shares_outstanding` beside it 533.2 M
+    (post-bonus) - the snapshot is internally mixed, the effect is ROUTE-dependent, and nothing
+    on a record says whether it includes a given split.** Never trust a record's date for basis.
+    (3) **WRONG-SALE GUARD, needed BECAUSE of (1):** a restated target against a stored pre-split
+    close reads as far below the price = false `VAL_TARGET_DOWN` = a SALE. `_valuation_remark`
+    compares each recorded ex-date with the day of the BAR ACTUALLY USED (`engine._month_end_bar`
+    returns it; a missing month-end bar makes an earlier one stand in), via
+    `ca.val_target_straddle`: the target still moves, `exit_due` is NOT set, the row's close is
+    None, journal `judgement: skipped_corporate_action`. Mutation-checked both ways.
+    (4) **LEGACY POSITIONS - TWO CLASSES, only one is certain.** `ca.val_target_unrestated(pos)` =
+    absorbed action dated AFTER `vt["anchor_date"]`, not recorded: CERTAINLY old-basis anchors ->
+    the re-mark SKIPS it (journal reason `anchors_predate_corporate_action`) and `/positions`
+    marks "target NOT re-marked". `ca.val_target_suspect(pos)` = any other absorbed action the
+    target does not record as restated (set on/after the split from a stored valuation, or
+    recorded with `anchors_restated: False`): MAY be wrong or healthy - nothing on the record can
+    tell - so it is STILL RE-MARKED and only flagged ("check this target", journal `check`).
+    Freezing an uncertain one would stop a healthy target's re-mark for good. `restate_val_target`
+    divides POSITION-basis fields (`k_atr_target`, `old_target`) always and RECORD-basis fields
+    (`base`, `t_entry`, row targets) only when the record's `asof` is before the ex-date - in the
+    late-applied gap case it leaves them and flags, because dividing wrongly makes a target too
+    LOW (an early take-profit / false VAL_TARGET_DOWN = a sale) while not dividing wrongly leaves
+    it too high (the old behaviour, no sale). Neither class is repaired automatically.
+    (5) **`apply_to_position` IS ALL-OR-ONCE:** key / subject / ex_date / kind are read off the
+    action BEFORE anything is touched; the `ca_applied` stamp follows the core fields at once;
+    stored mark, valuation record and `orig_qty` are each restated in their own guard. Before, a
+    damaged `last_mark["corporate_actions"]` or `orig_qty` raised between the fields and the stamp
+    -> the next pass applied the split AGAIN and the caller lost its cash credit + journal line.
+    Also: `engine.apply_corporate_actions` guards its evidence call (a raise there lost the cash
+    credit, the journal line and the history re-fetch); the audit route's own journal line
+    carries `val_target_restated`; `ca._ex_day` ignores a key with no ISO date.
+    **STILL OPEN, each stated in the record:** **VAL-17 (new backlog row) - a NEW BUY of a stock
+    that has split can take a valuation target ratio-times too high (reproduced on the ex-date:
+    980 on a fill of 100), for as long as the statements behind the valuation carry the old share
+    count; on the ex-date its ATR is pre-split too. The app has corporate-action data for HELD
+    names only and the record carries no share-count basis. HOW MANY of the ~200 valued names are
+    affected TODAY IS NOT MEASURED - measure it first; then (a) CA data for scan candidates + a
+    basis stamp on the record, or (b) a sanity bound (an assumed number = owner's call).** ·
+    before 09:15 on an ex-date a marking pass can re-mark while the adjuster holds the action
+    back · a two-thread window between the re-mark (mode lock) and three adjuster call sites
+    (`_CA_LOCK` only) · the audit route records ratios [whole, 1.0, ...] for multi-action rows
+    and has no "ex-date <= today" bound.
     **THERE IS NO OWNER ROUTE THAT SETS A TARGET ON A HELD POSITION** (row 24 of the 27 Nov
-    review) - my first journal wording told the owner to "type the level"; never write that.
-    NOT DETECTED (legacy only): a target anchored on/before an ex-date whose action was applied
-    AFTER that anchor. **TIMING: the re-mark for a closed month runs on the FIRST pass of the next
-    month - Tue 2026-12-01 re-marks November.** Whether the live book holds an affected position
-    is unknown from a session; a marked row on /positions after a deploy is the answer.
+    review) - a draft journal line told the owner to "type the level"; never write that.
+    **TIMING: the re-mark for a closed month runs on the FIRST pass of the next month - Tue
+    2026-12-01 re-marks November.** Whether the live book holds an affected position is unknown
+    from a session; a marked row on /positions after a deploy is the answer.
     Guard test repointed (disclosed in the PR): `test_corporate_actions_imports_nothing_from_web_
-    or_the_valuation_chain` checked the bare WORD "valuation" in the file; it now reads the import
-    graph by `ast`, with a second test proving the reader.
+    or_the_valuation_chain` checked the bare WORD "valuation"; it reads the import graph by `ast`
+    now, and `importlib` / `__import__` / `sys.modules` are refused in that file outright.
   * Momentum-first starvation: if Short/Swing/Positional sit idle after #236, that is the cause;
     a per-segment floor is the offered remedy. Not observed live yet.
   * `below_min_value_150000` is not attributed on the Risk page (offered, not built).
@@ -149,6 +188,18 @@ Atlas, not in any repo — repo moves never touch money or memory.
     the real path for a split test; helpers `_engine / _Levels / _month_levels / _ser /
     NOW_REMARK / _journal` import from `test_valuation_exit_2026_10_21`.
   * The hawkscan session hook cannot run here: no `hawk` CLI, no HAWK_API_KEY.
+  * **A SECOND READER FINDS WHAT THE AUTHOR CANNOT.** One independent reviewer (read-only, told
+    to find defects, 15 min) found a second door, a lying journal flag and four weak tests in a
+    change whose 4,227-test suite was green. Then a 3-reader Workflow on the fix-up. For any
+    money-path change: suite green is the START of review. Tell the reader the suite is running
+    and that it must not run pytest (shared /tmp/sourceborn_paper); push from a SEPARATE
+    worktree so the files it reads never change under it.
+  * **MUTATION-CHECK A GUARD THE OLD CODE CANNOT FAIL.** A guard that exists only because of
+    the fix (the wrong-sale guard) passes on main trivially; switch it off and watch the test
+    go red, or the test proves nothing. A mutation that trips an EARLIER assertion proves
+    nothing either - print the behaviour with and without it.
+  * The owner hit their USAGE LIMIT mid-task on 30 Nov and the worker restarted six times;
+    uncommitted work in the tree survived, scratchpad survived. Commit locally early.
 
 ## 2026-11-27 — CURRENT STATE (history; read the 11-30 block above first)
 - **PR #234, DRAFT, NOT MERGED. Head `1a83ce3`, ten commits. Full local suite 4,161 passed, 0 failed,

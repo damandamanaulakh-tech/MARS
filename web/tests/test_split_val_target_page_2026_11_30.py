@@ -81,7 +81,15 @@ def test_the_positions_page_prints_the_restated_target_and_marks_a_stale_one():
     stale.target_price = 123.45
     stale.ca_applied = ["ZZSTALE|2026-11-04"]
     plain = _val_pos("ZZPLAIN.NS")                 # never had a corporate action
-    added = {"ZZSPLIT.NS": fresh, "ZZSTALE.NS": stale, "ZZPLAIN.NS": plain}
+    # set the same morning as the split, from the evening-before valuation:
+    # may be on either basis - flagged for a look, NOT as "not re-marked"
+    suspect = _val_pos("ZZSUSP.NS")
+    suspect.qty, suspect.entry_price, suspect.stop_price = 100, 100.0, 95.0
+    suspect.val_target.update({"source": "retarget", "asof": "2026-11-03",
+                               "anchor_date": "2026-11-04"})
+    suspect.ca_applied = ["ZZSUSP|2026-11-04"]
+    added = {"ZZSPLIT.NS": fresh, "ZZSTALE.NS": stale, "ZZPLAIN.NS": plain,
+             "ZZSUSP.NS": suspect}
     p.positions.update(added)
     try:
         r = _owner().get("/positions")
@@ -100,6 +108,13 @@ def test_the_positions_page_prints_the_restated_target_and_marks_a_stale_one():
     assert html.count("val_target_stale_marker") == 1
     assert 'data-val-target-stale="ZZSTALE|2026-11-04"' in html
     assert "target NOT re-marked" in html
+    # ... and exactly ONE is flagged for a look, a different row
+    assert html.count("val_target_suspect_marker") == 1
+    assert 'data-val-target-suspect="ZZSUSP|2026-11-04"' in html
+    assert "check this target" in html
+    ts = _target_source(suspect)
+    assert ts["stale_actions"] == [] and ts["suspect_actions"] == ["ZZSUSP|2026-11-04"]
+    assert _target_source(stale)["suspect_actions"] == []
 
 
 def test_a_position_without_a_valuation_target_is_never_marked_stale():
@@ -120,7 +135,8 @@ def test_the_restated_target_survives_json_the_mongo_hydrate_and_the_save_mirror
     pos = _val_pos("ZZSPLIT.NS")
     ca.apply_to_position(pos, _split("ZZSPLIT"))
     assert pos.val_target["corporate_actions"] == [
-        {"key": "ZZSPLIT|2026-11-04", "ex_date": "2026-11-04", "ratio": 10.0}]
+        {"key": "ZZSPLIT|2026-11-04", "ex_date": "2026-11-04", "ratio": 10.0,
+         "anchors_restated": True}]
     from trading.config import Config
     p2 = Portfolio.fresh(Config(state_dir=str(tmp_path)))
     # the hydrate, from a document that has really been through JSON text
@@ -182,7 +198,12 @@ def test_the_owners_audit_restatement_restates_the_valuation_target_too(tmp_path
     assert abs(vt["t_entry"] - 384.19 / 2) < 1e-9 and abs(vt["base"] - 384.19 / 2) < 1e-9
     assert abs(vt["k_atr_target"] - 195.0) < 1e-9
     assert vt["corporate_actions"] == [
-        {"key": "BLSE|2026-10-06", "ex_date": "2026-10-06", "ratio": 2.0}]
+        {"key": "BLSE|2026-10-06", "ex_date": "2026-10-06", "ratio": 2.0,
+         "anchors_restated": True}]
+    # the route's own journal line says the anchor moved, as the engine's does
+    line = [e for e in p.decision_journal if e["action"] == "TRADE_PRICE_CORRECTED"][-1]
+    assert line["val_target_restated"] is True
+    assert "the valuation target's own anchor ÷ 2" in line["why"]
     assert abs(pos.target_price - vt["t_entry"]) < 1e-9
     assert ca.val_target_unrestated(pos) == []
     assert _target_source(pos)["stale_actions"] == []

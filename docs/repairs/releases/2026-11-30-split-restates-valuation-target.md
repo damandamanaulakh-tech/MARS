@@ -59,17 +59,30 @@ re-mark. It existed before this change, and the first cut did not close it.
 
 ## What changed
 
-**1. The anchors move with the shares.** `corporate_actions.restate_val_target`,
-called from `apply_to_position`, divides the valuation record's per-share
-numbers by the ratio — `base`, `t_entry`, `k_atr_target`, `old_target`, and the
-`target` of every row of the re-mark history (the Positions page prints the
-last row's target beside the live price). A row's `close` is divided only when
-the row's month-end is **before** the ex-date: a close recorded on or after it
-was read off a post-split bar already (an action applied late would otherwise
-divide it twice). Index levels at entry, beta, dates and the recorded index
-moves are not per-share numbers and are left exactly as recorded. The action is
-recorded on the record itself (`val_target["corporate_actions"]`: key, ex-date,
-ratio).
+**1. The anchors move with the shares — but only what is still on the old
+basis.** `corporate_actions.restate_val_target`, called from
+`apply_to_position`, restates the valuation record's per-share numbers. Two
+kinds of number live in that record, on two different bases:
+
+| Numbers | Where they came from | Divided by the ratio |
+|---|---|---|
+| `k_atr_target`, `old_target` | read off the position itself | always — the position is what is being restated |
+| `base`, `t_entry`, and the `target` of every re-mark row (computed from `t_entry`) | the stored valuation record, valued at the close of `asof` | only when that close is from **before** the ex-date |
+| a re-mark row's `close` | a stored bar | only when the row's month-end is before the ex-date |
+
+A record valued on or after the ex-date is already on the new basis. An action
+applied late — the adjuster looks back five sessions, and the owner's audit
+restatement (`web/trade_audit.apply_corrections`, the adjuster's second
+caller) has no limit — must not divide it a second time: that would leave
+every later re-mark low by the ratio, an early take-profit and a false
+`VAL_TARGET_DOWN`, where the old code healed at the next re-mark. This is the
+same reading of a record's date the re-target guard (change 2) uses: before
+the ex-date = old basis, on or after = new.
+
+Index levels at entry, beta, dates and the recorded index moves are not
+per-share numbers and are left exactly as recorded. The action is recorded on
+the record itself (`val_target["corporate_actions"]`: key, ex-date, ratio, and
+whether the anchors were restated).
 
 The field lists are pinned against every place that builds or writes such a
 record — `engine.py`'s two valuation builders and its k×ATR builders, the
@@ -77,14 +90,28 @@ hand-set record in `orders.py`, and every keyed write — read as code (`ast`).
 A per-share field added later fails a test until it is added to the restated
 set.
 
-**2. A held position is not re-targeted from a record that predates its
-split** (the second door). `engine._valuation_retarget_one` refuses when the
-stored record's `asof` is before the ex-date of an action the position has
-absorbed (`corporate_actions.applied_after`), journals
-`VALUATION_RETARGET_WAITING` once a day for that name, and waits for a record
-valued on or after the ex-date — normally that evening's precompute. No number
-is assumed: a record dated before a split is on the old per-share basis by
-construction.
+**2. A held position that has been through a split is not re-targeted from a
+valuation at all** (the second door). `engine._valuation_retarget_one` refuses
+whenever the position has absorbed a corporate action
+(`corporate_actions.absorbed_actions`), says so once on the journal
+(`VALUATION_RETARGET_HELD_BACK`, with the record's base beside the entry) and
+leaves the position on its k×ATR target.
+
+The second pass of this fix waited instead for "a record valued on or after
+the ex-date". A reader traced why that only **delays** the fault, and it
+checks out on the repository's own data: a record's date is the date of the
+*price* it was valued at, while its base comes from per-share figures in the
+company's statements at whatever share count they carried when last fetched.
+TRENT's FY26 earnings per share in the committed statements is ₹48.37 on
+355.5 M shares — the pre-bonus count — two months after its 1:2 bonus, while
+the balance-sheet share count beside it reads 533.2 M. The evening after a
+split the record reads a fresh date and the same base. The app has nothing
+that says whether a stored valuation includes a given split, so no number and
+no date can be trusted to decide it; the position is simply not re-targeted.
+
+The cost is small and stated: such a position keeps the target every k×ATR
+position has. The re-target of held positions measured +5.68% against +5.46%
+in the item-19 study.
 
 **3. A month is not judged against a close that may be on the old basis.**
 This guard exists *because of* change 1. The position is on the new basis; a
@@ -107,18 +134,26 @@ Both halves were checked by switching them off: without the guard the test
 reads `exit_due True` — the wrong sale; judging by the month-end date instead
 of the bar's reads `exit_due True` against a stand-in close of ₹1,000.
 
-**4. A position already affected is named and left alone.** Its anchors are on
-the old basis and its record does not say so. Whether an earlier re-mark
-already overwrote its target is not readable from the record, so nothing is
-repaired by guesswork. `corporate_actions.val_target_unrestated` finds it: an
-applied action whose ex-date is after the day the target's **record** is dated
-(`asof`; the day the target was set when there is none), not recorded on the
-target. Dating by the record, not by the day the target was set, is what lets
-it also catch a position the old code sent through the second door (target set
-on the ex-date itself, from the evening-before record). The re-mark skips such
-a position, once a month, with a journal line that prints its target beside
-its entry; and the **Positions page marks the row** — "⚠ target NOT re-marked —
-set before a split/bonus; check it". Its target is left exactly where it is.
+**4. A position already affected is named — and frozen only when it is
+certain.** Nothing is repaired by guesswork: whether an earlier re-mark already
+overwrote the target is not readable from the record. Two classes, told apart
+by dates the position already carries:
+
+| Class | How it is recognised | What the app does |
+|---|---|---|
+| **Certain** — the target existed when the split was applied | an absorbed action dated *after* the day the target was set, not recorded on it (`corporate_actions.val_target_unrestated`) | the monthly re-mark **skips** it, journals it once a month with its target beside its entry, and the Positions page marks the row "⚠ target NOT re-marked — set before a split/bonus; check it" |
+| **Suspect** — the target was set on or just after the split, from a valuation dated before it | `corporate_actions.val_target_suspect` | **still re-marked**; the re-mark's journal line and the Positions page ask for a look: "⚠ check this target — set right after a split/bonus" |
+
+The suspect class cannot be frozen, because the dates do not say which it is.
+It may be a product of the second door (₹980 on a ₹100 share). It may equally
+be healthy: after a split the stored history is replaced by a back-adjusted
+series, and a record computed that evening is valued at the bar of the day
+*before* the ex-date — already on the new basis. Re-marking a healthy one is
+right, and re-marking a broken one leaves it no worse than it is today;
+freezing would have stopped a healthy target's re-mark for good. The second
+pass of this fix dated the *certain* class by the record too and would have
+done exactly that — caught by reading the code that writes those records, not
+by a test.
 
 **5. The adjuster is all-or-once.** A raise between the price fields and the
 `ca_applied` stamp left the position restated but unstamped, so the next pass
@@ -130,14 +165,20 @@ read off the action **before** the position is touched, so a malformed action
 raises with the position unchanged; the stamp is written straight after the
 core fields; and each secondary record (stored mark, valuation record,
 `orig_qty`) is restated in its own guard — a damaged one is logged and left.
+The engine's own caller had the same hole one line later: the trade-evidence
+record was written between the restatement and the cash credit, so a raise
+there lost the credit, the journal line and — because it is found from that
+line — the history re-fetch. It is guarded now.
 
 **6. The journal says an anchor moved only when one did.** The
 `CORPORATE_ACTION_APPLIED` line carries `val_target_restated` and the words
 "the valuation target's own anchor ÷ ratio". The first cut set both for any
 non-empty record — which is nearly every position, since a k×ATR position and
 a hand-set one carry a record too, with no valuation anchor in it. It is true
-now only for a `valuation` / `retarget` record. A k×ATR record's own stored
-target is still restated.
+now only for a `valuation` / `retarget` record whose anchor was actually
+divided. A k×ATR record's own stored target is still restated. The owner's
+audit route writes its own journal line (`TRADE_PRICE_CORRECTED`); it now
+carries the same flag and sentence.
 
 ## Money
 
@@ -147,15 +188,17 @@ bonus or consolidation.
 * A valuation-targeted position keeps a reachable target after one, and
   `VAL_TARGET_DOWN` can fire again — both are what the owner's rule of
   2026-10-21 already says.
-* A held k×ATR position is no longer handed a pre-split valuation target on
-  the morning of a split. It keeps its k×ATR target until a record valued on
-  or after the ex-date qualifies it in the ordinary way.
+* A held k×ATR position that has been through a split is no longer handed a
+  valuation target at all — not the morning of the split, and not later. It
+  keeps its k×ATR target.
 * A month whose stored close may be on the old basis is not judged for a
   valuation exit. One month's judgement is given up to rule out a wrong sale.
   This is taken even when, on some paths, the history re-fetch has in fact
   already landed — the app cannot tell from the stored bar which basis it is
   on, so it does not guess.
-* A position already affected is **not moved**. See "Not done".
+* A position already affected is **not repaired**. One that certainly is
+  affected stops being re-marked and is marked on the Positions page; one that
+  only may be is re-marked as before and flagged for a look. See change 4.
 
 Entries, sizing, stops, the trail, max-hold, the danger layer and every
 non-valuation target are untouched.
@@ -180,20 +223,24 @@ live; with this change it is skipped and named instead.
   available actions are SELL from the Positions page, or leaving it on its
   stop, trail and max-hold. The journal line and the page say that, and do not
   suggest an action the app does not have.
-* **A NEW buy on an ex-date is not guarded — recorded as VAL-17, open.** The
-  same evening-before record sets the target of a position *bought* on the
-  ex-date (reproduced: base ₹980 accepted against a fill of ₹100). The fix
-  above cannot reach it: the guard reads the actions a held position has
-  absorbed, and the app fetches corporate actions for held names only, so it
-  knows nothing about a name it is about to buy. On that same morning the
-  stop width and k×ATR target of such a buy are also computed from pre-split
-  bars (read from the code, not reproduced). Needs corporate-action data for
-  names not held, or a decision on a sanity bound — an assumed number, so the
-  owner's call.
-* **A record valued on or after the ex-date is trusted.** Whether it is on the
-  new basis depends on the fundamentals behind it having been restated for the
-  split, which is the valuation data layer's open finding (VAL-14). Not traced
-  here.
+* **A NEW buy of a stock that has split is not guarded — recorded as VAL-17,
+  open.** The fix above reads the actions a *held* position has absorbed. A
+  position bought on or after an ex-date has absorbed none, and the app
+  fetches corporate actions for held names only, so at the moment of a buy it
+  knows nothing about that name's splits. Two cases, both pre-existing:
+  on the ex-date itself the record is the evening-before one (reproduced: base
+  ₹980 accepted against a fill of ₹100), and the stop width and k×ATR target
+  of that buy are computed from pre-split bars (read from the code, not
+  reproduced); and afterwards, for as long as the statements behind a
+  valuation carry the old share count, a buy of that name can take a target
+  too high by the ratio. How many names that is today is not measured. Needs
+  either corporate-action data for scan candidates and a share-count basis on
+  the valuation record, or a sanity bound on a valuation target relative to
+  the price — an assumed number, so the owner's call.
+* **A valuation target set in the gap before a late-applied action** is left
+  as it is and flagged, because the app cannot tell whether the record behind
+  it included the action. If it did not, the target stays high by the ratio —
+  as it did before this change — and the Positions page asks for a look.
 * **Before 09:15 on an ex-date** the adjuster deliberately holds the action
   back, while a marking pass may still re-mark. If the stored history had
   already been replaced by a back-adjusted series by then, an old-basis target
@@ -201,13 +248,38 @@ live; with this change it is skipped and named instead.
   guard here reads recorded actions and cannot see a pending one. Plausible,
   not traced to a path that produces it.
 
+* **The position's own target in one late-applied corner.** When an action is
+  applied late to a position whose valuation target was set in the gap from a
+  record already on the new basis (possible only for a small ratio, such as a
+  1:10 bonus), the adjuster divides `pos.target_price` with the stop and peak,
+  as it always has, although that one number was already right. The anchor is
+  now left alone, so the next monthly re-mark rewrites the target correctly —
+  the same as before this change; until then it is low by the ratio.
+* **Two threads.** The monthly re-mark holds the mode lock; three of the
+  adjuster's call sites hold only the adjuster's own lock. If a split were
+  applied on another thread in the instant a position is being re-marked, the
+  re-mark would write back the record it started with. The outcome is the
+  "certain" class above — named, not silently wrong — and it needs the first
+  pass of a month and a newly known action to coincide. The lock design is
+  older than this change and is not touched here.
+* **The audit route with two actions at once** puts the whole ratio on the
+  first and 1.0 on the rest, so the ratios recorded on the valuation record
+  read 4.0 and 1.0 rather than 2.0 and 2.0, and a history close between the
+  two ex-dates is not rescaled. Anchors, targets, quantity and entry come out
+  right; nothing on the money path reads the other two.
+* **The audit route does not check that an ex-date is in the past** (the
+  engine's adjuster does). Older than this change. If it ever restated a
+  position for a future-dated action, the guard in change 3 would withhold the
+  valuation-exit judgement until that date.
+
 ## Positions adjusted before this change — what detection covers
 
-| Position | Detected and named? |
-|---|---|
-| Valuation target set, split applied later, anchors never restated | Yes |
-| Held on k×ATR, split applied, then re-targeted the same morning from the evening-before record (the second door) | Yes |
-| Bought on the ex-date itself from the evening-before record (VAL-17) | **No** — it has absorbed no action, so nothing marks it |
+| Position | Detected? | Re-marked? |
+|---|---|---|
+| Valuation target set, split applied later, anchors never restated | Yes — "target NOT re-marked" | No |
+| Held on k×ATR, split applied, then re-targeted from a stored valuation (the second door — or a healthy target; nothing on the record can tell) | Yes — "check this target" | Yes |
+| Valuation target set in the gap before a late-applied action | Yes — "check this target" | Yes |
+| Bought on or after the ex-date from a valuation that does not include the split (VAL-17) | **No** — it has absorbed no action, so nothing marks it | Yes |
 
 ## A guard test repointed, and why
 
@@ -240,26 +312,46 @@ Recorded because the first cut was pushed (as a draft) with these in it:
    month" test that called only a pure helper, and a field pin that saw only
    two of the record builders — and no test for the owner's audit route.
 
-All seven are fixed in this PR. The reviewer found no case where the
-restatement arithmetic writes a wrong target or a wrong exit.
+All seven are fixed in this PR.
+
+A second pass — three readers on those fixes, each with one angle — and my own
+read of the code that writes the evening records found more, **in the fixes**:
+
+8. dating "already affected" positions by their record would have frozen a
+   healthy target (change 4);
+9. a late-applied action divided an anchor already on the new basis — the one
+   case where the change was worse than the old code (change 1);
+10. the engine could still lose the cash credit and journal line one line
+    after the adjuster returned (change 5);
+11. the audit route's journal line still described the old restatement
+    (change 6).
+
+12. the re-target guard of the first fixes only delayed the second door by a
+    session or two (change 2) — the base does not follow the record's date;
+13. a damaged key with no date in it read as "after" every date.
+
+Fixed here too. Everything a reader raised that is *not* fixed is in "Not
+done" above.
 
 ## Tests
 
-`trading/tests/test_split_restates_valuation_target_2026_11_30.py` — 40 tests,
+`trading/tests/test_split_restates_valuation_target_2026_11_30.py` — 44 tests,
 through the real path (`engine.apply_corporate_actions` →
-`engine._valuation_pass`). Against `334c836` the wrong numbers themselves
-appear: 1,411.20 for 141.12; 912.00 for 91.20; a second wrong number, 1,488,
-written over an already-wrong 1,411.20. Against the first cut (`e784393`) the
-13 tests added for the review's findings fail, including `'retarget' ==
-'k_atr'` (the second door), `10.0 == 100.0` (the twice-divided close) and a
-lost `CORPORATE_ACTION_APPLIED` body on a damaged stored mark.
+`engine._valuation_pass`). Each stage was proved against the code before it:
+
+| Against | What the new tests read there |
+|---|---|
+| `334c836` (main) | 1,411.20 for 141.12; 912.00 for 91.20; a second wrong number, 1,488, written over an already-wrong 1,411.20 |
+| the first cut | `'retarget' == 'k_atr'` (the second door); `10.0 == 100.0` (a close divided twice); a lost journal body on a damaged stored mark |
+| the first set of review fixes | `999.99 == 1100.0` (an anchor already on the new basis divided again); two rows marked "NOT re-marked" where one is only suspect; a lost cash credit when the evidence record raises; a position re-targeted to ₹980 the evening after its split, from a record with a fresh date and the same base |
 
 `web/tests/test_split_val_target_page_2026_11_30.py` — 5 tests: the real
 Positions page with a real `PaperPosition` in the live dict (the chip shows the
-post-split base and re-mark, exactly one row is marked); the restated record
-through JSON text, the Mongo hydrate, the save wrapper and the book file on
-disk; and the owner's audit restatement (`trade_audit.apply_corrections`), the
-adjuster's second caller, restating a valuation target.
+post-split base and re-mark; exactly one row reads "NOT re-marked" and a
+different one "check this target"); the restated record through JSON text, the
+Mongo hydrate, the save wrapper and the book file on disk; and the owner's
+audit restatement restating a valuation target and saying so in its own
+journal line.
 
 Mutation checks, each run by switching one piece off: the wrong-sale guard
 (`exit_due True`), the bar-date rule (`exit_due True` against ₹1,000), the

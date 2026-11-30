@@ -2929,31 +2929,36 @@ class TradingEngine:
         if target is None:
             return
         from . import corporate_actions as _ca
-        late = _ca.applied_after(pos, (rec or {}).get("asof"))
-        if late:
-            # VAL-16, the second door: the stored record was valued BEFORE a
-            # split / bonus this position has since absorbed, so its base is
-            # on the OLD per-share basis while the entry it is compared with
-            # is on the new one. A record that did not clear entry x 1.05 the
-            # evening before clears it ten times over the morning after, and
-            # the target would be set ~ratio x above the price. Wait for a
-            # record valued on or after the ex-date (the evening precompute).
-            today_iso = now.date().isoformat()
-            if not any(e.get("action") == "VALUATION_RETARGET_WAITING"
-                       and e.get("ticker") == t
-                       and str(e.get("ts", "")).startswith(today_iso)
-                       for e in self.portfolio.decision_journal[-300:]):
+        absorbed = _ca.absorbed_actions(pos)
+        if absorbed:
+            # VAL-16, the second door. This position has been through a split
+            # or bonus since it was bought. The stored valuation is built from
+            # per-share figures in the company's statements at whatever share
+            # count they carried when last fetched; the app cannot tell
+            # whether that includes the action. When it does not, a base that
+            # failed entry x 1.05 the day before clears it ratio-times over
+            # against the restated entry (Rs 980 on a Rs 100 share, "upside
+            # 880%"). Waiting for a newer record does not help - its date is
+            # the date of the PRICE it was valued at, not of the statements.
+            # So it is not re-targeted at all; it keeps its k x ATR target.
+            # Said once, on the position's own record.
+            vt = getattr(pos, "val_target", None) or {}
+            if list(vt.get("retarget_held_back") or []) != absorbed:
+                pos.val_target = {**vt, "retarget_held_back": list(absorbed)}
                 self.portfolio.decision_journal.append({
-                    "ts": now.isoformat(), "action": "VALUATION_RETARGET_WAITING",
+                    "ts": now.isoformat(), "action": "VALUATION_RETARGET_HELD_BACK",
                     "ticker": t, "record_asof": str((rec or {}).get("asof") or ""),
-                    "corporate_actions": late,
-                    "why": (f"{t}: its valuation record is dated "
-                            f"{(rec or {}).get('asof')}, before the split or bonus "
-                            f"it has since been through ({', '.join(late)}). A "
-                            "target from that record would be on the old "
-                            "per-share price, so it is not used; the position "
-                            "keeps its current target until a record valued on "
-                            "or after that date is stored.")})
+                    "record_base": VE.num((rec or {}).get("base_target")),
+                    "entry_price": round(float(pos.entry_price or 0.0), 2),
+                    "corporate_actions": list(absorbed),
+                    "why": (f"{t} has been through a split or bonus since it was "
+                            f"bought ({', '.join(absorbed)}). The stored valuation "
+                            "works from per-share figures in the company's "
+                            "statements, which may not include that change, so a "
+                            "valuation target could be several times too high "
+                            f"(its record reads {(rec or {}).get('base_target')} "
+                            f"against an entry of {float(pos.entry_price or 0.0):,.2f}). "
+                            "It is not re-targeted; it keeps its current target.")})
             return
         # the study's re-target read a verdict on that same close: a price
         # now above base x 1.10 or the range high would read unattractive
@@ -3092,6 +3097,9 @@ class TradingEngine:
                         "is used and named).")})
             return
         down = False if straddle else VE.target_down(t_m, close)
+        # a target set right after a split from a record valued before it may
+        # be on either basis: re-marked as normal, named for the owner's look
+        suspect = _ca.val_target_suspect(pos)
         old = float(pos.target_price or 0.0)
         sm, sc = sx_me / sx_an - 1.0, k_me / k_an - 1.0
         beta = VE.num(vt.get("beta"))
@@ -3128,10 +3136,18 @@ class TradingEngine:
                        if straddle else
                        f"At or below the {me_iso} close {close:,.2f} — exits on "
                        "the next in-session pass (VAL_TARGET_DOWN)."
-                       if down else "Above the month-end close — held.")),
+                       if down else "Above the month-end close — held.")
+                    + ((" CHECK THIS TARGET: it was set on or right after a split "
+                        f"or bonus ({', '.join(suspect)}) from a valuation dated "
+                        "before it, so it may be on the old per-share price. It "
+                        "is still re-marked; if it is many times the price it is "
+                        "wrong, and only the stop, trail and max-hold protect "
+                        "the position.") if suspect else "")),
             **({"judgement": "skipped_corporate_action",
                 "corporate_actions": [c.get("key") for c in straddle]}
                if straddle else {}),
+            **({"check": "target_set_right_after_corporate_action",
+                "set_after": suspect} if suspect else {}),
         })
 
     @staticmethod
@@ -4622,7 +4638,14 @@ class TradingEngine:
                             continue
                         before = de.protection(pos)
                         body = _ca.apply_to_position(pos, ca)
-                        de.amendment(pos, before, "CORPORATE_ACTION", now, portfolio=self.portfolio, details=body)
+                        # the position IS restated and stamped now: the cash
+                        # credit and the journal line below must follow whatever
+                        # the evidence record does (a raise here used to lose both,
+                        # and with the journal line the history re-fetch)
+                        try:
+                            de.amendment(pos, before, "CORPORATE_ACTION", now, portfolio=self.portfolio, details=body)
+                        except Exception:           # noqa: BLE001
+                            log.exception("corporate-action evidence not recorded for %s", ticker)
                         self.portfolio.cash += float(body["cash_credit"])
                         line = {"ts": now.isoformat(), "action": "CORPORATE_ACTION_APPLIED",
                                 **body,
