@@ -81,6 +81,8 @@ def test_the_positions_page_prints_the_restated_target_and_marks_a_stale_one():
     stale.target_price = 123.45
     stale.ca_applied = ["ZZSTALE|2026-11-04"]
     plain = _val_pos("ZZPLAIN.NS")                 # never had a corporate action
+    plain.target_price = 4321.0
+    plain.val_target.update({"base": 4321.0, "t_entry": 4321.0})
     # set the same morning as the split, from the evening-before valuation:
     # may be on either basis - flagged for a look, NOT as "not re-marked"
     suspect = _val_pos("ZZSUSP.NS")
@@ -103,7 +105,9 @@ def test_the_positions_page_prints_the_restated_target_and_marks_a_stale_one():
     assert "VAL base ₹123.45 · asof 2026-10-02 · attractive" in html
     assert "re-marked 2026-10 → ₹120.00" in html
     # the untouched position still prints its own numbers
-    assert "VAL base ₹1,234.50 · asof 2026-10-02 · attractive" in html
+    assert "VAL base ₹4,321.00 · asof 2026-10-02 · attractive" in html
+    assert _target_source(plain)["stale_actions"] == []
+    assert _target_source(plain)["suspect_actions"] == []
     # exactly ONE row is marked, and it names the action
     assert html.count("val_target_stale_marker") == 1
     assert 'data-val-target-stale="ZZSTALE|2026-11-04"' in html

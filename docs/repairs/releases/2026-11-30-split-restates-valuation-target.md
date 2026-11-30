@@ -84,11 +84,12 @@ per-share numbers and are left exactly as recorded. The action is recorded on
 the record itself (`val_target["corporate_actions"]`: key, ex-date, ratio, and
 whether the anchors were restated).
 
-The field lists are pinned against every place that builds or writes such a
-record — `engine.py`'s two valuation builders and its k×ATR builders, the
-hand-set record in `orders.py`, and every keyed write — read as code (`ast`).
-A per-share field added later fails a test until it is added to the restated
-set.
+The field lists are pinned against the places that build or write such a
+record today — the dict literals in `engine.py` and `orders.py` and every
+`vt[...] = ...` write in them, read as code (`ast`) — and the row-field list is
+the one the function loops over. A per-share field added to one of those
+builders fails a test until it is added to the restated set; a write made some
+other way (`.update`, another file) would not be seen.
 
 **2. A held position that has been through a split is not re-targeted from a
 valuation at all** (the second door). `engine._valuation_retarget_one` refuses
@@ -128,7 +129,9 @@ from the store, the last earlier bar stands in for it, and that one can predate
 an ex-date inside the month. The re-mark still moves the target (index moves do
 not depend on the split); it does not compare it with that close, says so in
 the journal (`judgement: skipped_corporate_action`), and the judgement resumes
-the next month.
+the next month. Only a stored bar is doubted: when none reaches the month-end
+the month waits for one as it always has, and after the wait the pass's own
+live price is used — that is on the current basis, so the comparison is made.
 
 Both halves were checked by switching them off: without the guard the test
 reads `exit_due True` — the wrong sale; judging by the month-end date instead
@@ -193,9 +196,11 @@ bonus or consolidation.
   keeps its k×ATR target.
 * A month whose stored close may be on the old basis is not judged for a
   valuation exit. One month's judgement is given up to rule out a wrong sale.
-  This is taken even when, on some paths, the history re-fetch has in fact
-  already landed — the app cannot tell from the stored bar which basis it is
-  on, so it does not guess.
+  This is taken even in the usual scheduled path, where the history re-fetch
+  runs before the exit pass and the stored bar is in fact already
+  back-adjusted: the app cannot tell from a stored bar which basis it is on,
+  so it does not guess. (The ordinary target rule still sells on that pass if
+  the price is at or above the re-marked target.)
 * A position already affected is **not repaired**. One that certainly is
   affected stops being re-marked and is marked on the Positions page; one that
   only may be is re-marked as before and flagged for a look. See change 4.
@@ -221,8 +226,8 @@ live; with this change it is skipped and named instead.
 * **The owner cannot type a target on a held position.** No route sets one
   (the gap recorded as row 24 of the 27 Nov review). For a marked position the
   available actions are SELL from the Positions page, or leaving it on its
-  stop, trail and max-hold. The journal line and the page say that, and do not
-  suggest an action the app does not have.
+  stop, trail and max-hold. The journal line and the row's tooltip name those
+  two; neither suggests an action the app does not have.
 * **A NEW buy of a stock that has split is not guarded — recorded as VAL-17,
   open.** The fix above reads the actions a *held* position has absorbed. A
   position bought on or after an ex-date has absorbed none, and the app
@@ -289,9 +294,12 @@ asserted that the bare word "valuation" appears nowhere in
 restates the valuation *target* and says so in its prose. The test now reads
 the file's imports from its syntax tree — no `web`, nothing with `valuation`
 in the module path — and a second test proves that reader catches a valuation
-import written five ways. Because a static reader cannot see a dynamic import,
-which the word check did catch, `importlib`, `__import__` and `sys.modules`
-are now refused in that file outright.
+import written five ways. A static import reader cannot see a reach that is
+not an import statement, which the word check did catch, so two more checks
+keep that reach for code while leaving prose free: no identifier in the file
+may contain the word, and the dynamic routes are refused by spelling
+(`importlib`, `__import__`, `sys.modules`, `pkgutil`, `exec(`, `eval(`,
+`from sys import`). A reach written some other way would not be caught.
 
 ## What the review found in the first cut
 
@@ -335,9 +343,12 @@ done" above.
 
 ## Tests
 
-`trading/tests/test_split_restates_valuation_target_2026_11_30.py` — 44 tests,
-through the real path (`engine.apply_corporate_actions` →
-`engine._valuation_pass`). Each stage was proved against the code before it:
+`trading/tests/test_split_restates_valuation_target_2026_11_30.py` — 46 test
+cases. 20 of its test functions go through the real path
+(`engine.apply_corporate_actions` → `engine._valuation_pass`); the other
+12 pin the pure helpers. None runs a full `refresh()`: they stop at the
+target and the `exit_due` flag, and the sale that flag causes is covered by the
+existing item-19 tests. Each stage was proved against the code before it:
 
 | Against | What the new tests read there |
 |---|---|

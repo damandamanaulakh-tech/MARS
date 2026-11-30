@@ -300,13 +300,29 @@ def test_corporate_actions_imports_nothing_from_web_or_the_valuation_chain():
     src = _code(ROOT / "trading" / "corporate_actions.py")
     assert not re.search(r"^\s*(from|import)\s+web\b", src, re.M)
     assert "from web" not in src and "import web" not in src
-    # a static reader cannot see a dynamic import - and the old word check
-    # did catch one that named the valuation chain - so none is allowed at all
-    for dynamic in ("importlib", "__import__", "sys.modules"):
+    # A static import reader cannot see a reach that is not an import
+    # statement. The old word check caught those that named the chain; the
+    # same reach is kept for CODE (prose is free): no identifier in the file
+    # contains the word, and the dynamic routes are refused by spelling.
+    import ast
+    tree = ast.parse((ROOT / "trading" / "corporate_actions.py").read_text())
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            names.add(node.attr)
+        elif isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.arg):
+            names.add(node.arg)
+        elif isinstance(node, ast.alias):
+            names.update(filter(None, (node.name, node.asname)))
+    assert not [n for n in names if "valuation" in n.lower()]
+    for dynamic in ("importlib", "__import__", "sys.modules", "pkgutil",
+                    "exec(", "eval(", "from sys import"):
         assert dynamic not in src, dynamic
     # its package-relative imports stay the two helpers it has always used
-    # (an absolute `from trading import x` is caught by the web / valuation
-    # checks above only - the same reach the old test had)
     assert {m for m in mods if m.startswith(".")} <= {
         ".calendars", ".calendars.is_trading_day",
         ".portfolio_marks", ".portfolio_marks.last_mark"}

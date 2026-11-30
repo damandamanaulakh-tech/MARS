@@ -521,9 +521,10 @@ def restate_val_target(pos, ca: dict) -> bool:
     engine._valuation_remark).
 
     Returns True only when the record IS a valuation target
-    (VAL_TARGET_SOURCES) AND its anchor was divided. A k x ATR or hand-set
-    record still has its stored prices restated and the action recorded, and
-    returns False: no valuation anchor moved, and the journal must not say
+    (VAL_TARGET_SOURCES) AND an anchor's value actually changed. A k x ATR or
+    hand-set record still has its stored prices restated and the action
+    recorded, and returns False - as does a valuation record with no usable
+    anchor in it: no valuation anchor moved, and the journal must not say
     one did.
     """
     vt = getattr(pos, "val_target", None)
@@ -552,23 +553,33 @@ def restate_val_target(pos, ca: dict) -> bool:
     for fld in VAL_POSITION_BASIS_FIELDS:
         if fld in vt:
             vt[fld] = _div(vt[fld])
+    anchor_moved = False
     if anchors_old:
         for fld in VAL_RECORD_BASIS_FIELDS:
             if fld in vt:
-                vt[fld] = _div(vt[fld])
+                was = vt[fld]
+                vt[fld] = _div(was)
+                anchor_moved = anchor_moved or vt[fld] != was
     rows = vt.get("remarks")
     if isinstance(rows, list):
         new_rows = []
         for row in rows:
             if isinstance(row, dict):
                 row = dict(row)
-                if anchors_old and "target" in row:
-                    row["target"] = _div(row["target"])
                 row_end = str(row.get("month_end") or "")[:10]
-                # a close of a month-end on or after the ex-date is already
-                # on the new basis; an undated row's close is left alone
-                if "close" in row and row_end and ex_date and row_end < ex_date:
-                    row["close"] = _div(row["close"])
+                for fld in VAL_REMARK_PRICE_FIELDS:
+                    if fld not in row:
+                        continue
+                    if fld == "close":
+                        # its own observation: a close of a month-end on or
+                        # after the ex-date is already on the new basis; an
+                        # undated row's close is left alone
+                        due = bool(row_end and ex_date and row_end < ex_date)
+                    else:
+                        # computed from t_entry: moves only when the anchors do
+                        due = anchors_old
+                    if due:
+                        row[fld] = _div(row[fld])
             new_rows.append(row)
         vt["remarks"] = new_rows
     recorded = _recorded_actions(vt)
@@ -576,7 +587,7 @@ def restate_val_target(pos, ca: dict) -> bool:
                      "anchors_restated": bool(anchors_old)})
     vt["corporate_actions"] = recorded
     pos.val_target = vt
-    return bool(anchors_old) and vt.get("source") in VAL_TARGET_SOURCES
+    return anchor_moved and vt.get("source") in VAL_TARGET_SOURCES
 
 
 _ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}$")
@@ -626,8 +637,8 @@ def val_target_unrestated(pos) -> list:
     target was set is not listed here (see val_target_suspect).
     """
     vt = getattr(pos, "val_target", None) or {}
-    if not isinstance(vt, dict):
-        return []
+    if not isinstance(vt, dict) or vt.get("source") not in VAL_TARGET_SOURCES:
+        return []                      # no valuation target = nothing to be stale
     recorded = {str(c.get("key")) for c in _recorded_actions(vt)}
     return [k for k in applied_after(pos, vt.get("anchor_date"))
             if k not in recorded]

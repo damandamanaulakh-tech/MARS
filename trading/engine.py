@@ -3030,16 +3030,18 @@ class TradingEngine:
                 "corporate_actions": stale,
                 "target_price": round(float(pos.target_price or 0.0), 2),
                 "entry_price": round(float(pos.entry_price or 0.0), 2),
-                "why": (f"{month}: {pos.ticker} went through a split or bonus "
-                        f"({', '.join(stale)}) after its valuation target was "
-                        "set, before that target's own anchor was restated "
-                        "with the shares. It is NOT re-marked - doing so would "
-                        "move the target by the split ratio. Target left at "
-                        f"{float(pos.target_price or 0.0):,.2f} against an entry "
-                        f"of {float(pos.entry_price or 0.0):,.2f}; if that "
-                        "target is far from the price it may already be wrong. "
-                        "Its stop, trail and max-hold still protect it; the "
-                        "Positions page marks it, and SELL there closes it.")})
+                "why": (f"{month}: {pos.ticker} went through a split, bonus or "
+                        f"consolidation ({', '.join(stale)}) after its valuation "
+                        "target was set, and the level that target is re-marked "
+                        "from was never restated with the shares. It is NOT "
+                        "re-marked - the re-mark would start from the old "
+                        "per-share level and write a wrong target. Target left "
+                        f"at {float(pos.target_price or 0.0):,.2f} against an "
+                        f"entry of {float(pos.entry_price or 0.0):,.2f}; if "
+                        "that target is far from the price, an earlier re-mark "
+                        "has already written a wrong one. Its stop, trail and "
+                        "max-hold still protect it; the Positions page marks "
+                        "it, and SELL there closes it.")})
             return
         sx_me = VE.level("sensex", None, me_iso)
         if sx_me is None:
@@ -3078,9 +3080,14 @@ class TradingEngine:
         # moves; the month is not JUDGED against that close - a wrong
         # comparison would sell the name. The date compared is the bar's own:
         # a missing month-end bar makes an earlier one stand in for it.
+        # Only a STORED bar can be on the old basis. With no stored bar the
+        # month waits for one as it always has, and after the wait the pass's
+        # own live price is used - that one is on the current basis, so the
+        # comparison is valid and is made.
         close, close_src, bar_day = self._month_end_bar(pos.ticker, history, me, prices)
-        ref_day = bar_day if (close_src == "history" and bar_day is not None) else me
-        straddle = _ca.val_target_straddle(vt, ref_day.isoformat())
+        ref_day = bar_day if (close_src == "history" and bar_day is not None) else None
+        straddle = (_ca.val_target_straddle(vt, ref_day.isoformat())
+                    if ref_day is not None else [])
         if straddle:
             close, close_src = None, "corporate_action"
         if (not straddle and close_src != "history"
