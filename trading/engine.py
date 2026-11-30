@@ -1249,8 +1249,10 @@ class TradingEngine:
         # Budget week every pick is refused).
         # AUDIT F-9 (owner: "F9- write it", 2026-10-02): the measured-Kelly
         # check runs. One reading per scan, from the book's OWN closed trades
-        # (trading/measured_kelly.py). NO_POSITIVE_EDGE blocks every new scan
-        # entry; ACTIVE caps each new entry's size; NO_SAMPLE does nothing.
+        # (trading/measured_kelly.py). ACTIVE caps each new entry's size;
+        # NO_SAMPLE does nothing. NO_POSITIVE_EDGE caps every new entry at the
+        # minimum ticket (owner 2026-11-27, "cap only, never block") and only
+        # refuses the entry while cfg.measured_kelly_block_enabled is on.
         mk = self._measured_kelly(now) if picks else None
         cleared: list = []
         for pick in picks:
@@ -1276,9 +1278,16 @@ class TradingEngine:
                 # 2026-10-05 ("make it momentum only"): the reading is this
                 # category's own record, so an Ocean pick (its own category, its
                 # own exits) is not judged by it.
+                mk_vetoes = bool(getattr(cfg, "measured_kelly_block_enabled", False))
+                # The observation stays FAILED on a no-edge reading whatever
+                # the policy does with it — the reason says what was done.
                 de.put(d, "measured_kelly", de.clean(vars(mk)) if mk is not None else None, "positive measured edge when sufficient sample",
                        state="skipped" if pick.get("ocean") else "unavailable" if mk is None else None,
-                       passed=not (mk is not None and mk.block_new_entries), reason="Ocean exempt" if pick.get("ocean") else "")
+                       passed=not (mk is not None and mk.block_new_entries),
+                       reason="Ocean exempt" if pick.get("ocean")
+                       else "" if mk is None or not mk.block_new_entries
+                       else "No measured edge — entry refused (veto on)" if mk_vetoes
+                       else "No measured edge — size capped at the minimum ticket, entry not refused (owner 2026-11-27)")
                 if (mk is not None and mk.block_new_entries
                         and not pick.get("ocean")):
                     authority = self._active_strategy_batch()
@@ -1290,11 +1299,18 @@ class TradingEngine:
                             continue
                         # The observed gate remains FAILED. Authority is a
                         # separate fact; never rewrite a loss as an edge.
+                        # Consulted whichever policy is live: the owner's dated
+                        # authority lifts the no-edge CONSEQUENCE, which is the
+                        # veto when the switch is on and the minimum-ticket cap
+                        # when it is off. Before 2026-11-27 a no-edge reading
+                        # carried no cap at all (_measured_kelly_cap returned
+                        # None off ACTIVE), so an authorized batch took its full
+                        # segment size - that size is preserved below.
                         d["strategy_batch"]["override"]["applied"] = True
                         de.put(d, "measured_performance_override", copy.deepcopy(d["strategy_batch"]),
-                               "Owner-authorized dated exception to measured-performance entry veto only",
+                               "Owner-authorized dated exception to the measured-performance entry veto and size cap only",
                                passed=True)
-                    else:
+                    elif mk_vetoes:
                         skipped.append({"ticker": pick["ticker"],
                                         "reason": "measured_kelly_no_edge"})
                         continue
@@ -1491,7 +1507,8 @@ class TradingEngine:
                 cleared = []
         try:
             rotated_out = [] if side_pass else self._rotation_exits(
-                cleared, now, entries_blocked=entries_blocked, history=history)
+                cleared, now, entries_blocked=entries_blocked, history=history,
+                mk=mk)
         except Exception as e:
             log.exception("rotation exits failed — picks proceed on cash as-is: %s", e)
             rotated_out = []
@@ -1568,7 +1585,14 @@ class TradingEngine:
                 else:
                     notional_arg = (kelly_notional_rs
                                     if size_diag.get("mode") != "fixed" else None)
-                    cap_rs = self._measured_kelly_cap(mk, cfg, current_eq)
+                    # An owner batch holding a dated, authorized
+                    # measured-performance override takes the size it would
+                    # have taken before 2026-11-27, when a no-edge reading
+                    # carried no cap: the authority lifts the no-edge
+                    # consequence. An ACTIVE reading still caps, because
+                    # block_new_entries is False there (pinned by
+                    # test_positive_performance_size_cap_survives_override_authority).
+                    cap_rs = self._measured_kelly_cap_for(mk, cfg, current_eq)
                     if cap_rs is not None:
                         want = (notional_arg if notional_arg is not None
                                 else float(cfg.position_notional()))
@@ -3224,7 +3248,7 @@ class TradingEngine:
     def _rotation_exits(self, picks: list, now: datetime,
                         entries_blocked: bool = False,
                         history: Optional[dict] = None, *,
-                        _reserved_cash: float = 0.0) -> list:
+                        _reserved_cash: float = 0.0, mk=None) -> list:
         """OWNER ORDER 2026-09-04 ("skipper exit suggestion is there but not
         executed — make it happen"): the F6 rotation suggester EXECUTES.
 
@@ -3395,8 +3419,12 @@ class TradingEngine:
         def _ticket(pk: dict) -> float:
             if pk.get("ocean"):
                 return float(getattr(cfg, "ocean_position_value", 0) or 0)
-            return float(position_notional_for(
+            want = float(position_notional_for(
                 cfg, eq, score=pk.get("score"), close=_close_of(pk))[0] or 0)
+            # Size the need on what the buy will really spend, not on the
+            # score ticket it would have taken with a measured edge.
+            cap = self._measured_kelly_cap_for(mk, cfg, eq)
+            return min(want, cap) if cap is not None else want
 
         # (b) the owner's cash trigger.
         cash_floor = float(getattr(cfg, "rotation_cash_trigger_pct", 0.05) or 0.0)
@@ -3418,7 +3446,7 @@ class TradingEngine:
                 for category, group in groups.items():
                     rotated.extend(self._rotation_exits(group, now,
                         entries_blocked=entries_blocked, history=history,
-                        _reserved_cash=reserved))
+                        _reserved_cash=reserved, mk=mk))
                     current_eq = self.portfolio.cash + sum(
                         float(p.qty) * float(p.entry_price)
                         for p in self.portfolio.positions.values())
@@ -4025,12 +4053,39 @@ class TradingEngine:
             log.exception("measured Kelly failed — check skipped: %s", e)
             return None
         if r.block_new_entries:
-            self._journal_once_a_day("MEASURED_KELLY_BLOCKED", now, {
-                "category": r.category, "other_category": r.other_category,
-                "usable": r.usable, "excluded": r.excluded,
-                "win_rate": r.raw_win_rate, "payoff": r.payoff_ratio,
-                "kelly": r.raw_kelly, "why": r.note})
+            # A line named BLOCKED on a day nothing was blocked is the
+            # lying-screen class, so the action names the policy that ran.
+            vetoes = bool(getattr(cfg, "measured_kelly_block_enabled", False))
+            self._journal_once_a_day(
+                "MEASURED_KELLY_BLOCKED" if vetoes else "MEASURED_KELLY_NO_EDGE",
+                now, {
+                    "category": r.category, "other_category": r.other_category,
+                    "usable": r.usable, "excluded": r.excluded,
+                    "win_rate": r.raw_win_rate, "payoff": r.payoff_ratio,
+                    "kelly": r.raw_kelly,
+                    "policy": "block" if vetoes else "cap_only",
+                    "why": r.note + ("" if vetoes else
+                                     " Entries are NOT refused: each new scan "
+                                     "entry is capped at the minimum ticket "
+                                     "until the record shows an edge.")})
         return r
+
+    def _measured_kelly_cap_for(self, mk, cfg, equity: float):
+        """The cap a new entry will ACTUALLY face, owner override included.
+
+        ONE rule for the two places that must agree: the sizing site, which
+        caps the buy, and the rotation shortfall, which decides how much held
+        capital to sell to fund it. When they disagreed (2026-11-27, found by
+        an adversarial read of the cap-only change) rotation sized the need on
+        the UNCAPPED score ticket - Rs 6-25 lakh for a strong score - while the
+        buy spent only the Rs 1.5 lakh floor, so it could sell several
+        near-target winners to free cash the capped entries could never use.
+        """
+        auth = self._active_strategy_batch()
+        if (mk is not None and mk.block_new_entries and auth
+                and auth["override"]["authorized"]):
+            return None
+        return self._measured_kelly_cap(mk, cfg, equity)
 
     @staticmethod
     def _measured_kelly_cap(mk, cfg, equity: float):
@@ -4042,13 +4097,23 @@ class TradingEngine:
         smaller than the slab. Under fixed sizing the floor is the dust guard
         (min_position_value) instead.
         """
-        if mk is None or mk.status != "ACTIVE" or not mk.fraction:
+        if mk is None:
             return None
-        cap = float(mk.fraction) * float(equity)
         if str(getattr(cfg, "sizing_mode", "")) == "slab":
             floor = float(getattr(cfg, "position_slab_value", 0) or 0)
         else:
             floor = float(getattr(cfg, "min_position_value", 0) or 0)
+        if mk.block_new_entries:
+            # OWNER 2026-11-27 "cap only, never block". A no-edge reading
+            # carries fraction 0.0, and a cap of zero would still be a veto
+            # wearing a cap's clothes, so the honest smallest bet is the
+            # owner's own stated minimum ticket. With the veto switched on the
+            # gate refuses the pick before sizing, so the value is unused.
+            return None if bool(getattr(
+                cfg, "measured_kelly_block_enabled", False)) else floor
+        if mk.status != "ACTIVE" or not mk.fraction:
+            return None
+        cap = float(mk.fraction) * float(equity)
         return max(cap, floor)
 
     def _journal_budget_full(self, skipped: list, now: datetime) -> None:

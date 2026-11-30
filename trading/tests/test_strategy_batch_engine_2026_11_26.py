@@ -75,23 +75,86 @@ def test_negative_measured_edge_is_overridden_once_with_failed_gate_preserved(
         'scope': 'measured_performance', 'authorized': True, 'applied': True,
     }
     assert e.cfg.measured_kelly_enabled is cfg_before['measured_kelly_enabled']
+    assert e.cfg.measured_kelly_block_enabled is cfg_before[
+        'measured_kelly_block_enabled']
+    authorized_qty = pos.qty
 
-    # The request has ended. A later ordinary scan sees the same losing
-    # historical sample and is blocked again, without a persistent toggle.
+    # The request has ended, and nothing persistent was left behind. Under the
+    # live policy since 2026-11-27 ("cap only, never block") the same losing
+    # sample no longer refuses the pick, so non-persistence shows as the pick
+    # dropping back to the minimum ticket the authority had lifted - a sharper
+    # probe than "blocked", because it is the behaviour the owner actually runs.
     e.portfolio.positions.clear()
     e.portfolio.cash = 50_000_000.
+    e.scan()
+    plain = e.portfolio.positions.get('UPP.NS')
+    assert plain is not None, 'cap-only must still let the pick through'
+    assert plain.qty < authorized_qty, (plain.qty, authorized_qty)
+    assert (plain.qty * plain.entry_price
+            <= e.cfg.position_slab_value + plain.entry_price)
+
+    # ... and with the veto switched back on it is refused outright again,
+    # still without the authority having persisted anything.
+    e.portfolio.positions.clear()
+    e.portfolio.cash = 50_000_000.
+    e.cfg.measured_kelly_block_enabled = True
     e.scan()
     assert not e.portfolio.positions
     assert {'ticker': 'UPP.NS', 'reason': 'measured_kelly_no_edge'} in e.portfolio.last_scan_skipped
 
 
 def test_without_explicit_override_the_same_batch_remains_blocked(tmp_path, monkeypatch):
+    """The subject is that the override must be ASKED FOR - an unauthorized
+    batch gets no exception. The veto became opt-in on the owner's 2026-11-27
+    "cap only, never block" decision, so it is switched on here; without it
+    there is no refusal for an override to be required against. The cap-only
+    counterpart is in test_measured_kelly_cap_only_2026_11_27.py."""
     e = _fresh(tmp_path, monkeypatch, _no_edge())
+    e.cfg.measured_kelly_block_enabled = True
     with request(e, override=False):
         e.scan()
     assert not e.portfolio.positions
     assert not _buys(e)
     assert {'ticker': 'UPP.NS', 'reason': 'measured_kelly_no_edge'} in e.portfolio.last_scan_skipped
+
+
+def test_authority_lifts_the_cap_only_minimum_ticket_too(tmp_path, monkeypatch):
+    """REGRESSION 2026-11-27. The owner's "cap only, never block" change made a
+    no-edge reading cap every new entry at the minimum ticket. That cap also
+    landed on THIS path, so an owner batch holding a dated, authorized override
+    silently shrank from its full segment size to Rs 1.5 lakh - the opposite of
+    what the authority is for, and a change to an owner path that the decision
+    never asked for. Before the change _measured_kelly_cap returned None off
+    ACTIVE, so an authorized batch carried no cap at all; that size is restored.
+
+    Caught by the full suite (test_execution_request_reprices... expected 749
+    and got 375), not by the targeted run - which is why the full suite gates
+    a push on a shared money-path function.
+    """
+    e = _fresh(tmp_path, monkeypatch, _no_edge())
+    assert e.cfg.measured_kelly_block_enabled is False, 'live default is cap-only'
+    with request(e):
+        e.scan()
+    pos = e.portfolio.positions['UPP.NS']
+    # the authority is recorded as APPLIED even though nothing was refused:
+    # it lifted the no-edge consequence, which under this policy is the cap
+    ev = pos.trade_evidence['entry']
+    assert ev['strategy_batch']['override'] == {
+        'scope': 'measured_performance', 'authorized': True, 'applied': True}
+    # the observation still says the edge test failed - never a rewritten loss
+    assert ev['gates']['measured_kelly']['state'] == 'failed'
+    # and the size is NOT the minimum ticket
+    assert pos.qty * pos.entry_price > e.cfg.position_slab_value * 1.5, (
+        pos.qty, pos.entry_price)
+
+    # an UNauthorized batch on the same reading takes the ordinary cap-only size
+    e2 = _fresh(tmp_path, monkeypatch, _no_edge())
+    with request(e2, override=False):
+        e2.scan()
+    plain = e2.portfolio.positions['UPP.NS']
+    assert (plain.qty * plain.entry_price
+            <= e2.cfg.position_slab_value + plain.entry_price)
+    assert plain.qty < pos.qty
 
 
 def test_positive_performance_size_cap_survives_override_authority(tmp_path, monkeypatch):
@@ -218,7 +281,12 @@ def test_slow_target_calculation_cannot_fill_after_actual_market_close(
 
 
 def test_context_is_released_after_exception(tmp_path, monkeypatch):
+    """The subject is that the thread-local authority is released even when the
+    body raises. The refusal is only how that is observed, and it became
+    opt-in on 2026-11-27 ("cap only, never block"), so the veto is switched on
+    to keep the probe sharp: a leaked authority would let the pick through."""
     e = _fresh(tmp_path, monkeypatch, _no_edge())
+    e.cfg.measured_kelly_block_enabled = True
     with pytest.raises(RuntimeError, match='isolated failure'):
         with request(e):
             raise RuntimeError('isolated failure')
