@@ -2978,6 +2978,37 @@ class TradingEngine:
             vt["last_remark_month"] = month
             return
         me_iso, an_iso = me.isoformat(), anchor.isoformat()
+        from . import corporate_actions as _ca
+        stale = _ca.val_target_unrestated(pos)
+        if stale:
+            # This position absorbed a split / bonus BEFORE the anchors were
+            # restated with it (fixed 2026-11-30), so t_entry is still on the
+            # old per-share basis. Re-marking would write a target off by the
+            # ratio - again. Whether an earlier re-mark already did so cannot
+            # be read from the record, so nothing is repaired by guesswork:
+            # the position is named (journal + the Positions page) and its
+            # target is left exactly where it is. Stop, trail and max-hold
+            # are per-share levels the adjuster DID restate and still protect.
+            vt["last_remark_month"] = month
+            pos.val_target = vt
+            self.portfolio.decision_journal.append({
+                "ts": now.isoformat(), "action": "VALUATION_REMARK",
+                "ticker": pos.ticker, "month": month, "skipped": True,
+                "reason": "anchors_predate_corporate_action",
+                "corporate_actions": stale,
+                "target_price": round(float(pos.target_price or 0.0), 2),
+                "entry_price": round(float(pos.entry_price or 0.0), 2),
+                "why": (f"{month}: {pos.ticker} went through a split or bonus "
+                        f"({', '.join(stale)}) after its valuation target was "
+                        "set, before that target's own anchor was restated "
+                        "with the shares. It is NOT re-marked - doing so would "
+                        "move the target by the split ratio. Target left at "
+                        f"{float(pos.target_price or 0.0):,.2f} against an entry "
+                        f"of {float(pos.entry_price or 0.0):,.2f}; if that "
+                        "target is far from the price it may already be wrong. "
+                        "Its stop, trail and max-hold still protect it; the "
+                        "Positions page marks it, and SELL there closes it.")})
+            return
         sx_me = VE.level("sensex", None, me_iso)
         if sx_me is None:
             # the month-end close is not stored yet — retried next pass
@@ -3009,8 +3040,16 @@ class TradingEngine:
                         f"{leg} {k_an}->{k_me}) — target left at "
                         f"{pos.target_price:,.2f} this month, as the study skipped it.")})
             return
-        close, close_src = self._month_end_close(pos.ticker, history, me, prices)
-        if (close_src != "history"
+        # A corporate action that took effect after this month-end leaves the
+        # stored close of that day on an ambiguous per-share basis (the history
+        # re-fetch lands later). The target still moves; this one month is not
+        # JUDGED against that close - a wrong comparison would sell the name.
+        straddle = _ca.val_target_straddle(vt, me_iso)
+        if straddle:
+            close, close_src = None, "corporate_action"
+        else:
+            close, close_src = self._month_end_close(pos.ticker, history, me, prices)
+        if (not straddle and close_src != "history"
                 and (self._ist(now).date() - me).days <= VE.REMARK_CLOSE_WAIT_DAYS):
             # the study compared T_m with the stock's OWN month-end close; the
             # store gets it with the next morning's top-up — wait for it
@@ -3023,7 +3062,7 @@ class TradingEngine:
                         f"{VE.REMARK_CLOSE_WAIT_DAYS} days the pass's own price "
                         "is used and named).")})
             return
-        down = VE.target_down(t_m, close)
+        down = False if straddle else VE.target_down(t_m, close)
         old = float(pos.target_price or 0.0)
         sm, sc = sx_me / sx_an - 1.0, k_me / k_an - 1.0
         beta = VE.num(vt.get("beta"))
@@ -3051,9 +3090,18 @@ class TradingEngine:
             "why": (f"{month} closed: target {old:,.2f} -> {pos.target_price:,.2f} "
                     f"(Sensex {sm * 100:+.2f}%, {leg} {sc * 100:+.2f}%, beta "
                     f"{beta if beta is not None else 1.0:.2f}). "
-                    + (f"At or below the {me_iso} close {close:,.2f} — exits on "
+                    + ("Not judged against the month-end close this month: "
+                       f"{', '.join(str(c.get('key')) for c in straddle)} took "
+                       f"effect after {me_iso}, so the stored close of that day "
+                       "may still be on the old per-share basis. The judgement "
+                       "resumes next month."
+                       if straddle else
+                       f"At or below the {me_iso} close {close:,.2f} — exits on "
                        "the next in-session pass (VAL_TARGET_DOWN)."
                        if down else "Above the month-end close — held.")),
+            **({"judgement": "skipped_corporate_action",
+                "corporate_actions": [c.get("key") for c in straddle]}
+               if straddle else {}),
         })
 
     @staticmethod
@@ -4552,7 +4600,11 @@ class TradingEngine:
                                         f"{body['before']['qty']} → {body['after']['qty']}, "
                                         f"entry {body['before']['entry_price']:.2f} → "
                                         f"{body['after']['entry_price']:.2f}, stop/target/"
-                                        f"peak ÷ {ca['ratio']:g}. Nothing sold; the exit pass "
+                                        f"peak ÷ {ca['ratio']:g}"
+                                        + (", and the valuation target's own anchor ÷ "
+                                           f"{ca['ratio']:g}" if body.get("val_target_restated")
+                                           else "")
+                                        + ". Nothing sold; the exit pass "
                                         f"now compares like with like (owner order 2026-10-21)."),
                                 "cash_after": round(self.portfolio.cash, 2)}
                         self.portfolio.decision_journal.append(line)
