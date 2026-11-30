@@ -167,6 +167,28 @@ class Config:
     budget_share_swing: float = 0.24
     budget_share_positional: float = 0.10
     budget_share_ocean: float = 0.02
+
+    # OWNER DECISION 2026-11-30, verbatim: "apart from the Intrday & Ocean
+    # there will be no bar for fixed capital use in total, per trade rule will
+    # remain same". ONLY the segments named here carry a total-capital
+    # ceiling. Every other segment may use whatever the book has left, first
+    # come first served in the 09:20 / 14:30 order (Momentum is scanned
+    # first, so it gets first call - measured cost of that, stated to the
+    # owner before building: with no shares a month ran Momentum 158 trades,
+    # Short 1, Swing 0, Positional 0; with shares 65/27/30/32/1).
+    # The four freed shares above are KEPT so restoring a bar is one edit.
+    # Per-trade rules are untouched: slab sizing, the Rs 1.5 L minimum, the
+    # 5% per-position cap, the 222 ceiling and the regime cash reserve
+    # (owner: "Keep the crash reserve") all still apply.
+    budget_capped_segments: tuple = ("intraday", "ocean")
+
+    # OWNER REQUEST 2026-11-30: "add a switch on intraday - it can show me the
+    # trade but if i switch it off it will not add position in that". OFF
+    # leaves the intraday pass scanning, scoring and STORING its picks, so the
+    # screens still show the trades; it just opens nothing. Held intraday
+    # positions keep their exits and the 15:25 square-off, and the owner's own
+    # BUY button and the Buy Desk are not gated by it.
+    intraday_entries_enabled: bool = True
     # Sizing. "fixed" = the owner's own number, position_size_value above.
     #
     # REVERTED to fixed 2026-08-04 (owner: "still u r making 30000 positions").

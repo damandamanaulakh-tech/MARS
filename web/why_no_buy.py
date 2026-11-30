@@ -20,6 +20,7 @@ from trading import category_budget as cb
 BLOCK_ACTIONS = (
     "BREADTH_BLOCKED", "CATEGORY_BUDGET_FULL", "MEASURED_KELLY_BLOCKED",
     "MEASURED_KELLY_NO_EDGE",
+    "INTRADAY_ENTRIES_OFF",
     "CONSECUTIVE_LOSS_HALT", "KILL_SWITCH_SCAN", "OCEAN_BLOCKED",
     "SCAN_COVERAGE_SHORT", "MULTI_FORMULA_BLOCKED",
     "ROTATION_NOTHING_TO_FUND", "CORRECTION_BRAKE_OFF",
@@ -31,6 +32,7 @@ REASON_WORDS = {
     "candle_wait_insufficient_bars": "too few bars for the candle check",
     "already_held": "already held",
     "category_budget_full": "share full",
+    "intraday_entries_off": "intraday entries switched off",
     "liquidity_rupee_vol": "turnover under the ₹5 Cr bar",
     "liquidity_spread": "spread too wide",
     "measured_kelly_no_edge": "Kelly check: no edge in the record",
@@ -52,6 +54,7 @@ BLOCK_WORDS = {
     "CATEGORY_BUDGET_FULL": "share full",
     "MEASURED_KELLY_BLOCKED": "Kelly check: no edge",
     "MEASURED_KELLY_NO_EDGE": "Kelly check: no edge, sizes capped at the minimum",
+    "INTRADAY_ENTRIES_OFF": "Intraday entries switched off — picks shown, none bought",
     "CONSECUTIVE_LOSS_HALT": "daily loss halt",
     "KILL_SWITCH_SCAN": "kill switch",
     "OCEAN_BLOCKED": "Ocean rail",

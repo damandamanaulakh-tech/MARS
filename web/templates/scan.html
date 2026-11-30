@@ -739,7 +739,13 @@
   {% if slots.category_left is not none %}
   <div class="text-xs mt-1 {% if slots.budget_binds %}text-amber-800{% else %}text-ink-soft{% endif %}" data-category-budget="category_budget_slot_marker">
     These picks are <strong>{{ slots.category }}</strong>, whose cash share has ₹{{ slots.category_left | inr(0) }} left
-    — each segment spends only its own share of deployable capital; the Risk page shows all six current shares, including Ocean (owner order 2026-11-21).
+    — this segment spends only its own share of deployable capital; the Risk page shows every current share, including Ocean (owner order 2026-11-21).
+  </div>
+  {% elif slots.category %}
+  <div class="text-xs mt-1 text-ink-soft" data-category-budget="category_budget_nobar_marker">
+    These picks are <strong>{{ slots.category }}</strong>, which has <strong>no total-capital bar</strong>
+    (owner decision 2026-11-30) — it may use whatever cash the book has left. The per-trade rules still
+    apply, and the Risk page shows which segments are still ring-fenced.
   </div>
   {% endif %}
   <div class="text-xs text-ink-faint mt-1">

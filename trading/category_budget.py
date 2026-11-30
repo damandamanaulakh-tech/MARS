@@ -95,13 +95,37 @@ def is_owner(pos) -> bool:
     return any(t in (getattr(pos, "tags", None) or []) for t in OWNER_TAGS)
 
 
+def capped_segments(cfg) -> tuple:
+    """Segments that still carry a total-capital ceiling.
+
+    OWNER DECISION 2026-11-30: "apart from the Intrday & Ocean there will be
+    no bar for fixed capital use in total". A segment outside this tuple has
+    NO ceiling - share()/limit()/room() all read None for it, which every
+    caller already treats as "no budget applies". A config with the field
+    absent keeps the pre-2026-11-30 behaviour, every segment barred, so an
+    older stored config cannot silently lose its bars.
+    """
+    raw = getattr(cfg, "budget_capped_segments", None)
+    if raw is None:
+        return tuple(SHARE_FIELDS)
+    return tuple(str(c).strip() for c in raw if str(c).strip())
+
+
+def is_capped(cfg, category: Optional[str]) -> bool:
+    """Does a total-capital ceiling apply to this segment at all?"""
+    return bool(category) and category in capped_segments(cfg)
+
+
 def share(cfg, category: Optional[str]) -> Optional[float]:
     """This category's fraction of deployable capital, or None when no
-    budget applies (switched off or an unknown category)."""
+    budget applies (switched off, an unknown category, or a segment the
+    owner has freed from the total-capital bar - see capped_segments)."""
     if not enabled(cfg) or category is None:
         return None
     field = SHARE_FIELDS.get(category)
     if field is None:
+        return None
+    if category not in capped_segments(cfg):
         return None
     try:
         v = float(getattr(cfg, field, 0.0) or 0.0)
@@ -170,4 +194,13 @@ def usage(cfg, positions: dict, base_capital: float) -> list[dict]:
 
 
 def share_total(cfg) -> float:
+    """Sum of the shares that still BAR a segment. Since 2026-11-30 the freed
+    segments read None, so this is no longer "the whole book allocated" - it
+    is the ring-fenced part, and the screens must say so rather than imply
+    the remainder is unspendable."""
     return float(sum((share(cfg, c) or 0.0) for c in SHARE_FIELDS))
+
+
+def uncapped_labels(cfg) -> list:
+    """Labels of the segments with no total-capital ceiling, rotation order."""
+    return [LABELS[c] for c in SHARE_FIELDS if c not in capped_segments(cfg)]

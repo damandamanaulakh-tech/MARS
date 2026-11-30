@@ -89,7 +89,7 @@
           </tbody>
         </table>
         </div>
-        <div class="text-ink-faint mt-1">Draft shares add up to {{ bk.draft_share_total_pct }}% of deployable capital; unused share stays cash, never lent to another category.</div>
+        <div class="text-ink-faint mt-1">Draft shares add up to {{ bk.draft_share_total_pct }}% of deployable capital.{% if bk.uncapped_labels %} Only {{ bk.capped_labels | join(' and ') }} still carry a total-capital bar (owner decision 2026-11-30); {{ bk.uncapped_labels | join(', ') }} have none and draw on whatever the book has left, so a share typed for them changes nothing until a bar is restored.{% else %} Unused share stays cash, never lent to another category.{% endif %}</div>
         {% endif %}
       </div>
     </div>
