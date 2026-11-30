@@ -99,16 +99,29 @@ whenever the position has absorbed a corporate action
 leaves the position on its k×ATR target.
 
 The second pass of this fix waited instead for "a record valued on or after
-the ex-date". A reader traced why that only **delays** the fault, and it
-checks out on the repository's own data: a record's date is the date of the
-*price* it was valued at, while its base comes from per-share figures in the
-company's statements at whatever share count they carried when last fetched.
-TRENT's FY26 earnings per share in the committed statements is ₹48.37 on
-355.5 M shares — the pre-bonus count — two months after its 1:2 bonus, while
-the balance-sheet share count beside it reads 533.2 M. The evening after a
-split the record reads a fresh date and the same base. The app has nothing
-that says whether a stored valuation includes a given split, so no number and
-no date can be trusted to decide it; the position is simply not re-targeted.
+the ex-date". A reader traced why that only **delays** the fault, and it was
+then measured with the production valuation builder
+(`valuation_chain_view.row_for`, the tested rule): a hypothetical 1:1 bonus at
+the last bar, the statements left exactly as committed, and the price history
+fully re-fetched — the best case for the record.
+
+| Route | Stock | Base before | Base after the bonus | Against a price of |
+|---|---|---|---|---|
+| book | SBIN | 1,144 | 1,144 — unchanged | 562 |
+| book | ICICIBANK | 1,150 | 1,150 — unchanged | 797 |
+| EV/EBITDA | TRENT | 2,698 | 2,698 — unchanged | 1,637 |
+| earnings | TCS | 4,590 | 3,539 | 1,286 |
+| earnings | NESTLEIND | 1,263 | 886 | 659 |
+| earnings | TECHM | 1,482 | 1,256 | 454 |
+
+On the book and EV/EBITDA routes the base does not move at all; on the
+earnings route it falls 15–30% where it should halve. A record's date is the
+date of the *price* it was valued at; its base follows the company's
+statements, and for every valued name those are one file fetched on
+2026-08-09. The evening after a split the record reads a fresh date and a base
+still wholly or mostly on the old share count. Nothing on a record says
+whether it includes a given split, so no number and no date can decide it; the
+position is simply not re-targeted.
 
 The cost is small and stated: such a position keeps the target every k×ATR
 position has. The re-target of held positions measured +5.68% against +5.46%
@@ -277,6 +290,20 @@ live; with this change it is skipped and named instead.
   position for a future-dated action, the guard in change 3 would withhold the
   valuation-exit judgement until that date.
 
+## Found while measuring VAL-17 — recorded as CA-01, not fixed here
+
+The adjuster this change builds on applies an NSE corporate-action row without
+checking that the market executed it. On 2026-11-30 NSE's API lists TECHM
+"Bonus 1:1" with ex-date 30-Nov-2026; TECHM closed ₹907.0 on 27 Nov and traded
+₹904–950.5 on 30 Nov — the price did not halve. The two sources disagree and
+a session cannot say which is right. Run through the production functions, a
+300-share position bought at ₹880 becomes 600 shares at ₹440 with a target of
+₹528, and the exit check at the day's traded prices returns `TAKE_PROFIT` — a
+sale worth ₹5.70 L against a true holding value of ₹2.85 L. Whether TECHM was
+held that day is not known from here. Older than this change (the adjuster has
+trusted the row since 2026-10-21); with this change such a row also halves the
+valuation anchor. A confirmation rule is a design decision — see CA-01.
+
 ## Positions adjusted before this change — what detection covers
 
 | Position | Detected? | Re-marked? |
@@ -370,6 +397,13 @@ legacy check (1,488 written over 1,411.20), the re-target guard (`'retarget'`).
 
 A fixture note: the first run failed because 2026-10-20 is Dussehra — an
 ex-date cannot be a market holiday, and the adjuster correctly ignored it.
+
+## Suite
+
+Full local zero-skip suite on the final code (`0418a0f`): **4,247 passed,
+0 failed, 0 errors, 0 skipped** (869.80 s, from a clean state directory). The
+three earlier stages each had their own full run — 4,227 on the first cut,
+4,241 on the first fixes — and each was pushed only after it.
 
 ## Runtime
 

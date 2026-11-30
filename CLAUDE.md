@@ -95,11 +95,14 @@ Atlas, not in any repo — repo moves never touch money or memory.
     re-targeted from a valuation**; journal `VALUATION_RETARGET_HELD_BACK` once per position
     (flag `vt["retarget_held_back"]`). I first waited for "a record valued on/after the ex-date"
     - WRONG, it only delays the door: **a record's `asof` is the date of the PRICE it was valued
-    at (`price_date`), while its base comes from statement per-share figures at the share count
-    they carried when fetched. MEASURED: TRENT FY26 `basic_eps` 48.37 on 355.5 M shares (pre-
-    bonus) two months after its 1:2 bonus of 2026-06-04, `shares_outstanding` beside it 533.2 M
-    (post-bonus) - the snapshot is internally mixed, the effect is ROUTE-dependent, and nothing
-    on a record says whether it includes a given split.** Never trust a record's date for basis.
+    at (`price_date`), while its base follows the statements - ONE static file fetched 2026-08-09
+    for every valued name (`snapshot` reads the Mongo overlay only for names NOT in the zip).
+    MEASURED with `valuation_chain_view.row_for(tested_rule=True)`, a hypothetical 1:1 bonus,
+    statements as committed, price history FULLY re-fetched: book route base UNCHANGED (SBIN
+    1,144 vs a 562 share), EV/EBITDA UNCHANGED (TRENT 2,698 vs 1,637), earnings down only 15-30%
+    (TCS 4,590 -> 3,539 vs 1,286).** Never trust a record's date for basis. (Do not quote TRENT's
+    EPS as the proof - its EPS IS pre-bonus, but its own route reads the balance-sheet count,
+    which is already post-bonus; I used it as evidence first and it was the wrong example.)
     (3) **WRONG-SALE GUARD, needed BECAUSE of (1):** a restated target against a stored pre-split
     close reads as far below the price = false `VAL_TARGET_DOWN` = a SALE. `_valuation_remark`
     compares each recorded ex-date with the day of the BAR ACTUALLY USED (`engine._month_end_bar`
@@ -146,6 +149,23 @@ Atlas, not in any repo — repo moves never touch money or memory.
     Guard test repointed (disclosed in the PR): `test_corporate_actions_imports_nothing_from_web_
     or_the_valuation_chain` checked the bare WORD "valuation"; it reads the import graph by `ast`
     now, and `importlib` / `__import__` / `sys.modules` are refused in that file outright.
+  * **VAL-17 MEASURED 30 Nov (owner: "measure VAL-17 next") - scripts + outputs in the session
+    scratchpad `val17/` (measure.py, records.py, whatif.py); COMMIT THEM under research/ in their
+    own PR.** 200 valued names (the statements zip). THREE have a split/bonus after their
+    statement period end: NESTLEIND (1:1, 2025-08 - statements already restated), TRENT (1:2,
+    2026-06 - route unaffected), TECHM (1:1, ex 2026-11-30 per NSE). At 30 Nov prices NONE is
+    judged above the margin -> no wrong valuation target on a buy TODAY. The exposure is real when
+    a valued name next splits (what-if above). NSE's CA API answers this host:
+    `/api/corporates-corporateActions?index=equities&from_date=DD-MM-YYYY&to_date=DD-MM-YYYY`
+    (1,760 rows Apr-Dec 2026, 48 ratio actions); Upstox public daily + intraday candles too.
+  * **CA-01 (P1, REPRODUCED, NOT FIXED) - THE ADJUSTER TRUSTS AN NSE ROW THE MARKET DID NOT
+    EXECUTE.** NSE lists TECHM "Bonus 1:1" ex 30-Nov-2026 (bulk call AND the app's per-symbol
+    fetch); TECHM closed 907.0 on 27 Nov and traded 904-950.5 on 30 Nov - NO halving. With the
+    production functions, a 300-share position at 880 becomes 600 at 440, target 528, and
+    `check_exit` at 906 / 950.5 returns TAKE_PROFIT: a sale worth Rs 5.70 L against a true
+    Rs 2.85 L. **Whether TECHM was held on 30 Nov is UNKNOWN from a session - ASK THE OWNER
+    (Positions qty doubled? Closed Trades? journal CORPORATE_ACTION_APPLIED).** A price
+    confirmation rule is a design decision (threshold-free works for big ratios only).
   * Momentum-first starvation: if Short/Swing/Positional sit idle after #236, that is the cause;
     a per-segment floor is the offered remedy. Not observed live yet.
   * `below_min_value_150000` is not attributed on the Risk page (offered, not built).
