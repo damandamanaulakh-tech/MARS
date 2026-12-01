@@ -14,6 +14,42 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **EVENING 1 DEC (read first): MAIN = `d6e0f96` = PR #240 (DISP-003 trade check), LIVE since
+  18:54 IST (`/healthz build_commit` proved it). Before it: PR #239 (steps 5-6) merged 15:58 IST =
+  `adfb1be`, LIVE 16:00 IST - so the two bullets below that say "build ID not on /healthz" and
+  "VAL-17 folder not pushed" are SUPERSEDED (build_commit exists; the folder is in main).**
+  * **Owner asks of 1 Dec evening:** (1) *"also remove the indtrday trade which are nagetive, 50% of
+    negative but keep the rest"* -> options card -> **"Closed trades (history)"** = LIST them, never
+    delete. (2) *"some trades are closed without meeting any exit rule, verify that as well if
+    any"*. Both answered by `/trades?check=1` (owner only, 🧾 link under the Closed Trades title):
+    `web/exit_rule_check.py` reads each trade's stored record only (trade_evidence.exit.gates /
+    .protection / .quote / .fill, amendments, ca_applied) -> MET / NOT MET / CHECK / BOOK RULE /
+    YOUR TAP / NO RECORD (before SEQ-03, 12 Nov). Quote older than 15 min = CHECK (ASSUMED).
+    Losing Intraday list worst first, worst half (rounded up) marked. Display only. Owner said
+    "go" after the sample render. Runtime proof = the owner opening it on the live book.
+  * **EXIT-RULE AUDIT DONE (read-only):** docs/repairs/evidence/EXIT_RULE_AUDIT_2026-12-01.md, 4
+    readers -> 58 findings -> 20 unique, each attacked by a skeptic (all kept, several re-classed),
+    plus a completeness critic. Recorded as **EXR-01..EXR-13** (NOT_STARTED) + a note on AUD-003.
+    Real "sold without the rule truly met" paths, all event-driven, none proven on the live book:
+    missing split row -> fake STOP_LOSS + kill switch (EXR-01, BLSE precedent); false/revised NSE
+    row (EXR-02); ex-date stale LTP (EXR-03); unadjusted history fake crash (EXR-04); kill switch
+    from a days-old equity point after an outage (EXR-05, P1); pre-09:15 latch on a split day
+    (EXR-06); owner cash cut read as a loss (EXR-07); danger second tighten narrower than entry
+    width (EXR-08); danger re-fires on a stale bar (EXR-09); rotation sells then the buy is refused
+    (EXR-10, P1, residual of XR-052); stale VAL_TARGET_DOWN flag (EXR-11); demerger/special
+    dividend not adjusted (EXR-12); a pass across 15:30 books after the close (EXR-13). Shown to
+    the owner as a 14-row table (row 14 = AUD-003). Nothing fixed; fixes wait for the owner, one at
+    a time.
+  * **CA-01 WAS A MISREAD - CORRECTED:** TECHM's 1:1 bonus ex 30-Nov-2026 WAS carried out. Upstox's
+    public daily candles are BACK-ADJUSTED (17-Jul 786.4 there vs 1,572.9 in the July panel, volume
+    doubled), so "closed 907 on 27 Nov" was an adjusted close (real ~1,814). The mechanism (no price
+    confirmation) is real (EXR-02, P2). **Never judge "did the market execute a split" from an
+    Upstox daily candle fetched after the ex-date** - compare with the app's own pre-ex mark.
+    The two 30-Nov bullets below that say "ASK THE OWNER whether TECHM was held" are void.
+  * **HARNESS:** the owner's 5-hour usage limit killed 8 of 21 refuters + the critic mid-run;
+    `Workflow({scriptPath, resumeFromRunId})` after the reset served the 13 finished ones from
+    cache and ran the rest. Workflow concurrency on this box = 2 (4 CPUs). Merging repeated
+    findings BEFORE the refute pass (58 -> 20) cut the wait from ~4 h to ~25 min.
 - **LATER SAME DAY (read first): MAIN = `af09504` = PR #238 (OWN-INTRA-02) MERGED 11:07 IST** on
   the owner's order; all six CI jobs green. **LIVE PROOF 11:09 IST:** a fresh process on /healthz
   carried the new `intraday_buying` field (it exists only in that build) reading **false** =
