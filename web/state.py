@@ -730,10 +730,21 @@ def _migrate_book_true_up(cfg, p) -> dict | None:
     from trading.history_retention import approved_ids, fingerprint
     from .exit_rule_check import worst_half_losers
     if not db.is_connected():
+        if db.mongo_expected():
+            _true_up_note("pending", "the database could not be reached at "
+                                     "start-up; it is retried at the next start-up")
         return None
     if not getattr(p, "_durable_book_loaded", False) or db.recovered_pending():
         _true_up_note("pending", "the book was not loaded from the database at "
                                  "start-up; the correction waits for a normal start-up")
+        return None
+    from trading.paper import TRADES_DOC_CAP
+    if len(p.trades) >= TRADES_DOC_CAP:
+        # the Trade check then also reads the archived overflow; the choice
+        # would not be the rows the owner saw marked
+        _true_up_note("refused", f"the book holds {len(p.trades)} closed trades "
+                                 "(the archive cap); the choice would differ from "
+                                 "the Trade check's")
         return None
     migrations = db.load_settings_strict(doc_id="migrations")
     policy = dict(db.closed_history_policy() or {})
@@ -805,12 +816,15 @@ def _migrate_book_true_up(cfg, p) -> dict | None:
                 p.decision_journal.append({"ts": _dt.utcnow().isoformat(),
                                            "action": "OWNER_BOOK_TRUE_UP_REFUSED", "why": why})
             return None
+        # the Intraday part is the stored choice's own figures: on a re-apply
+        # (an old copy saved over the corrected one) those trades are already
+        # off the list, but their losses are still in that copy's cash
         rec = {
             "at": _dt.utcnow().isoformat(),
             "cash_before": round(cash_before, 2), "cash_after": target,
             "adjustment": adjustment,
-            "intraday_removed": len(removed_now),
-            "intraday_removed_loss": round(sum(_num(t.net_pnl) for t in removed_now), 2),
+            "intraday_removed": int(sel.get("n") or len(removed_now)),
+            "intraday_removed_loss": round(_num(sel.get("net_pnl")), 2),
             "charges_moved_to_sale": round(moved, 2),
             "charges_still_paid_after_1_dec": round(still_paid, 2),
             "listed_booked": round(booked, 2), "invested": round(invested, 2),
@@ -826,8 +840,10 @@ def _migrate_book_true_up(cfg, p) -> dict | None:
 
         def _rollback():
             (p.trades, p.cash, p.equity_history, p.risk_day_equity,
-             p.dd_peak_equity, n, p.book_true_up) = snap
-            del p.decision_journal[n:]
+             p.dd_peak_equity, _n, p.book_true_up) = snap
+            # the save in between may trim the journal from the front, so the
+            # line is removed by identity, never by position
+            p.decision_journal[:] = [j for j in p.decision_journal if j is not entry]
             for o in flip:
                 o["cash_paid"] = True
 
@@ -838,13 +854,20 @@ def _migrate_book_true_up(cfg, p) -> dict | None:
         if adjustment:
             p.equity_history = [(pt[0], float(pt[1]) + adjustment)
                                 for pt in (p.equity_history or [])]
+            if p.equity_history:
+                # a fresh point carries the new level; the forward-validation
+                # record stages the newest point only, so it gets a new time
+                # instead of a second value for an old one
+                p.equity_history.append((_dt.utcnow().isoformat(),
+                                         float(p.equity_history[-1][1])))
             if float(p.risk_day_equity or 0.0) > 0:
                 p.risk_day_equity = float(p.risk_day_equity) + adjustment
             if float(p.dd_peak_equity or 0.0) > 0:
                 p.dd_peak_equity = float(p.dd_peak_equity) + adjustment
         p.book_true_up = {"done": True, "selection": sel, **rec}
+        entry = None
         if removed_now or abs(adjustment) >= 0.01 or moved > 0:
-            p.decision_journal.append({
+            entry = {
                 "ts": rec["at"], "action": "OWNER_BOOK_TRUE_UP", **rec,
                 "source": "owner order 2026-12-01, applied once to the book",
                 "why": ("Owner order of 1 December: results the Closed Trades list "
@@ -855,7 +878,8 @@ def _migrate_book_true_up(cfg, p) -> dict | None:
                         "of the cash (those charges are taken at the sale instead, "
                         "inside that trade's result). No buying, selling or sizing "
                         "rule changed; journal lines are kept."),
-            })
+            }
+            p.decision_journal.append(entry)
         try:
             saved = bool(p.save())
             doc = (db.load_portfolio(strict=True) or {}) if saved else {}

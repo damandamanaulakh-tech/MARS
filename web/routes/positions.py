@@ -504,8 +504,7 @@ def trades_view(request: Request):
             "performance": performance,
             # owner order 2026-12-01: say when Intraday's record leaves out the
             # worst half of its losing trades (removed by that order)
-            "intraday_removed": ((getattr(p, "closed_history_policy", None) or {})
-                                 .get("intraday_worst_half_removed")),
+            "intraday_removed": _intraday_removed(p),
         },
     )
 
@@ -529,8 +528,7 @@ def _run_trade_check(p, db, total: int) -> dict:
             archive_note = f"archived trades could not be read ({type(e).__name__})"
     trades = older + list(p.trades)
     try:
-        removed = ((getattr(p, "closed_history_policy", None) or {})
-                   .get("intraday_worst_half_removed"))
+        removed = _intraday_removed(p)
         return {"rules": erc.check_all(trades),
                 "intraday": erc.losing_intraday(trades, removed=removed),
                 "n_archived": len(older), "archive_note": archive_note, "error": None}
@@ -538,6 +536,22 @@ def _run_trade_check(p, db, total: int) -> dict:
         log.exception("trade check failed: %s", e)
         return {"rules": None, "intraday": None, "n_archived": len(older),
                 "archive_note": archive_note, "error": f"{type(e).__name__}: {e}"}
+
+
+def _intraday_removed(p):
+    """What the owner's 1 Dec removal took out of the Intraday record: the
+    note stored with the removal list, else (list not stored yet) the stamp
+    on the book, so the page never marks a second "worst half"."""
+    meta = (getattr(p, "closed_history_policy", None) or {}).get("intraday_worst_half_removed")
+    if meta:
+        return meta
+    stamp = getattr(p, "book_true_up", None) or {}
+    if stamp.get("done"):
+        sel = stamp.get("selection") or {}
+        return {"n": sel.get("n", stamp.get("intraday_removed", 0)),
+                "net_pnl": sel.get("net_pnl", stamp.get("intraday_removed_loss", 0.0)),
+                "at": sel.get("at"), "done_at": stamp.get("at")}
+    return None
 
 
 def _audit_messages(request: Request) -> dict:

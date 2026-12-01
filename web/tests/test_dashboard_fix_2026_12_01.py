@@ -195,6 +195,9 @@ def test_upstox_net_change_is_preferred_when_the_quote_carries_it(monkeypatch):
     cards = _strip(monkeypatch, q, [_row("2026-11-30", 26150.55)],
                    (date(2026, 12, 1), date(2026, 11, 30)))
     assert round(cards["NIFTY 50"]["chg"], 2) == -78.30
+    # Upstox's own reference: the card names no date it cannot vouch for
+    # (before 09:15 the pre-open quote may already be today's)
+    assert cards["NIFTY 50"]["vs"] is None
 
 
 def test_an_older_stored_close_is_never_passed_off_as_the_day_move(monkeypatch):
@@ -208,24 +211,55 @@ def test_an_older_stored_close_is_never_passed_off_as_the_day_move(monkeypatch):
 
 # ----------------------------------------------------------- evening re-ask
 
-def _evening(monkeypatch, rows, trading_day=True):
-    from trading import calendars, data_refresh as dr
+def _evening(monkeypatch, rows, trading_day=True, sectors=None, fresh=None):
+    from trading import calendars, data as tdata, data_refresh as dr
     from web import db, scheduler
-    calls = []
+    calls, saved = [], []
     monkeypatch.setattr(calendars, "is_trading_day", lambda d=None: trading_day)
     monkeypatch.setattr(db, "is_connected", lambda: True)
     monkeypatch.setattr(dr, "stored_index_rows", lambda: rows)
+    monkeypatch.setattr(db, "load_sector_rows", lambda since_iso="": sectors or [])
+    monkeypatch.setattr(db, "save_index_rows", lambda r: saved.extend(r) or len(r))
+    monkeypatch.setattr(tdata, "history_broker", lambda: object())
+    monkeypatch.setattr(dr, "fetch_index_tail", lambda b, last: fresh or [])
     monkeypatch.setattr(scheduler, "_weekly_index_refresh", lambda: calls.append("index"))
     monkeypatch.setattr(scheduler, "_sector_index_refresh", lambda: calls.append("sector"))
     scheduler._evening_close_refresh()
-    return calls
+    return calls, saved
 
 
-def test_the_evening_job_asks_until_todays_bar_is_stored(monkeypatch):
+def _full(day):
+    return {"date": day, "nifty_close": 1.0, "sensex_close": 1.0,
+            "india_vix_close": 1.0, "bank_nifty_close": 1.0}
+
+
+def test_the_evening_job_asks_until_todays_bars_are_all_stored(monkeypatch):
+    from trading import data_refresh as dr
     today = ist_today_iso()
-    assert _evening(monkeypatch, [{"date": "2026-11-27"}]) == ["index", "sector"]
-    assert _evening(monkeypatch, [{"date": "2026-11-27"}, {"date": today}]) == []
-    assert _evening(monkeypatch, [{"date": "2026-11-27"}], trading_day=False) == []
+    all_sectors = [{"date": today, "sector": k} for k in dr.SECTOR_INDEX_KEYS]
+    # nothing yet: both refreshes
+    assert _evening(monkeypatch, [_full("2026-11-27")])[0] == ["index", "sector"]
+    # index done, sectors done: nothing
+    assert _evening(monkeypatch, [_full(today)], sectors=all_sectors) == ([], [])
+    # index done, sectors NOT done: the sectors are still asked for
+    assert _evening(monkeypatch, [_full(today)], sectors=all_sectors[:3])[0] == ["sector"]
+    # a holiday: nothing
+    assert _evening(monkeypatch, [_full("2026-11-27")], trading_day=False)[0] == []
+
+
+def test_a_partial_index_row_is_completed_and_merged_never_left(monkeypatch):
+    from trading import data_refresh as dr
+    today = ist_today_iso()
+    part = {"date": today, "nifty_close": 26_000.0}
+    fresh = [{"date": today, "sensex_close": 85_000.0, "india_vix_close": 15.0,
+              "bank_nifty_close": 60_000.0}]
+    all_sectors = [{"date": today, "sector": k} for k in dr.SECTOR_INDEX_KEYS]
+    calls, saved = _evening(monkeypatch, [_full("2026-11-30"), part],
+                            sectors=all_sectors, fresh=fresh)
+    assert calls == [] and len(saved) == 1
+    row = saved[0]
+    assert row["nifty_close"] == 26_000.0 and row["sensex_close"] == 85_000.0
+    assert all(row.get(f"{px}_close") for px in dr.INDEX_FIELDS.values())
 
 
 def test_the_evening_job_is_registered_hourly_after_the_close():

@@ -147,7 +147,7 @@
 {% set res_up = fund.total_result >= 0 %}
 <div class="border border-line bg-white mb-6" data-fund-summary="fund_summary_marker">
   <!-- totals strip -->
-  <div class="px-4 lg:px-6 py-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-9 gap-x-4 gap-y-3 text-sm border-b border-line" data-fund-strip="1">
+  <div class="px-4 lg:px-6 py-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 2xl:grid-cols-9 gap-x-4 gap-y-3 text-sm border-b border-line" data-fund-strip="1">
     <div data-fund-tile="capital">
       <div class="text-[10px] tracking-widest text-ink-faint uppercase">Capital</div>
       <div class="font-bold tabular-nums">₹{{ fund.base | inr }}</div>
@@ -267,7 +267,7 @@
         {% if ix.live %}
         <div class="text-xl lg:text-2xl font-black tabular-nums mt-0.5">{{ ix.last | inr(2) }}</div>
         {% if ix.chg is not none %}
-        <div class="text-xs font-semibold tabular-nums mt-0.5 {% if good %}text-emerald-700{% else %}text-red-700{% endif %}"{% if ix.vs %} title="change from the {{ ix.vs }} close"{% endif %} data-index-change="1">
+        <div class="text-xs font-semibold tabular-nums mt-0.5 {% if good %}text-emerald-700{% else %}text-red-700{% endif %}" title="change from {% if ix.vs %}the {{ ix.vs }} close{% else %}the previous session's close (as Upstox reports it){% endif %}" data-index-change="1">
           {{ '%+.2f' % ix.chg }} ({{ '%+.2f' % ix.pct }}%)
         </div>
         {% endif %}

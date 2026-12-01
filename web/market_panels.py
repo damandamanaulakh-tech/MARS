@@ -239,7 +239,8 @@ def index_strip(bars: int = 60) -> list[dict]:
             "points": pts, "high": hi, "low": lo,
             "hist_asof": asof.strftime("%a %d %b %Y") if asof is not None else None,
             # which close the day change is measured from (shown on hover)
-            "vs": (prev_day.strftime("%a %d %b") if (chg is not None and prev_day) else None),
+            "vs": (prev_day.strftime("%a %d %b")
+                   if (chg is not None and prev_day and sym not in prev_close) else None),
         })
     return out
 
@@ -911,14 +912,15 @@ def money_trail_today(p, today: str) -> dict:
             _add(cat, cost, fee)
     # the owner's one-time book correction (2026-12-01): a cash change that is
     # neither a sale nor a buy, so the day line names it instead of hiding it
+    # read from the stamp the correction leaves on the book, which stays
+    # there (the journal in memory is trimmed through the day)
     adjust = 0.0
-    for line in list(getattr(p, "decision_journal", []) or [])[-2000:]:
-        try:
-            if (isinstance(line, dict) and line.get("action") == "OWNER_BOOK_TRUE_UP"
-                    and to_ist(line.get("ts"), "%Y-%m-%d") == today):
-                adjust += float(line.get("adjustment") or 0.0)
-        except (TypeError, ValueError):
-            continue
+    stamp = getattr(p, "book_true_up", None) or {}
+    try:
+        if stamp.get("done") and to_ist(stamp.get("at"), "%Y-%m-%d") == today:
+            adjust = float(stamp.get("adjustment") or 0.0)
+    except (TypeError, ValueError):
+        adjust = 0.0
     return {"by_cat": by_cat, "spent": spent, "bought": bought,
             "bought_n": n_buys, "back": back, "exact": exact, "adjust": adjust}
 

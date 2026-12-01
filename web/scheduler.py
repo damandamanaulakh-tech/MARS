@@ -1900,13 +1900,20 @@ def _evening_close_refresh() -> None:
     going"): Upstox publishes each day's DAILY index and sector bar late in
     the evening — measured 1 Dec: still absent at 21:35 IST — so the 15:35
     refresh finds nothing and every chart read the day before until 09:20.
-    This asks again every hour 16:40-23:40 IST on a trading day and stops
-    once today's index bar is stored. Official daily bars only, through the
-    same idempotent refresh functions; nothing provisional is ever written.
+    This asks again every hour 16:40-23:40 IST on a trading day, for the index
+    bars and the sector bars SEPARATELY, until today's are all stored. Official
+    daily bars only, through the same refresh functions; nothing provisional
+    is ever written.
+
+    A partial index row (one index posted, another not yet) is completed by
+    re-asking for today only and merging, never left as it is: the normal
+    refresh only asks for dates AFTER the newest stored row, so a partial row
+    would otherwise stay partial for good.
 
     The index store feeds the T12W_0095 danger overlay; it only gets today's
     official bar earlier, and the danger pass runs in session hours only.
     """
+    from datetime import date as _date, timedelta as _td
     from trading.calendars import is_trading_day
     from .clock import ist_today_iso
     if not is_trading_day():
@@ -1915,16 +1922,28 @@ def _evening_close_refresh() -> None:
     if not db.is_connected():
         return
     try:
-        from trading import data_refresh as dr
+        from trading import data as tdata, data_refresh as dr
         today = ist_today_iso()
-        if any(str(r.get("date") or "")[:10] == today
-               for r in (dr.stored_index_rows() or [])[-5:]):
-            return                       # today's bar already landed
+        cols = [f"{prefix}_close" for prefix in dr.INDEX_FIELDS.values()]
+        mine = [r for r in (dr.stored_index_rows() or [])[-5:]
+                if str(r.get("date") or "")[:10] == today]
+        if not mine:
+            _weekly_index_refresh()
+        elif any(mine[-1].get(c) in (None, "") for c in cols):
+            broker = tdata.history_broker()
+            before = (_date.fromisoformat(today) - _td(days=1)).isoformat()
+            fresh = [r for r in dr.fetch_index_tail(broker, before)
+                     if r.get("date") == today] if broker is not None else []
+            if fresh:
+                merged = {k: v for k, v in mine[-1].items() if k != "_id"}
+                merged.update(fresh[0])
+                db.save_index_rows([merged])
+        have = {str(r.get("sector")) for r in (db.load_sector_rows(since_iso=today) or [])
+                if str(r.get("date") or "")[:10] == today}
+        if len(have) < len(dr.SECTOR_INDEX_KEYS):
+            _sector_index_refresh()
     except Exception:
-        log.exception("evening close check failed")
-        return
-    _weekly_index_refresh()
-    _sector_index_refresh()
+        log.exception("evening close refresh failed")
 
 
 def _sector_identity_refresh() -> None:

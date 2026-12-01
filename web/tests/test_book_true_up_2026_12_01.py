@@ -154,6 +154,9 @@ def test_the_dashboard_identity_balances_after_the_true_up(monkeypatch):
     walk = f["trail"]
     assert walk["adjust"] == pytest.approx(9_520.0)
     assert walk["start_cash"] + walk["back"] - walk["spent"] + walk["adjust"] == pytest.approx(f["cash"])
+    # the journal in memory is trimmed through the day; the stamp is not
+    p.decision_journal.clear()
+    assert mp.fund_summary(p, cfg, {"A.NS": 112.0}, live_count=1)["trail"]["adjust"] == pytest.approx(9_520.0)
 
 
 def test_a_retry_never_takes_a_second_worst_half(monkeypatch):
@@ -275,7 +278,9 @@ def test_the_correction_never_reads_as_a_gain_or_a_loss(monkeypatch):
     store.attach(p)
     rec = state._migrate_book_true_up(cfg, p)
     adj = rec["adjustment"]
-    assert [pt[1] for pt in p.equity_history] == [9_90_000.0 + adj, 9_91_000.0 + adj]
+    assert [pt[1] for pt in p.equity_history] == [9_90_000.0 + adj, 9_91_000.0 + adj,
+                                                  9_91_000.0 + adj]
+    assert p.equity_history[-1][0] > p.equity_history[-2][0]   # a fresh point, new time
     assert p.dd_peak_equity == 10_02_000.0 + adj and p.risk_day_equity == 9_91_000.0 + adj
 
 
@@ -295,6 +300,9 @@ def test_a_book_overwritten_by_the_old_process_is_corrected_again_without_a_seco
     assert rec is not None
     assert {t.ticker for t in old.trades} == {"MOM.NS", "I3.NS", "I4.NS", "LATE.NS"}
     assert old.cash == pytest.approx(first["cash_after"])
+    # the split is labelled from the stored choice, not from what this copy held
+    assert (rec["intraday_removed"], rec["intraday_removed_loss"]) == (2, -500.0)
+    assert rec["older_removed_and_other"] == pytest.approx(9_000.0)
 
 
 def test_a_book_not_loaded_from_the_database_waits(monkeypatch):
@@ -344,3 +352,48 @@ def test_a_save_that_fails_rolls_the_book_back(monkeypatch):
     assert p.positions["A.NS"].cost_basis["orders"][0]["cash_paid"] is True
     assert not p.book_true_up and state.BOOK_TRUE_UP_LAST["state"] == "pending"
     assert "OWNER_BOOK_TRUE_UP" not in [j.get("action") for j in p.decision_journal]
+
+
+def test_a_rolled_back_correction_leaves_no_journal_line_even_after_a_trim(monkeypatch):
+    """The real save trims the journal from the FRONT before it can fail, so
+    the line must be removed by identity, not by position."""
+    store = _Store(monkeypatch)
+    cfg, p = _book()
+    p.decision_journal = [{"ts": "2026-11-30T04:00:00", "action": "SCAN", "i": i}
+                          for i in range(5000)]
+    def _save():
+        p.decision_journal = p.decision_journal[1:]         # trimmed, then refused
+        return False
+    p.save = _save
+    assert state._migrate_book_true_up(cfg, p) is None
+    assert "OWNER_BOOK_TRUE_UP" not in [j.get("action") for j in p.decision_journal]
+
+
+def test_no_database_at_start_up_shows_pending(monkeypatch):
+    monkeypatch.setattr(db, "is_connected", lambda: False)
+    monkeypatch.setattr(db, "mongo_expected", lambda: True)
+    cfg, p = _book()
+    assert state._migrate_book_true_up(cfg, p) is None
+    assert state.BOOK_TRUE_UP_LAST["state"] == "pending"
+
+
+def test_a_book_at_the_archive_cap_is_refused(monkeypatch):
+    from trading.paper import TRADES_DOC_CAP
+    store = _Store(monkeypatch)
+    cfg, p = _book()
+    p.trades = p.trades + [_trade(f"X{i}.NS", 1.0, "swing") for i in range(TRADES_DOC_CAP)]
+    store.attach(p)
+    cash = p.cash
+    assert state._migrate_book_true_up(cfg, p) is None
+    assert p.cash == cash and state.BOOK_TRUE_UP_LAST["state"] == "refused"
+
+
+def test_the_trade_check_reads_the_book_stamp_while_the_list_is_unsaved(monkeypatch):
+    from web.routes.positions import _intraday_removed
+    store = _Store(monkeypatch, policy_ok=False)
+    cfg, p = _book()
+    store.attach(p)
+    state._migrate_book_true_up(cfg, p)
+    assert "intraday_worst_half_removed" not in (p.closed_history_policy or {})
+    got = _intraday_removed(p)
+    assert got["n"] == 2 and got["net_pnl"] == -500.0 and got["done_at"]

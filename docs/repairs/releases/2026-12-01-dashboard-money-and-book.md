@@ -55,8 +55,9 @@ Owner, 1 December 2026 (evening and night), verbatim where quoted.
   Labels say which close ("change from the Mon 30 Nov close").
 - **"30 Nov" every evening:** Upstox publishes the day's official daily bar
   late at night (still absent at 21:35 IST on 1 Dec). The app now asks again
-  every hour 16:40-23:40 IST on a trading day and stops once today's bar is
-  stored. No trading runs overnight and the 09:20 refresh still runs before
+  every hour 16:40-23:40 IST on a trading day, for the index bars and the
+  sector bars separately, until today's are all stored; a partial index row
+  (one index posted, another not yet) is completed and merged, never left. No trading runs overnight and the 09:20 refresh still runs before
   every scan, so no buy or sell decision reads anything different.
 - **Structural flags card:** moved unchanged (same markup, same formula, same
   reading) from the Dashboard to the Scan / Watchlist page.
@@ -95,8 +96,26 @@ Safety, each pinned by a test (independent readers found the first four):
 - The book is saved and read back before the removal list is written; if the
   save or read-back fails, the change is rolled back in memory.
 - A correction that would LOWER the cash, or exceed 10% of capital, or meet a
-  broken figure is refused, journaled once, and shown on the Dashboard; a
-  pending one is shown too.
+  broken figure, or a book at the 5,000-trade archive cap, is refused,
+  journaled once, and shown on the Dashboard; a pending one (including a
+  start-up without the database) is shown too.
+- A rolled-back correction leaves no journal line (removed by identity: the
+  save trims the journal from the front).
+
+## Final review (before showing the owner)
+
+Three reviewers on the whole change (money rules, the true-up, the screens),
+every finding attacked by a separate refuter: 14 findings, 13 kept, 1
+refuted, none touching a buy, sell, sizing or exit rule. All 13 fixed or
+stated: the rolled-back journal line; the day line reading the correction
+from the book's stamp (the journal in memory is trimmed through the day);
+the Trade check falling back to that stamp while the removal list is
+unsaved; the split labelled from the stored choice on a re-apply; a pending
+notice when the database is down at start-up; the archive-cap refusal; the
+strip wrapping on laptops (9 tiles were too narrow at 1,024-1,280 px); the
+evening re-ask completing partial index rows and asking for sectors on their
+own; the index hover naming no date it cannot vouch for; and the /validation
+step, stated above. Each fix has a test that fails with the fix removed.
 One journal line `OWNER_BOOK_TRUE_UP` records every amount.
 
 ### Said plainly
@@ -109,7 +128,11 @@ One journal line `OWNER_BOOK_TRUE_UP` records every amount.
   of those trades stay in the journal download and on the Evidence page. The
   forward-validation record keeps them too.
 - The whole equity history moves by the same amount (so no step, and the
-  month's % is unchanged); its past levels are higher than they were.
+  month's % is unchanged); its past levels are higher than they were. A fresh
+  point at the new level is added.
+- The /validation page (the append-only forward record, Goal11) keeps its old
+  points and shows the correction as one step up on that day; that record is
+  never rewritten.
 - The Closed Trades page says that Intraday's record leaves out the removed
   half, and the Trade check names the removal instead of marking a new half.
 - Going forward, a buy still pays its charge at purchase, so the equation line
