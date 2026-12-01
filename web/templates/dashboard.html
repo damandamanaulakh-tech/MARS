@@ -133,7 +133,7 @@
 </div>
 
 {% if fund %}
-<!-- FUND SUMMARY (owner item 30b): capital · allocated · reserved · used · cash ·
+<!-- FUND SUMMARY (owner item 30b): capital · invested at buy price (was "Allocated", renamed 2026-12-01) · reserved · used · cash ·
      P&L, per segment and in total. Every number is the book's or the config's;
      the marks label says whether P&L is live or at entry prices. -->
 {% set fund_up = fund.pnl >= 0 %}
@@ -160,10 +160,10 @@
       <div class="text-[10px] tracking-widest text-ink-faint uppercase">Capital</div>
       <div class="font-bold tabular-nums">₹{{ fund.capital | inr }}</div>
     </div>
-    <div title="entry cost of the open positions (qty × entry price) — the deploy cap's own convention">
-      <div class="text-[10px] tracking-widest text-ink-faint uppercase">Allocated</div>
+    <div title="money spent buying the open positions (qty × buy price) — it returns to cash when they are sold; not a limit">
+      <div class="text-[10px] tracking-widest text-ink-faint uppercase">Invested at buy price</div>
       <div class="font-bold tabular-nums">₹{{ fund.allocated | inr }}</div>
-      <div class="text-[10px] text-ink-faint">entry cost of open positions</div>
+      <div class="text-[10px] text-ink-faint">spent on open positions · back to cash when sold, not a limit</div>
     </div>
     <div title="regime cash reserve = cfg.cash_reserve_pct × equity; ladder {{ fund.ladder }}">
       <div class="text-[10px] tracking-widest text-ink-faint uppercase">Reserved</div>
@@ -196,9 +196,9 @@
       <tr>
         <th class="text-left px-4 py-2 whitespace-nowrap">Segment</th>
         <th class="text-right px-1.5 py-2 whitespace-nowrap" title="the category's share of the deployable capital (equity minus the regime reserve) — the number risk.can_open refuses on">Share</th>
-        <th class="text-right px-1.5 py-2 whitespace-nowrap" title="entry cost of this segment's open positions">Allocated</th>
+        <th class="text-right px-1.5 py-2 leading-tight" title="money spent buying this segment's open positions (qty × buy price) — it returns to the common cash when they are sold; not a limit or a reserve">Invested<br>(buy price)</th>
         <th class="text-right px-1.5 py-2 leading-tight" title="this segment's positions at the page's marks">Used<br>(now)</th>
-        <th class="text-right px-1.5 py-2 whitespace-nowrap" title="share minus allocated — what this segment may still spend">Free</th>
+        <th class="text-right px-1.5 py-2 whitespace-nowrap" title="share minus invested — what this segment may still spend; — = no limit applies">Free</th>
         <th class="text-right px-1.5 py-2 whitespace-nowrap">Open</th>
         <th class="text-right px-1.5 py-2 leading-tight" title="entry cost of this segment's positions closed today (IST) — money that came back to its free room today">Released<br>today</th>
         <th class="text-right px-1.5 py-2 leading-tight" title="net result of this segment's closed trades listed in the book, after every cost of both legs">Booked<br>P&amp;L</th>

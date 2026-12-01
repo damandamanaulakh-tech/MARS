@@ -160,6 +160,8 @@
     <div class="font-black text-lg">⚠️ Event watch — risk news named your holdings</div>
     <div class="text-xs text-ink-soft mt-1">
       Today's headlines{% if news_asof %} (checked {{ news_asof }}){% endif %}, grouped by segment.
+      <span data-sector-label-note="1">Segment = the app's own sector; a company it has none for shows NSE's
+      industry (shown only — the buying limits do not use it); "Unknown" = in neither list.</span>
       <strong>Nothing here sells by itself.</strong> News cannot be back-tested in this app
       (no headline archive), so it never moves a stop or fires an exit on its own —
       it puts the segment in front of you with one button. Your stops and the danger
@@ -330,7 +332,7 @@
           <div class="grid grid-cols-2 md:grid-cols-6 gap-4 text-sm mb-4">
             <div><div class="text-[10px] tracking-widest text-ink-faint uppercase">Category</div>{{ r.category }}</div>
             <div class="whitespace-nowrap"><div class="text-[10px] tracking-widest text-ink-faint uppercase">Entry Date</div>{{ r.entry_date }}</div>
-            <div><div class="text-[10px] tracking-widest text-ink-faint uppercase">Sector</div>{{ r.sector }}</div>
+            <div data-sector-source="{{ r.sector_source | default('app') }}"><div class="text-[10px] tracking-widest text-ink-faint uppercase">Sector</div><span{% if r.sector_note %} title="{{ r.sector_note }}"{% endif %}>{{ r.sector }}</span>{% if r.sector_source == 'nse' %} <span class="text-[10px] text-ink-faint" title="{{ r.sector_note }}">· NSE</span>{% endif %}</div>
             <div class="whitespace-nowrap"><div class="text-[10px] tracking-widest text-ink-faint uppercase">Score at Entry</div>{{ r.entry_score | round(1) }}</div>
             <div class="whitespace-nowrap"><div class="text-[10px] tracking-widest text-ink-faint uppercase" title="Highest price since entry — the trailing stop hangs off this">Peak ₹</div>₹{{ r.peak_price | inr(2) }}</div>
           </div>
