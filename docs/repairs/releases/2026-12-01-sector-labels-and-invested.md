@@ -89,3 +89,12 @@ square-off button closing exactly the listed names, and a typed sector with a
 quote never entering the confirmation script. The two grouping tests
 fail when the old grouping (`cfg.sector_map` only) is swapped back in.
 `web/tests/test_dashboard_mars_2026_10_12.py` pin moved to the new label.
+
+## Update 1 Dec 2026 (evening)
+
+Merged on the owner's "go" as PR #241 (squash `faf32f53c64b53868e0da38cca0408fc8157fe4e`) at 20:35 IST, after
+the full local suite (4,334 passed, 0 failed) and CI (test, repair-records)
+passed on `b4062ce`. `/healthz build_commit` read `faf32f5` at 20:36:57 IST;
+`db.write_error` None; Intraday buying still OFF. Runtime proof = the owner
+opening /positions on the live book (NSE-tagged sectors, fewer "Unknown") and
+the Dashboard reading "Invested at buy price".
