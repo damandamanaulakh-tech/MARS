@@ -5206,5 +5206,33 @@
     "deployment_revision": null,
     "source_sheet": null,
     "source_row": null
+  },
+  {
+    "id": "OWN-INTRA-02",
+    "priority": "P2",
+    "area": "Screen",
+    "finding": "The owner wants Intraday BUYING stopped while the Intraday scan keeps running, so the losing trades can be reviewed; and wants the switch as one tap on the Dashboard. The switch of 30 Nov (OWN-INTRA-01) could only be reached as a number box on the MARS Den's Algo settings form, whose save is refused while a scan holds the mode lock - the moments the app is buying.",
+    "impact": "ENTRY, intraday only. From the first start-up of this build the app opens no new intraday position (it still scans, scores and shows the picks) until the owner taps the Dashboard button back to ON. Held intraday positions, their stops, targets and the 15:25 square-off, the owner's BUY button and the Buy Desk are unaffected. No score, floor, stop, target, size or rule changes; the engine code and the Config default are unchanged.",
+    "source_severity": "MEDIUM",
+    "source_status": "OWNER REQUEST 2026-12-01",
+    "updated_state": "FIX_LOCAL_TESTED_DEPLOYMENT_HOLD_RUNTIME_PENDING",
+    "review_note": "The route deliberately does NOT use the mode lock that the Settings save and the mode quick-switch use: the flag is one boolean on the config object the scan already reads, so no pass can restore over it and no engine needs rebuilding; a stop-buying switch must not be refused while the app is buying. Effect is at the NEXT Intraday pass (a pass reads the flag once, before its buy step) and the notice says so. 'Saved' is claimed only when the database hands the value back, because db.save_settings swallows its own failure; otherwise the bar and the journal say the switch is forgotten at a restart. TWO FAULTS IN MY OWN FIRST TESTS, both caught on the first run: I asserted a stored integer 0 comes back as the boolean False (the boot door returns 0, which the engine reads through bool()); and a pretended-connected database let the route's book save record a refused write process-wide, which would have paused buying in every later test - the fixture now stubs that save and asserts no refused write is left behind. THE ORDER IS APPLIED TO THE STORED SETTINGS, NOT TO THE CODE DEFAULT: flipping Config's default would have changed what every test, committed replay and study reads, which is the opposite of 'no formula n rules which change'. A THIRD TEST FAULT, caught by the first full suite (1 failed / 4,266 passed) before any push: my assertion that no refused save is left behind demanded None, but another test earlier in the same process had already left one; it now compares with the value at the start of the test.",
+    "draft_state": "BUILT",
+    "proposed_fix": "(1) web/state._migrate_intraday_buying_off: once, at the first start-up with the database, write intraday_entries_enabled=False, read it back, set the running config, store the marker, journal one line. The Config default stays True. (2) POST /settings/intraday-entries (entries=on|off, owner only) -> settings_routes.set_intraday_entries: set the flag in place, write and read back the settings key, one INTRADAY_ENTRIES_SWITCH journal line per real change, save the book only when the mode lock is free. Dashboard: one button in the header row, a notice bar, a 'buying OFF' tag on the fund table's Intraday row.",
+    "effort": "S",
+    "source_evidence": null,
+    "source_origin": "Owner request, 2026-12-01",
+    "owner_decision": "1 December, verbatim. First, told the switch is a number box in the Den: \"no / give me a single click on dashboard\". Then, shown the button: \"nothing need to change, just stop buying intraday, but scan the stock for that ... no formula n rules which change, only stop buying the intraday so i can review why trades are more negative\".",
+    "owner_note": null,
+    "current_evidence": "web/tests/test_dashboard_intraday_switch_2026_12_01.py",
+    "related_id": "OWN-INTRA-01",
+    "acceptance": "After the deploy, with no action by the owner: the journal carries one INTRADAY_ENTRIES_SWITCH line (applied once at start-up), the Dashboard shows INTRADAY BUYING: OFF, Intraday picks still appear on the Scan page marked shown-not-bought, and no new intraday position opens. One tap switches buying back on and a later restart does not switch it off again. A tap during a running scan is not refused; a viewer cannot use it.",
+    "workflow": "FIX_LOCAL_TESTED_DEPLOYMENT_HOLD_RUNTIME_PENDING",
+    "assignee": "Claude",
+    "fix_commit": null,
+    "test_result": null,
+    "deployment_revision": null,
+    "source_sheet": null,
+    "source_row": null
   }
 ]

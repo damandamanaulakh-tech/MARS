@@ -13,7 +13,105 @@ user archives/deletes it whole after the Render re-point; code + all
 lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
-## 2026-11-30 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-27 block below is history)
+## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **MAIN = `79d9bcb`. PR #237 (VAL-16, the split fix) MERGED 30 Nov 22:20 IST** on the owner's
+  "merge 237 once CI is green" (all six CI jobs green on `e0a976c`; squash; branch restarted from
+  main). A fresh process answered within ~2 minutes, saves landing. **The live BUILD ID is not on
+  /healthz** - `RENDER_GIT_COMMIT` is written only into decision evidence and the Validation page
+  (owner login), so from a session a deploy is inferred from timing, never proven. First live proof
+  of VAL-16 = the December first pass (re-marks November): a marked row on /positions.
+- **OWNER ORDER 1 Dec, verbatim: "nothing need to change, just stop buying intraday, but scan the
+  stock for that ... no formula n rules which change, only stop buying the intraday so i can review
+  why trades are more negative"** - preceded by "give me a single click on dashboard" when told the
+  switch is a Den number box. **BUILT as OWN-INTRA-02 (the PR opened 1 Dec on this branch; check its
+  state before quoting it as live):**
+  * `state._migrate_intraday_buying_off(cfg, p)` - ONE TIME, first boot with the database: writes
+    `intraday_entries_enabled=False`, READS IT BACK, then sets the running config, stores marker
+    `intraday_buying_off_2026_12_01` (settings doc "migrations"), journals one
+    `INTRADAY_ENTRIES_SWITCH`. No database / no read-back = nothing changes, retried next boot.
+    **`Config().intraday_entries_enabled` STAYS True** - the order is applied to the stored
+    settings, not the code default (tests, the committed replays and every study read the default).
+  * `POST /settings/intraday-entries` (`entries=on|off`, owner only, sync route) ->
+    `settings_routes.set_intraday_entries`: sets the flag IN PLACE on `state.cfg()` (the object
+    `engine.scan` reads), **no mode lock and no `reload_config`** (the Settings save and the mode
+    quick-switch answer "busy" while a scan holds the lock - a stop-buying switch must not),
+    writes + reads back the key (`db.save_settings` swallows its own failure), journals once per
+    real change, saves the book only when `MODE_LOCK` is free. Effect at the NEXT intraday pass
+    (`intraday_off` is read once before the buy step). Dashboard: header button
+    `data-intraday-switch`, notice bar `data-intraday-notice`, "buying OFF" tag on the fund
+    table's Intraday row. Not market-hours gated (not a trade). Release record
+    `docs/repairs/releases/2026-12-01-dashboard-intraday-switch.md`.
+- **THE OWNER WAS CONFUSED BY THE VOLUME OF WORK ("i dont know wt u r doing").** They had asked
+  for a pending table, then for a switch, and got a long status mixing both. When they ask for ONE
+  thing, do that one thing and say it in a few lines; do not bundle the status of other work.
+- **DEN PENDING LIST DELIVERED 1 Dec** (owner: "all MARS den formula, many are still partially
+  and many are data needed - make list of all that, and other pending shipment"): artifact
+  `HayuiBn1xopbvEz8BY2K7m` "MARS Den Pending List", **137 rows**: 35 owner decisions, 44 build,
+  21 data, 21 test-first, 11 label-only, 4 watch-live, 1 nothing; 77 touch money. Five areas, each
+  read by one reader and attacked by a second (5 rows wrong, ~40 imprecise, 34 missed - folded in).
+  **CONFIRMED IN CODE that day - do not re-derive:**
+  * **Intraday scores NOTHING from 1 Jan 2027**: `intraday_bars.VERIFIED_CALENDAR_YEARS =
+    frozenset({2026})` -> `session_calendar_unverified`; market context stops too. Needs the 2027
+    NSE holiday list (calendars.py holds 4 fixed 2027 dates).
+  * **Composite inputs that are not live:** short_interest = constant 50 since ~22 Aug
+    (`data/fo_oi_daily_2024_2026.csv` ends 2026-08-11, `MAX_AGE_DAYS` 10, no refresh job; 5% of
+    Swing + Positional); earnings_growth and analyst_revision each = one Yahoo `.info` call
+    (neutral 50 on failure; in BACKTEST mode both return None, so every composite study scored
+    them at 50); XR-048 real (`min(100, nan)` = 100); catalyst reads Yahoo headlines with no cache
+    and is 50 +/- the FII tide (+/-16) without news; sector leg = 50 outside a 253-name map (251 of
+    2,678 names). Weight that can sit unmeasured: Positional 45-50%, Swing 30-40%, Short 20-25%,
+    Intraday 10-20%.
+  * **Intraday target is a flat +1.0%**: k x ATR on the 5-MINUTE frame (median ATR 0.195% of
+    price, below the 1% band floor on 99.96% of 88,977 stored bars) against stop -1.5%, trail -1.0%.
+  * **Den sequence table: 26 rows (not 24 or 27), dated 21 Oct; 6 of its 11 unfinished labels are
+    STALE** (06 rotation ledger since 2 Nov, 22 decision record 59 entry + 14 exit gates, 24 trade
+    evidence on position and closed trade, 02 for intraday, 04/05 partly).
+  * **Triggers:** 21 panel-fed ones compute only for the 191 zip names AS OF 2026-07-17 (other
+    names DATA_NEEDED: KEC 32 of 33); news pass 60 names vs trigger pass 80; the 8 owner clusters
+    are NOT built although /register lists them under "already has"; `/triggers/<stock>` re-reads
+    the whole delivery file on every tap (delivery is back in `PROD_SOURCES`, `_load_delivery` has
+    no cache). **T12W_0094 live can judge only 32 of its 191 calibrated names** (all peers must be
+    verified in the same NSE industry; 0 with the committed identity seed).
+  * **Register:** FII-03 compares FII of Aug 2026 with DII of Sep 2024 (DII column filled to
+    2024-09-06); beta / RS items align by POSITION not date; market items read the committed bond /
+    FII / USDINR files although `macro_feeds` stores fresher series.
+  * **Valuation:** statements = 200 names (201 files) in one static zip; publication date ASSUMED
+    +45 d on 200/200 (`result_dates=` has no caller); `VALUATION_PRECOMPUTE_MAX = 120` and the
+    scope is not filtered to statement names; **the exit record uses the PRE-21-Oct sector map
+    (`label_only_index`: 74 of 200 names on Nifty 50; the screen's map 49; 25 differ) and a beta vs
+    the SENSEX**; the valuation target applies to Momentum, Short, Swing AND Positional but was
+    tested on Momentum only; 9 names get no target until the owner types a number (6 realty NAV,
+    HDFCLIFE, SBILIFE, TATAINVEST); ADANIENT is UNDECLARED; bridge rows move the RANGE only for
+    names with no P/E band; `shareholding_institutional.csv` stops at Jun 2026 with no job; 17 of
+    52 terms never compute (7 only because existing inputs are not passed); 30 of 51 editable
+    assumptions change nothing; TT01-03 are fixed (not switchable) but stage 15's text still says
+    "164 cells, zero difference".
+  * **Backlog:** 28 records still say DEPLOYMENT_HOLD / old states although merged in #234-#237
+    (a records-only PR is owed); 25 P0/P1 are merged and wait only for a live event; open and not
+    started P1 = AUD-003 (`/positions/new` + `seed-mine` write without a lock) and CA-01; five open
+    items have NO record (scan fetch time limit, 14:30 catch-up, per-job memory logging,
+    per-segment floor, /risk attribution of `below_min_value_150000`).
+- **VAL-17 MEASUREMENT IS PACKAGED, NOT PUSHED:** worktree `scratchpad/val17tree`, local branch
+  `local/val17`, staged folder `research/val17_split_basis_2026-11-30/` (README, measure.py which
+  reproduces `affected.json` byte for byte, records.py, whatif.py, outputs). Push it as its own PR
+  after the intraday PR merges; if the container is gone, rebuild from the VAL-17 bullet below.
+- **HARNESS, learned 1 Dec:**
+  * **Workflow readers on the session model died on the owner's 5-HOUR usage limit twice** (0 of
+    10, then 2 of 10 after 2.57 M tokens). What worked: `model: 'opus'` on every agent, "about 70
+    tool calls" written into the prompt, finished inventories handed to refuters as FILES: 8
+    agents, 20 minutes, 3.1 M tokens, 0 errors. This box runs 2 agents at a time.
+  * `journal.jsonl` result lines carry NO label - map them by order and content, and never
+    classify by a word like CONFIRMED (backlog states contain it).
+  * Do code changes in a scratch WORKTREE on a local branch while readers read the main tree;
+    push with `git push origin local/x:claude/youthful-planck-uwbt6o`.
+  * A web test that pretends the database is connected must stub `portfolio.save`: a refused book
+    save sets `db.LAST_WRITE_ERROR` for the whole process and pauses buying in later tests. And
+    never assert that module global `is None` - another test may have left it; compare with its
+    value at the start of the test (it failed only in the full suite).
+  * `state._coerce_override` returns a stored integer 0 as 0, not False; the engine reads the
+    flag through `bool()`.
+
+## 2026-11-30 — CURRENT STATE (history; read the 12-01 block above first)
 - **MAIN = `334c836`. THREE PRs MERGED ON THE OWNER'S WORD: #234 (`e6634c8`, 27 Nov, the twelve
   high-severity repairs), #235 (`9a25fe1`, 30 Nov 12:46 IST), #236 (`334c836`, 30 Nov 13:47 IST).**
   Branch `claude/youthful-planck-uwbt6o` was reset onto main after each.

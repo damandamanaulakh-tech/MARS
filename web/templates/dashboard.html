@@ -48,6 +48,15 @@
 </div>
 {% endif %}
 
+{% if intraday_switch and intraday_switch.notice %}
+<!-- OWNER REQUEST 2026-12-01: what the tap on "Intraday buying" did. -->
+{% set n = intraday_switch.notice %}
+<div data-intraday-notice="{{ n.code }}"
+     class="px-4 lg:px-6 py-3 mb-6 text-sm border {% if n.level == 'warn' %}bg-amber-100 border-amber-400 text-amber-900{% elif n.level == 'info' %}bg-white border-line text-ink-soft{% else %}bg-emerald-50 border-emerald-400 text-emerald-900{% endif %}">
+  {% if n.level == 'warn' %}<span class="font-bold">⚠ </span>{% endif %}{{ n.text }}
+</div>
+{% endif %}
+
 {% if quote_source and not quote_source.healthy %}
 <!-- FIX: login-fragility — loud banner when Upstox is down so a missed
      morning login can never silently starve the scan. -->
@@ -89,6 +98,27 @@
         🎯 RUN SCAN
       </button>
     </form>
+    {% if user and user.role == 'owner' and intraday_switch %}
+    <!-- OWNER REQUEST 2026-12-01 ("give me a single click on dashboard"):
+         Intraday buying, one tap. The button posts the state it ASKS for, so
+         a stale page cannot flip the switch the wrong way. Same flag as the
+         Den's "Intraday Entries On (1/0)" box. -->
+    <form method="post" action="/settings/intraday-entries" data-intraday-switch-form="1">
+      {% if intraday_switch.on %}
+      <button name="entries" value="off" data-intraday-switch="on"
+              title="Intraday buying is ON. Tap to stop new intraday buys: the app keeps scanning and showing intraday picks, it opens none. Positions you hold are not touched."
+              class="px-4 py-2 border border-emerald-600 bg-emerald-50 text-emerald-900 text-sm font-semibold tracking-wide hover:bg-emerald-100 text-left">
+        ⚡ INTRADAY BUYING: ON <span class="font-normal">· tap to stop</span>
+      </button>
+      {% else %}
+      <button name="entries" value="on" data-intraday-switch="off"
+              title="Intraday buying is OFF: the app scans and shows intraday picks but opens none. Tap to let it buy again."
+              class="px-4 py-2 border border-amber-600 bg-amber-100 text-amber-900 text-sm font-semibold tracking-wide hover:bg-amber-200 text-left">
+        ⚡ INTRADAY BUYING: OFF <span class="font-normal">· tap to resume</span>
+      </button>
+      {% endif %}
+    </form>
+    {% endif %}
     {% if user and user.role == 'owner' %}
     <!-- Owner item 30j: the same purge the Settings page offers, same confirm text,
          POSTs to the existing /positions/purge-universe (owner-only there too). -->
@@ -182,7 +212,7 @@
       <tr class="border-b border-line/60 last:border-0" data-fund-segment="{{ r.category }}">
         <td class="px-4 py-2 font-semibold whitespace-nowrap">{{ r.label }}
           {% if r.note %}<span class="text-[10px] font-normal text-ink-faint">· {{ r.note }}</span>{% endif %}
-          {% if r.full %}<span class="text-[10px] font-normal text-amber-700">· share full</span>{% endif %}{% if r.over_limit %}<div class="text-[10px] font-normal text-amber-800">₹{{ r.over_limit|inr }} over limit · holdings retained</div>{% endif %}</td>
+          {% if r.full %}<span class="text-[10px] font-normal text-amber-700">· share full</span>{% endif %}{% if r.category == 'intraday' and intraday_switch and not intraday_switch.on %}<span class="text-[10px] font-normal text-amber-800" data-intraday-off-tag="1">· buying OFF</span>{% endif %}{% if r.over_limit %}<div class="text-[10px] font-normal text-amber-800">₹{{ r.over_limit|inr }} over limit · holdings retained</div>{% endif %}</td>
         <td class="px-1.5 py-2 text-right tabular-nums whitespace-nowrap">{% if r.limit is not none %}<span title="₹{{ r.limit | inr }}">₹{{ r.limit | inr_lakh }}</span>{% if r.share is not none %} <span class="text-[10px] text-ink-faint">({{ (r.share * 100) | round(0) | int }}%)</span>{% endif %}{% else %}<span class="text-ink-faint" title="no budget applies">—</span>{% endif %}</td>
         <td class="px-1.5 py-2 text-right tabular-nums whitespace-nowrap">₹{{ r.allocated | inr }}</td>
         <td class="px-1.5 py-2 text-right tabular-nums whitespace-nowrap">₹{{ r.now | inr }}</td>

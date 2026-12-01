@@ -595,6 +595,74 @@ def _migrate_slab_restore(cfg) -> bool:
     return restored
 
 
+INTRADAY_OFF_MARKER = "intraday_buying_off_2026_12_01"
+
+
+def _migrate_intraday_buying_off(cfg, p) -> bool:
+    """OWNER ORDER 2026-12-01, verbatim: "nothing need to change, just stop
+    buying intraday, but scan the stock for that ... only stop buying the
+    intraday so i can review why trades are more negative".
+
+    ONE TIME: the first boot of this build that has its database sets the
+    Intraday buying switch (cfg.intraday_entries_enabled, 2026-11-30) to OFF,
+    so the owner taps nothing. After that the marker is stored and the
+    owner's own taps govern - the Dashboard button or the Den box can switch
+    buying back on and no later boot switches it off again.
+
+    Nothing else is touched: the Config default stays ON (tests, replays and
+    research read the default), no score, floor, stop, target or size moves,
+    and the Intraday pass still scans, scores and shows its picks.
+
+    The setting is written and READ BACK before the marker is stored. When
+    the live app's database is down, or does not hand the value back, the
+    order still holds for THIS RUN (buying off in memory) but nothing is
+    stored and no marker is written, so the next boot tries again. A run
+    with no database configured at all (dev, tests, replays) is untouched.
+    Returns True only when this call switched buying off AND stored it."""
+    from datetime import datetime as _dt
+    if not db.is_connected():
+        if db.mongo_expected():
+            # The live app with its database down: nothing can be stored, but
+            # the order still holds for this run. (A dev or test run has no
+            # database configured at all and is left exactly as it is.)
+            cfg.intraday_entries_enabled = False
+            log.warning("intraday buying OFF (owner order 2026-12-01) holds "
+                        "for this run only - the database is down; retried "
+                        "at the next boot")
+        return False
+    if db.load_settings(doc_id="migrations").get(INTRADAY_OFF_MARKER):
+        return False
+    was = bool(getattr(cfg, "intraday_entries_enabled", True))
+    db.save_settings({"intraday_entries_enabled": False})
+    if db.load_settings().get("intraday_entries_enabled") is not False:
+        # not stored, so no marker and a retry at the next boot - but the
+        # order still holds for this run
+        cfg.intraday_entries_enabled = False
+        log.warning("intraday buying OFF (owner order 2026-12-01) was not "
+                    "confirmed by the database - it holds for this run and "
+                    "is retried at the next boot")
+        return False
+    cfg.intraday_entries_enabled = False
+    db.save_settings({INTRADAY_OFF_MARKER: True}, doc_id="migrations")
+    if not was:
+        return False                      # the owner had already switched it off
+    p.decision_journal.append({
+        "ts": _dt.utcnow().isoformat(),
+        "action": "INTRADAY_ENTRIES_SWITCH",
+        "from": True, "to": False, "settings_saved": True,
+        "source": "owner order 2026-12-01, applied once at start-up",
+        "why": ("Owner order of 1 December: stop buying intraday, keep "
+                "scanning. Intraday buying is switched OFF. The Intraday "
+                "segment still scans, scores and shows its picks; it opens "
+                "no position. Held intraday positions keep their stops, "
+                "targets and the 15:25 square-off; the owner's own BUY "
+                "button and the Buy Desk are not gated. One tap on the "
+                "Dashboard switches buying back on; this start-up step does "
+                "not run again."),
+    })
+    return True
+
+
 PRE_MARS_MARKER = "archive_pre_mars_2026_09_15"
 
 
@@ -913,6 +981,16 @@ def _bootstrap() -> None:
             _PORTFOLIO.save()
     except Exception:
         log.exception("pre-MARS archive migration failed — nothing trimmed")
+
+    # OWNER ORDER 2026-12-01 ("only stop buying the intraday ... scan the
+    # stock for that"): Intraday buying is switched OFF once, on the first
+    # boot of this build that has its database. Afterwards the owner's taps
+    # govern. A failure here changes nothing and is retried at the next boot.
+    try:
+        if _migrate_intraday_buying_off(_CFG, _PORTFOLIO):
+            _PORTFOLIO.save()
+    except Exception:
+        log.exception("intraday-buying-off order not applied")
 
     # Owner order 2026-07-30: cash follows starting_capital (delta, journaled).
     if _PORTFOLIO.sync_capital(_CFG):
