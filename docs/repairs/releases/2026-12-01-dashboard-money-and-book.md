@@ -30,8 +30,15 @@ Owner, 1 December 2026 (evening and night), verbatim where quoted.
   always": Reserved + Free to buy = Cash, with the buying gate's own arithmetic
   (`risk.can_open`: money in open positions at cost may not pass Total now ×
   (1 − reserve %), and never past the cash); "short by ₹X — no new buys" when
-  the cash cannot cover the reserve. Reserve base: Total now, as the engine
-  already does (owner pick). The gate itself is untouched.
+  the cash cannot cover the reserve. The % shown is the market-state rule the
+  next scan applies (bull extension / neutral 0%, correction 20%, panic 40%),
+  never a number left over from a restart; an open loss is blocked too
+  (positions count at cost) and the tile says so. Reserve base: Total now, as
+  the engine already does (owner pick). The gate itself is untouched; a test
+  asks the gate how much a buy may take and compares it with Free to buy.
+- **The owner's equation, on one line** under "Result since start": Booked
+  P&L + Open P&L − buy charges already paid on open positions (+ anything
+  else, named). So Capital + that line = Total now, to the rupee.
 - **Removed from the Dashboard only:** the "Fund summary · live marks" heading,
   the big "₹5.00 Cr equity · N open positions · Market state" line (it rounded
   ₹4,99,74,869 up to "5.00 Cr"), the market-state sentence, the "spent on open
@@ -64,19 +71,32 @@ On the first start-up of this build with its database:
    half" - leaves the book. Profitable Intraday trades and the other half of
    the losers stay. Their fingerprints join the 20 Nov removal list, which
    every later save honours.
-2. The buy charges already paid on positions still open move to the sale:
-   refunded now and taken when each position is sold, inside that trade's
-   Booked P&L (the way older holdings already work). New buys are unchanged.
+2. The buy charges already paid on positions bought up to 1 Dec move to the
+   sale: refunded now and taken when each position is sold, inside that
+   trade's Booked P&L (the way older holdings already work). Buys after 1 Dec
+   keep paying at purchase - unchanged.
 3. The cash is set so that **Total now = Capital + Booked P&L (the listed
-   closed trades) + Open P&L**, to the rupee. This takes out the result of the
-   335 trades removed on 20 Nov, the removed Intraday losses and those charges.
-4. Today's loss-halt start point and the drawdown peak move by the same
-   amount, so the correction never reads as a trading gain or loss.
+   closed trades) + Open P&L − buy charges still paid on open positions**, to
+   the rupee. This takes out the result of the 335 trades removed on 20 Nov
+   (and anything else the listed trades do not explain), the removed Intraday
+   losses and those charges.
+4. The equity history, today's loss-halt start point and the drawdown peak
+   move by the same amount, so the correction never reads as a trading gain or
+   loss (the kill switch and the drawdown ladder see no change).
 
-Order of writes: selection (stored and read back) → book (saved and read back)
-→ removal list (written and read back) → marker. Any failure stops there and
-the next start-up repeats the same result; a retry can never take a second
-"worst half". A correction above 10% of capital or a broken figure is refused.
+Safety, each pinned by a test (independent readers found the first four):
+- It runs only on a book loaded from the database, and its reads are strict:
+  a failed read stops it; it never looks like "not done yet".
+- The choice of trades is made ONCE, stored and read back, and kept with the
+  removal list and with the book; nothing can ever choose a second "worst
+  half".
+- A stamp travels with the book. If a deploy's old process saves its old copy
+  over the corrected one, the next start-up re-applies the same result.
+- The book is saved and read back before the removal list is written; if the
+  save or read-back fails, the change is rolled back in memory.
+- A correction that would LOWER the cash, or exceed 10% of capital, or meet a
+  broken figure is refused, journaled once, and shown on the Dashboard; a
+  pending one is shown too.
 One journal line `OWNER_BOOK_TRUE_UP` records every amount.
 
 ### Said plainly
@@ -88,7 +108,11 @@ One journal line `OWNER_BOOK_TRUE_UP` records every amount.
 - Journal lines are kept (the owner's own append-only rule); the old SELL lines
   of those trades stay in the journal download and on the Evidence page. The
   forward-validation record keeps them too.
-- The equity curve shows a step on the day it runs.
-- Going forward, a buy still pays its charge at purchase, so Total now can sit
-  below Capital + Booked + Open P&L by the charges of positions bought after
-  the true-up, until each is sold.
+- The whole equity history moves by the same amount (so no step, and the
+  month's % is unchanged); its past levels are higher than they were.
+- The Closed Trades page says that Intraday's record leaves out the removed
+  half, and the Trade check names the removal instead of marking a new half.
+- Going forward, a buy still pays its charge at purchase, so the equation line
+  shows "buy charges on open positions" for buys after 1 Dec until each sale.
+- More cash means more room to buy under the unchanged rules, and slab-sized
+  tickets grow slightly with equity.

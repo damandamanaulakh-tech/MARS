@@ -1095,18 +1095,48 @@ def fund_summary(p, cfg, prices: dict, live_count: int) -> dict:
     # cost stays under Total now x (1 - reserve %), and never past the cash
     # itself. Free to buy = what that leaves; Reserved = the rest of the cash.
     # Display only: the same arithmetic as the gate, nothing here changes it.
-    hold_cap = equity * (1.0 - reserve_pct)
+    # The % is the one the next scan applies: every scan sets it from the
+    # market state (risk_v2.dynamic_cash_reserve_pct). Read the same way here,
+    # so a restart's left-over number never shows as a placeholder.
+    regime = str(getattr(p, "last_regime", "") or "").strip()
+    if regime:
+        from trading.risk_v2 import dynamic_cash_reserve_pct
+        hold_pct = dynamic_cash_reserve_pct(regime, floor=0.0)
+    else:
+        hold_pct = reserve_pct
+    hold_cap = equity * (1.0 - hold_pct)
     room = hold_cap - allocated
     free_to_buy = max(0.0, min(cash, room))
+    blocked = cash - free_to_buy
     hold = {
-        "pct": reserve_pct,
-        "blocked": cash - free_to_buy,
+        "pct": hold_pct,
+        "per_state": bool(regime),
+        "rule": hold_pct * equity,                 # what the % keeps back
+        # positions below their cost count at cost against the limit, so an
+        # open loss is blocked too (blocked = rule - open P&L when it binds)
+        "open_loss": (max(0.0, -pnl) if blocked > hold_pct * equity + 0.5 else 0.0),
+        "blocked": blocked,
         "free": free_to_buy,
         "short": max(0.0, -room),
         "min_ticket": float(getattr(cfg, "position_slab_value", 0.0) or 0.0),
     }
+    # The owner's equation, every term on screen (2026-12-01): Total now =
+    # Capital + Booked P&L (listed) + Open P&L - buy charges already paid on
+    # open positions (+ anything else, named, never hidden).
+    paid_open = 0.0
+    for pos in list(getattr(p, "positions", {}).values()):
+        for o in ((getattr(pos, "cost_basis", None) or {}).get("orders") or []):
+            if o.get("cash_paid"):
+                try:
+                    paid_open += float(o.get("remaining_fee") or 0.0)
+                except (TypeError, ValueError):
+                    pass
+    equation = {
+        "booked": listed_booked, "open": pnl, "charges": paid_open,
+        "other": total_result - (listed_booked + pnl - paid_open),
+    }
     return {
-        "hold": hold,
+        "hold": hold, "equation": equation,
         "capital": capital, "equity": equity, "cash": cash,
         "base": base, "total_result": total_result,
         "total_result_pct": ((total_result / base * 100) if base else None),

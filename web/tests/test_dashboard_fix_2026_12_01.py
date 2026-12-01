@@ -247,22 +247,48 @@ def _hold(cash, invested_cost, value_now, pct):
     return f, f["hold"]
 
 
-def test_reserved_and_free_to_buy_always_add_up_to_cash_and_match_the_gate():
-    from trading import risk
-    # tonight's book: bull market, 0% rule, positions above cost -> nothing blocked
-    f, h = _hold(7_673_111.0, 42_014_747.0, 42_301_758.0, 0.0)
-    assert (h["blocked"], h["free"], h["short"]) == (0.0, 7_673_111.0, 0.0)
-    # the same book in a correction: the 20% rule blocks all the cash
-    f, h = _hold(7_673_111.0, 42_014_747.0, 42_301_758.0, 0.20)
-    assert h["free"] == 0.0 and h["blocked"] == 7_673_111.0
-    assert round(h["short"]) == round(42_014_747.0 - 0.8 * (7_673_111.0 + 42_301_758.0))
-    for pct in (0.0, 0.05, 0.20, 0.40):
-        f, h = _hold(7_673_111.0, 42_014_747.0, 40_000_000.0, pct)
+def test_free_to_buy_is_exactly_what_the_buying_gate_allows():
+    """Behaviour, not a formula restated: the gate itself (risk.can_open) is
+    asked how much a new buy may take, at a flat mark and at a mark below
+    cost (an open loss counts at cost and is blocked too)."""
+    from trading.risk import RiskState, can_open
+    cfg = Config()
+    cfg.cash_reserve_pct = 0.10
+    cfg.min_position_value = 10_000.0
+    cfg.category_budgets_enabled = False
+    p = Portfolio.fresh(cfg)
+    p.capital_base = 10_00_000.0
+    p.positions = {"A.NS": _pos("A.NS", 8000, 100.0, "swing")}
+    p.cash = 2_00_000.0
+    for mark, free, loss in ((100.0, 1_00_000, 0), (95.0, 64_000, 40_000)):
+        f = mp.fund_summary(p, cfg, {"A.NS": mark}, live_count=1)
+        h = f["hold"]
+        ok, why, qty = can_open(RiskState(cfg, f["equity"]), p.cash, f["equity"], p.positions,
+                                "B.NS", 1.0, cfg, notional_override=5_00_000.0,
+                                include_entry_fees=False)
+        assert ok and round(h["free"]) == free == qty, (mark, h, why, qty)
+        assert round(h["open_loss"]) == loss
         assert abs(h["blocked"] + h["free"] - f["cash"]) < 1e-6
-        # Free to buy is the room the gate itself computes
-        cap = f["equity"] * (1 - pct)
-        assert abs(h["free"] - max(0.0, min(f["cash"], cap - f["allocated"]))) < 1e-6
-    assert "deploy_cap = base_capital * (1 - cfg.cash_reserve_pct)" in open(risk.__file__).read()
+
+
+def test_the_reserve_shown_is_the_one_the_next_scan_applies():
+    """After a restart the config can hold a left-over number until the first
+    scan; the tile reads the market-state rule that scan applies instead."""
+    _f, h = _hold(7_673_111.0, 42_014_747.0, 42_301_758.0, 0.20)
+    assert h["pct"] == 0.20 and not h["per_state"]          # no state stored
+    cfg = Config()
+    cfg.cash_reserve_pct = 0.20                              # stale number
+    cfg.category_budgets_enabled = False
+    p = Portfolio.fresh(cfg)
+    p.last_regime = "bull_extension"
+    p.cash = 7_673_111.0
+    p.positions = {"A.NS": _pos("A.NS", 1, 42_014_747.0, "swing")}
+    h = mp.fund_summary(p, cfg, {"A.NS": 42_301_758.0}, live_count=1)["hold"]
+    assert h["pct"] == 0.0 and h["per_state"] and h["blocked"] == 0.0
+    p.last_regime = "correction"
+    cfg.cash_reserve_pct = 0.0
+    h = mp.fund_summary(p, cfg, {"A.NS": 42_301_758.0}, live_count=1)["hold"]
+    assert h["pct"] == 0.20 and h["free"] == 0.0
 
 
 def test_the_strip_shows_reserved_and_free_to_buy_and_the_short_warning(monkeypatch):

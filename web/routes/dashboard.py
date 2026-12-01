@@ -308,6 +308,8 @@ def dashboard(request: Request):
             "last_scan": p.last_scan,
             # Owner item 12: a STATE (Nifty vs its 200-DMA), never a forecast
             "regime": (p.last_regime or "—").upper(),
+            # owner order 2026-12-01: a pending or refused book correction is shown
+            "book_true_up": dict(getattr(state, "BOOK_TRUE_UP_LAST", {}) or {}),
             "quote_source": state.quote_source_status(),
             "db_status": state.db_status(),
             "current_mode": getattr(cfg, "mode", "swing"),

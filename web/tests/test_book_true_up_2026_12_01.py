@@ -34,13 +34,13 @@ def _trade(t, net, mode, *, exit_=DAY, qty=10, entry=100.0):
                        sector="IT", entry_score=70.0, reasoning="fixture", mode=mode)
 
 
-def _position(t, qty, entry, *, fee=20.0, paid=True):
+def _position(t, qty, entry, *, fee=20.0, paid=True, day="2026-11-20"):
     pos = PaperPosition(ticker=t, qty=qty, entry_price=entry,
                         entry_date=datetime(2026, 11, 20, 4, 0), sector="IT",
                         peak_price=entry, entry_score=70.0, reasoning="fixture",
                         mode="nifty200_momentum")
     pos.cost_basis = {"orders": [{"id": t + "-1", "qty": qty, "remaining_qty": float(qty),
-                                  "price": entry, "date_ist": "2026-11-20",
+                                  "price": entry, "date_ist": day,
                                   "product": "delivery", "fee": {"total": fee},
                                   "remaining_fee": fee, "intraday_fee": fee,
                                   "remaining_intraday_fee": fee, "cash_paid": paid}]}
@@ -59,6 +59,9 @@ class _Store:
         monkeypatch.setattr(db, "is_connected", lambda: True)
         monkeypatch.setattr(db, "load_settings",
                             lambda doc_id="default": dict(self.settings.get(doc_id, {})))
+        monkeypatch.setattr(db, "load_settings_strict",
+                            lambda doc_id="default": dict(self.settings.get(doc_id, {})))
+        monkeypatch.setattr(db, "recovered_pending", lambda: False)
         monkeypatch.setattr(db, "save_settings", self._save_settings)
         monkeypatch.setattr(db, "closed_history_policy", lambda: dict(self.policy))
         monkeypatch.setattr(db, "save_closed_history_policy", self._save_policy)
@@ -78,7 +81,8 @@ class _Store:
 
     def attach(self, p):
         def _save():
-            self.saved = {"cash": p.cash, "trades": [t.to_dict() for t in p.trades]}
+            self.saved = {"cash": p.cash, "trades": [t.to_dict() for t in p.trades],
+                          "book_true_up": dict(p.book_true_up)}
             return True
         p.save = _save
         return p
@@ -103,6 +107,9 @@ def _book(older_result=-9_000.0):
     p.positions = {"A.NS": _position("A.NS", 10, 100.0)}
     listed = sum(t.net_pnl for t in p.trades)
     p.cash = BASE + listed + older_result - 10 * 100.0 - 20.0
+    p.equity_history = [("2026-11-28T10:00:00", 9_90_000.0), ("2026-11-30T10:00:00", 9_91_000.0)]
+    p.dd_peak_equity, p.risk_day, p.risk_day_equity = 10_02_000.0, "2026-11-30", 9_91_000.0
+    p._durable_book_loaded = True
     return cfg, p
 
 
@@ -153,13 +160,15 @@ def test_a_retry_never_takes_a_second_worst_half(monkeypatch):
     store = _Store(monkeypatch, policy_ok=False)
     cfg, p = _book()
     store.attach(p)
-    assert state._migrate_book_true_up(cfg, p) is None       # removal list refused
+    first = state._migrate_book_true_up(cfg, p)              # removal list refused
+    assert first is not None and state.BOOK_TRUE_UP_LAST["state"] == "pending"
     assert state.BOOK_TRUE_UP_MARKER not in store.settings["migrations"]
     cash_after_first = p.cash
     assert {t.ticker for t in p.trades} == {"MOM.NS", "I3.NS", "I4.NS", "LATE.NS"}
     store.policy_ok = True
-    rec = state._migrate_book_true_up(cfg, p)               # next boot
-    assert rec is not None
+    rec = state._migrate_book_true_up(cfg, p)               # next boot: list only
+    assert rec is None and state.BOOK_TRUE_UP_LAST["state"] == "done"
+    assert state.BOOK_TRUE_UP_MARKER in store.settings["migrations"]
     # same book: I3 (now the worst remaining loser) is NOT taken
     assert {t.ticker for t in p.trades} == {"MOM.NS", "I3.NS", "I4.NS", "LATE.NS"}
     assert p.cash == cash_after_first
@@ -240,3 +249,98 @@ def test_the_boot_runs_the_true_up_after_the_capital_sync():
                                        "_PORTFOLIO.sync_capital", "_migrate_book_true_up")]
     assert order == ["_patch_portfolio_save_to_mirror_mongo", "_PORTFOLIO.sync_capital",
                      "_migrate_book_true_up"]
+
+
+def test_charges_of_buys_after_1_dec_stay_paid_and_the_identity_still_holds(monkeypatch):
+    """Owner, same night: no rule change - a buy after 1 Dec keeps paying its
+    charge at purchase; only orders dated up to 1 Dec move to the sale."""
+    store = _Store(monkeypatch)
+    cfg, p = _book()
+    p.positions["B.NS"] = _position("B.NS", 5, 200.0, fee=30.0, day="2026-12-02")
+    p.cash -= 5 * 200.0 + 30.0
+    store.attach(p)
+    rec = state._migrate_book_true_up(cfg, p)
+    assert p.positions["A.NS"].cost_basis["orders"][0]["cash_paid"] is False
+    assert p.positions["B.NS"].cost_basis["orders"][0]["cash_paid"] is True
+    assert rec["charges_moved_to_sale"] == 20.0 and rec["charges_still_paid_after_1_dec"] == 30.0
+    f = mp.fund_summary(p, cfg, {"A.NS": 112.0, "B.NS": 210.0}, live_count=2)
+    eq = f["equation"]
+    assert eq["charges"] == pytest.approx(30.0) and eq["other"] == pytest.approx(0.0, abs=0.01)
+    assert f["equity"] == pytest.approx(BASE + eq["booked"] + eq["open"] - eq["charges"])
+
+
+def test_the_correction_never_reads_as_a_gain_or_a_loss(monkeypatch):
+    store = _Store(monkeypatch)
+    cfg, p = _book()
+    store.attach(p)
+    rec = state._migrate_book_true_up(cfg, p)
+    adj = rec["adjustment"]
+    assert [pt[1] for pt in p.equity_history] == [9_90_000.0 + adj, 9_91_000.0 + adj]
+    assert p.dd_peak_equity == 10_02_000.0 + adj and p.risk_day_equity == 9_91_000.0 + adj
+
+
+def test_a_book_overwritten_by_the_old_process_is_corrected_again_without_a_second_pick(monkeypatch):
+    """A deploy: the new process corrected the book, the old process then
+    saved its old copy (old cash, no stamp; its save already honoured the new
+    removal list). The next start-up re-applies the SAME choice."""
+    store = _Store(monkeypatch)
+    cfg, p = _book()
+    store.attach(p)
+    first = state._migrate_book_true_up(cfg, p)
+    cfg2, old = _book()                                      # the old copy
+    from trading.history_retention import retain
+    old.trades = retain(old.trades, store.policy)
+    store.attach(old)
+    rec = state._migrate_book_true_up(cfg2, old)
+    assert rec is not None
+    assert {t.ticker for t in old.trades} == {"MOM.NS", "I3.NS", "I4.NS", "LATE.NS"}
+    assert old.cash == pytest.approx(first["cash_after"])
+
+
+def test_a_book_not_loaded_from_the_database_waits(monkeypatch):
+    store = _Store(monkeypatch)
+    cfg, p = _book()
+    p._durable_book_loaded = False
+    store.attach(p)
+    cash = p.cash
+    assert state._migrate_book_true_up(cfg, p) is None
+    assert p.cash == cash and store.saved is None
+    assert state.BOOK_TRUE_UP_SELECTION not in store.settings["migrations"]
+    assert state.BOOK_TRUE_UP_LAST["state"] == "pending"
+
+
+def test_a_failed_settings_read_stops_it_instead_of_picking_again(monkeypatch):
+    store = _Store(monkeypatch)
+    cfg, p = _book()
+    store.attach(p)
+    def _boom(doc_id="default"):
+        raise RuntimeError("settings read failed")
+    monkeypatch.setattr(db, "load_settings_strict", _boom)
+    cash = p.cash
+    with pytest.raises(RuntimeError):
+        state._migrate_book_true_up(cfg, p)
+    assert p.cash == cash and store.saved is None
+
+
+def test_a_correction_that_would_lower_the_cash_is_refused_and_shown(monkeypatch):
+    store = _Store(monkeypatch)
+    cfg, p = _book(older_result=+50_000.0)                   # cash ABOVE the identity
+    store.attach(p)
+    cash = p.cash
+    assert state._migrate_book_true_up(cfg, p) is None
+    assert p.cash == cash and store.saved is None
+    assert state.BOOK_TRUE_UP_LAST["state"] == "refused"
+    assert state.BOOK_TRUE_UP_REFUSED in store.settings["migrations"]
+    assert [j["action"] for j in p.decision_journal].count("OWNER_BOOK_TRUE_UP_REFUSED") == 1
+
+
+def test_a_save_that_fails_rolls_the_book_back(monkeypatch):
+    store = _Store(monkeypatch)
+    cfg, p = _book()
+    p.save = lambda: False
+    before = (p.cash, len(p.trades), list(p.equity_history), p.dd_peak_equity)
+    assert state._migrate_book_true_up(cfg, p) is None
+    assert (p.cash, len(p.trades), list(p.equity_history), p.dd_peak_equity) == before
+    assert p.positions["A.NS"].cost_basis["orders"][0]["cash_paid"] is True
+    assert not p.book_true_up and state.BOOK_TRUE_UP_LAST["state"] == "pending"
+    assert "OWNER_BOOK_TRUE_UP" not in [j.get("action") for j in p.decision_journal]

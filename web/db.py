@@ -1472,6 +1472,24 @@ def unset_settings_keys(keys: list, doc_id: str = "default") -> None:
         log.warning("Mongo unset_settings_keys failed: %s", e)
 
 
+def load_settings_strict(doc_id: str = "default") -> dict:
+    """Like load_settings, but a failed read RAISES instead of looking like an
+    empty document - for one-time steps where "absent" must mean absent
+    (owner book true-up 2026-12-01: a failed read must never pick a second
+    "worst half")."""
+    if not _CONNECTED or _DB is None:
+        raise RuntimeError("settings_unavailable")
+    try:
+        with bounded("settings read"):
+            doc = _DB.settings.find_one({"_id": doc_id})
+    except Exception as exc:
+        note_link_failure(exc, "settings read")
+        raise
+    doc = dict(doc or {})
+    doc.pop("_id", None)
+    return doc
+
+
 def load_settings(doc_id: str = "default") -> dict:
     if not _CONNECTED or _DB is None:
         return {}

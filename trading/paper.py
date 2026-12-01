@@ -214,6 +214,9 @@ class Portfolio:
     validation_pending: dict = field(default_factory=dict)
     cost_dp_days: dict = field(default_factory=dict)  # one delivery DP debit per symbol/IST day
     closed_history_policy: dict = field(default_factory=dict)
+    # owner order 2026-12-01: the one-time book true-up's stamp, carried WITH
+    # the book so a start-up can tell whether this copy already holds it
+    book_true_up: dict = field(default_factory=dict)
     last_scan_opened: List[str] = field(default_factory=list)
     last_regime: Optional[str] = None
     last_ifr_fire_date: Optional[str] = None        # IFR damage cluster fire (ISO date)
@@ -366,6 +369,7 @@ class Portfolio:
             "intraday_data_status": self.intraday_data_status,
             "cost_dp_days": self.cost_dp_days,
             "closed_history_policy": self.closed_history_policy,
+            "book_true_up": self.book_true_up,
 
             "validation_state": self.validation_state,
             "validation_pending": self.validation_pending,
@@ -447,6 +451,7 @@ class Portfolio:
             p.intraday_data_status = dict(data.get("intraday_data_status", {}) or {})
             p.cost_dp_days = dict(data.get("cost_dp_days", {}) or {})
             p.closed_history_policy = dict(data.get("closed_history_policy", {}) or {})
+            p.book_true_up = dict(data.get("book_true_up", {}) or {})
             from .history_retention import retain
             try:
                 p.trades = retain(p.trades, p.closed_history_policy)

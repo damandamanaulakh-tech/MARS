@@ -502,6 +502,10 @@ def trades_view(request: Request):
             "net_total": net_total,
             "archived_trades": archived,
             "performance": performance,
+            # owner order 2026-12-01: say when Intraday's record leaves out the
+            # worst half of its losing trades (removed by that order)
+            "intraday_removed": ((getattr(p, "closed_history_policy", None) or {})
+                                 .get("intraday_worst_half_removed")),
         },
     )
 

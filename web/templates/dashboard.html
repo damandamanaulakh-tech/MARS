@@ -139,6 +139,11 @@
     value) · Result since start · Open P&L. The Reserved tile went: the reserve is
     a rule inside the total, not money (owner pick "Total now, no Reserved"). -#}
 {% set fund_up = fund.pnl >= 0 %}
+{% if book_true_up and book_true_up.state in ('pending', 'refused') %}
+<div class="border border-amber-300 bg-amber-50 text-amber-900 text-sm px-4 py-2 mb-3" data-book-true-up="{{ book_true_up.state }}">
+  Your book correction (1 Dec order) is {{ 'not applied yet' if book_true_up.state == 'pending' else 'refused' }}: {{ book_true_up.reason }}.
+</div>
+{% endif %}
 {% set res_up = fund.total_result >= 0 %}
 <div class="border border-line bg-white mb-6" data-fund-summary="fund_summary_marker">
   <!-- totals strip -->
@@ -163,10 +168,10 @@
     {#- Owner order 2026-12-01: Reserved is real cash the buying limit keeps
         unspent (blocked), Free to buy the rest; the two always add up to Cash. -#}
     {% set hold = fund.hold %}
-    <div data-fund-tile="reserved" title="Cash the buying limit keeps unspent now: money in open positions (at cost) may not pass Total now × (100% − {{ '%.0f' % (hold.pct * 100) }}%). Every scan sets the % from the market state (bull extension or neutral 0%, correction 20%, panic 40%); after a restart a % saved in Settings applies until the next scan.">
+    <div data-fund-tile="reserved" title="Cash the buying limit keeps unspent now: money in open positions (at cost) may not pass Total now × (100% − {{ '%.0f' % (hold.pct * 100) }}%). The % is the market-state rule every scan applies (bull extension or neutral 0%, correction 20%, panic 40%). Positions below their cost count at cost, so an open loss is blocked too.">
       <div class="text-[10px] tracking-widest text-ink-faint uppercase">Reserved (blocked)</div>
       <div class="font-bold tabular-nums {% if hold.blocked > 0 %}text-amber-800{% endif %}">₹{{ hold.blocked | inr }}</div>
-      <div class="text-[10px] text-ink-faint">{{ '%.0f' % (hold.pct * 100) }}% rule in force</div>
+      <div class="text-[10px] text-ink-faint">{{ '%.0f' % (hold.pct * 100) }}% rule{% if hold.per_state %} · market state{% endif %}{% if hold.open_loss > 0 %} + open loss ₹{{ hold.open_loss | inr }}{% endif %}</div>
     </div>
     <div data-fund-tile="free" title="Cash new buys may still use under the limit (Reserved + Free to buy = Cash)">
       <div class="text-[10px] tracking-widest text-ink-faint uppercase">Free to buy</div>
@@ -183,6 +188,10 @@
       <div class="text-[10px] tracking-widest text-ink-faint uppercase">Result since start</div>
       <div class="font-bold tabular-nums {% if res_up %}text-emerald-700{% else %}text-red-700{% endif %}">{{ '+' if res_up else '−' }}₹{{ fund.total_result | abs | inr }}</div>
       {% if fund.total_result_pct is not none %}<div class="text-[10px] tabular-nums {% if res_up %}text-emerald-700{% else %}text-red-700{% endif %}">{{ '%+.2f' % fund.total_result_pct }}%</div>{% endif %}
+      {#- Owner 2026-12-01 ("what kind of math is this"): every term of
+          Total now = Capital + Booked + Open - charges, on one line. -#}
+      {% set fund_eq = fund.equation %}
+      <div class="text-[10px] text-ink-faint tabular-nums leading-tight" data-fund-equation="1">= Booked {{ '+' if fund_eq.booked >= 0 else '−' }}₹{{ fund_eq.booked | abs | inr }} · Open {{ '+' if fund_eq.open >= 0 else '−' }}₹{{ fund_eq.open | abs | inr }}{% if fund_eq.charges >= 1 %} · buy charges on open positions −₹{{ fund_eq.charges | inr }}{% endif %}{% if fund_eq.other | abs >= 1 %} · other {{ '+' if fund_eq.other >= 0 else '−' }}₹{{ fund_eq.other | abs | inr }}{% endif %}</div>
     </div>
     <div data-fund-tile="open_pnl">
       <div class="text-[10px] tracking-widest text-ink-faint uppercase">Open P&amp;L</div>
@@ -203,7 +212,7 @@
         <th class="text-left px-4 py-2 whitespace-nowrap">Segment</th>
         <th class="text-right px-1.5 py-2 whitespace-nowrap" title="money spent buying this segment's open positions (qty × buy price)">Invested</th>
         <th class="text-right px-1.5 py-2 leading-tight" title="this segment's open positions at the page's prices">Current<br>value</th>
-        <th class="text-right px-1.5 py-2 leading-tight" title="net result of this segment's closed trades still listed on Closed Trades (entered from 1 Oct; intraday closed from 18 Nov), after every cost of both legs — already inside Cash">Booked<br>P&amp;L</th>
+        <th class="text-right px-1.5 py-2 leading-tight" title="net result of this segment's closed trades listed on Closed Trades, after every cost of both legs — already inside Cash. Trades taken off the list by your orders (20 Nov; the worst half of the losing Intraday trades, 1 Dec) are out of this figure and out of Cash.">Booked<br>P&amp;L</th>
         <th class="text-right px-1.5 py-2 whitespace-nowrap">Open</th>
         <th class="text-right px-1.5 py-2 leading-tight" title="buy cost of this segment's positions sold today (IST); it went back into the one common cash, with the profit or loss">Released<br>today</th>
         <th class="text-right px-1.5 py-2 leading-tight" title="cost of this segment's buys today (IST), paid from the one common cash">Bought<br>today</th>
