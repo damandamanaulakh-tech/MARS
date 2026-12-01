@@ -53,9 +53,13 @@ def test_dashboard_shows_picks_watchlist_triggers():
     # Owner order 2026-10-12 (item 30f): the "Engine Triggers Today" card and
     # its skip-reason tally were REMOVED from the dashboard (no new home). A
     # watchlist name still says why it was not bought, from the same skips.
+    # Owner order 2026-12-01: the strip's "Unrealized P&L" tile reads "Open
+    # P&L" (the owner's own words for it); pinned by its marker and label.
     for label in ("Today's Picks", "Watchlist", "Why not bought",
-                  "UNREALIZED P&amp;L", "AAA", "BBB", "sector cap"):
+                  'data-fund-tile="open_pnl"', "AAA", "BBB", "sector cap"):
         assert label in r.text, label
+    tile = r.text.split('data-fund-tile="open_pnl"')[1].split("</div>")[0]
+    assert "Open P&amp;L" in tile
     assert "Engine Triggers Today" not in r.text
 
 
