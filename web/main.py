@@ -269,11 +269,21 @@ def healthz() -> dict:
         forward["pending_exports"] = len(book.validation_pending)
     except Exception:
         pass
+    # OWNER ORDER 2026-12-01: the Intraday buying switch, so "is it off?" can
+    # be answered from outside. One boolean read from memory, in its own
+    # guard - this is the health-check path and must never raise.
+    intraday_buying = None
+    try:
+        intraday_buying = bool(getattr(state.cfg(), "intraday_entries_enabled",
+                                       True))
+    except Exception:
+        pass
     return {"ok": True, "db": state.db_status(), "history_tickers": hist,
             "forward_validation": forward,
             "sector_context": sector_context.status(),
             "universe": universe, "scan_universe": scan_universe,
             "rotation": rotation,
+            "intraday_buying": intraday_buying,
             "memory": memory, "mongo": mongo,
             # audit M-3: structure only (key names / types / list lengths)
             "market_info_shape": stats.get("market_info_shape"),

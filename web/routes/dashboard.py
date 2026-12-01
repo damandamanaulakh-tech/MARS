@@ -77,6 +77,44 @@ def _segment_label(mode: str) -> str:
     from trading import category_budget as cb
     return cb.LABELS.get(mode, str(mode or "").replace("_", " ").title() or "this segment")
 
+#: OWNER REQUEST 2026-12-01 ("give me a single click on dashboard"): what the
+#: Dashboard says after a tap on the Intraday buying button. The codes are
+#: settings_routes.INTRADAY_SWITCH_STATES (a test pins the two together).
+_INTRADAY_OFF_TEXT = (
+    "Intraday buying is OFF. The app still scans and shows intraday picks "
+    "but opens none, from its next Intraday pass (a pass already in its buy "
+    "step finishes it). Intraday positions you hold keep their stops, targets "
+    "and the 15:25 square-off. Your own BUY button and the Buy Desk still work.")
+_INTRADAY_ON_TEXT = (
+    "Intraday buying is ON. The Intraday segment scans and buys as usual, "
+    "from its next pass.")
+_INTRADAY_NOT_SAVED = (
+    " The database did NOT confirm the setting: it holds until the app "
+    "restarts, then goes back to the stored value. Tap again once the "
+    "storage banner is clear.")
+INTRADAY_SWITCH_NOTICES = {
+    "on": ("ok", _INTRADAY_ON_TEXT),
+    "off": ("ok", _INTRADAY_OFF_TEXT),
+    "already_on": ("info", "Intraday buying was already ON — nothing changed."),
+    "already_off": ("info", "Intraday buying was already OFF — nothing changed."),
+    "on_not_saved": ("warn", _INTRADAY_ON_TEXT + _INTRADAY_NOT_SAVED),
+    "off_not_saved": ("warn", _INTRADAY_OFF_TEXT + _INTRADAY_NOT_SAVED),
+    "bad_request": ("warn", "The Intraday switch was NOT changed: the request "
+                            "named neither ON nor OFF."),
+}
+
+
+def _intraday_switch(cfg, code) -> dict:
+    """The one-tap Intraday buying switch: its state now, and the line to
+    print when this page is the landing of a tap."""
+    notice = None
+    if code in INTRADAY_SWITCH_NOTICES:
+        level, text = INTRADAY_SWITCH_NOTICES[code]
+        notice = {"code": code, "level": level, "text": text}
+    return {"on": bool(getattr(cfg, "intraday_entries_enabled", True)),
+            "notice": notice}
+
+
 @router.get("/", response_class=HTMLResponse)
 def dashboard(request: Request):
     if not auth.current_user(request):
@@ -257,6 +295,8 @@ def dashboard(request: Request):
         {
             "user": user,
             "upstox_notice": upstox_notice,
+            "intraday_switch": _intraday_switch(
+                cfg, request.query_params.get("intraday")),
             "scan_flags": (p.scan_matrix or {}).get("flags") or {},
             "filings": (p.filings or [])[:12],
             "active": "dashboard",

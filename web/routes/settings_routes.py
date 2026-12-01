@@ -113,7 +113,7 @@ EDITABLE_FIELDS = [
     ("loss_halt_scope",         "Loss halt scope",         "Strategy", "text",   None, "OWNER ORDER 2026-10-21 ('Halt only the category that lost'). category = (default) the daily loss halt counts losing strategy exits PER CATEGORY: two losing momentum exits halt momentum for the day, the other four keep buying; limit per category = max(2, 10% of that category's open + lost today). book = the old rule, every category halted once the whole book's losers reach max(2, 10% of the book). Only these two words are accepted", False),
     ("measured_kelly_enabled", "Measured Kelly Check On (1/0)", "Strategy","number", 1, "AUDIT F-9, owner order 2026-10-02 ('write it'). 1 = the scan reads Kelly from your OWN closed strategy exits (never your sells, square-offs, kill switch or ladder): no measured edge = each new scan entry CAPPED at the Rs 1.5L minimum ticket, never refused (owner decision 2026-11-27, 'cap only, never block'); measured edge = each new trade capped at that size (never below the slab, never raised). Your BUY button and Buy Desk are never blocked. 0 = off. Reading on the Risk page. OWNER ORDER 2026-10-05 ('make it momentum only'): it counts MOMENTUM exits only and gates MOMENTUM buys only — intraday, short, swing, positional and Ocean are neither counted nor blocked.", False),
     ("measured_kelly_block_enabled", "Measured Kelly Veto On (1/0)", "Strategy","number", 1, "OWNER DECISION 2026-11-27, from an options card: 'Cap only, never block'. 0 = a reading with NO measured edge caps every new scan entry at the Rs 1.5L minimum ticket and the scan keeps buying, so the book can go on recording the exits the check needs. 1 = restores the 2026-10-02 veto: no measured edge means NO new scan entries in that pass. The veto had switched momentum off on a sample of NINE closed trades while the confidence ramp needs 300, so the book could not earn the record that would clear it. Either way your own BUY button and the Buy Desk are untouched, and the check can only cut a size, never raise one.", False),
-    ("intraday_entries_enabled", "Intraday Entries On (1/0)", "Strategy", "number", 1, "OWNER REQUEST 2026-11-30. 1 = the Intraday segment scans and BUYS as usual. 0 = it still scans, scores and shows every intraday pick on the scan page, but opens NO position — each pick is listed as skipped for 'intraday entries switched off' and one INTRADAY_ENTRIES_OFF line a day is journaled. Intraday positions you already hold keep their stops, targets and the 15:25 square-off either way, and your own BUY button and the Buy Desk are never gated by this switch.", False),
+    ("intraday_entries_enabled", "Intraday Entries On (1/0)", "Strategy", "number", 1, "OWNER REQUEST 2026-11-30. 1 = the Intraday segment scans and BUYS as usual. 0 = it still scans, scores and shows every intraday pick on the scan page, but opens NO position — each pick is listed as skipped for 'intraday entries switched off' and one INTRADAY_ENTRIES_OFF line a day is journaled. Intraday positions you already hold keep their stops, targets and the 15:25 square-off either way, and your own BUY button and the Buy Desk are never gated by this switch. The same switch is ONE TAP on the Dashboard (the 'Intraday buying' button).", False),
     ("multi_formula_gate",     "Three-Formula Filter On (1/0)", "Strategy","number", 1, "OWNER ORDER 2026-09-11. 0 = show the ASH08 (68) and AshStocks (70) verdicts on every stock but let AM07 decide (default). 1 = a pick must clear those floors too. MEASURED before you switch it on: ASH08's floor removes only 3% of our candidates (its quality leg is data coverage, so 68 means '6m return above +0.385%'), and AshStocks' live 20-day rule scored -0.77 train / -0.45 test. See research/ash_formula_study/", False),
     ("breakout_threshold_pct",  "Breakout Threshold %",    "Strategy","number", 0.5,  "Within N% of 20-day high", True),
     ("volume_confirm_ratio",    "Volume Gate 1 mark (trend)", "Strategy","number", 0.1,  "Volume Gate 1: the average volume of the last 5 bars must be at least this many times the average of the last 20 (5-minute bars in Intraday, daily bars elsewhere). 0 = off for the category selected above (Momentum's own setting)", False),
@@ -333,6 +333,100 @@ def _mode_switch_body(form):
         db.save_settings({"mode": new_mode})
         state.reload_config()
     return RedirectResponse("/", status_code=303)
+
+
+# ---------------------------------------------------------------------------
+# OWNER REQUEST 2026-12-01 ("give me a single click on dashboard"): the
+# Intraday buying switch as ONE tap on the Dashboard. Same flag as the Den's
+# "Intraday Entries On (1/0)" box (cfg.intraday_entries_enabled, 2026-11-30).
+#
+# Why this route does NOT go through _under_mode_lock like the mode switch:
+#   * it changes neither the mode nor a preset - one boolean on the config
+#     object the scan reads (engine.scan: cfg = self.cfg), so there is nothing
+#     for a running pass to restore over it and no engine to rebuild;
+#   * the mode lock is held for the whole 09:20 / 14:30 rotation and by every
+#     5-minute Intraday pass. A switch whose job is "stop buying" must not
+#     answer "busy, nothing changed" at exactly the moments the app is buying.
+# It takes effect at the NEXT Intraday pass: a pass reads the flag once,
+# before its buy step (engine.py, `intraday_off`); one already in that step
+# finishes it.
+INTRADAY_SWITCH_STATES = ("on", "off", "already_on", "already_off",
+                          "on_not_saved", "off_not_saved", "bad_request")
+
+
+def _setting_confirmed(key: str, value) -> bool:
+    """Write ONE settings key and report True only when the database hands
+    the same value back. db.save_settings swallows its own failure (and does
+    nothing at all while Mongo is offline), so its silence proves nothing -
+    and a switch that is forgotten at the next restart must say so."""
+    try:
+        if not db.is_connected():
+            return False
+        db.save_settings({key: value})
+        return db.load_settings().get(key) is value
+    except Exception as e:                       # noqa: BLE001
+        log.warning("settings key %s not confirmed: %s", key, e)
+        return False
+
+
+def set_intraday_entries(want: bool, source: str) -> str:
+    """Set the Intraday buying switch. Returns one of INTRADAY_SWITCH_STATES.
+    A tap that asks for the state the switch is already in changes nothing
+    and writes no journal line (a stale page or a double tap is harmless)."""
+    from datetime import datetime
+    cfg = state.cfg()
+    was = bool(getattr(cfg, "intraday_entries_enabled", True))
+    want = bool(want)
+    if was == want:
+        return "already_on" if want else "already_off"
+    cfg.intraday_entries_enabled = want
+    saved = _setting_confirmed("intraday_entries_enabled", want)
+    p = state.portfolio()
+    p.decision_journal.append({
+        "ts": datetime.utcnow().isoformat(),
+        "action": "INTRADAY_ENTRIES_SWITCH",
+        "from": was, "to": want, "source": source, "settings_saved": saved,
+        "why": ("Owner switched Intraday buying "
+                + ("ON" if want else "OFF") + f" from the {source}. "
+                + ("The Intraday segment scans and buys as usual."
+                   if want else
+                   "The Intraday segment still scans, scores and shows its "
+                   "picks; it opens no position. Held intraday positions keep "
+                   "their stops, targets and the 15:25 square-off; the owner's "
+                   "own BUY button and the Buy Desk are not gated.")
+                + ("" if saved else
+                   " The database did NOT confirm the setting: it holds for "
+                   "this run and is forgotten at a restart.")),
+    })
+    # The journal line rides the book. Save the book here only when no scan
+    # pass is working on it; a running pass saves it (and this line) itself.
+    from trading.modes import MODE_LOCK
+    if MODE_LOCK.acquire(blocking=False):
+        try:
+            p.save()
+        except Exception as e:                   # noqa: BLE001
+            log.warning("book save after the intraday switch failed: %s", e)
+        finally:
+            MODE_LOCK.release()
+    word = "on" if want else "off"
+    return word if saved else word + "_not_saved"
+
+
+@router.post("/settings/intraday-entries")
+def intraday_entries_switch(request: Request, entries: str = Form("")):
+    """One tap on the Dashboard. The form names the state it ASKS for
+    (entries=on / entries=off), never "toggle", so a stale page cannot flip
+    the switch the wrong way. Owner only; not a trade, so not market-hours
+    gated - it can be switched off the night before."""
+    user = auth.current_user(request)
+    if not user or user.get("role") != "owner":
+        return RedirectResponse("/?error=owner_only", status_code=303)
+    want = {"on": True, "off": False}.get(str(entries).strip().lower())
+    if want is None:
+        return RedirectResponse("/?intraday=bad_request", status_code=303)
+    return RedirectResponse(
+        f"/?intraday={set_intraday_entries(want, source='dashboard')}",
+        status_code=303)
 
 
 @router.post("/settings/reset")
