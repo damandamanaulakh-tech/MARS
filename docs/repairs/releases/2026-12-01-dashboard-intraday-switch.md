@@ -135,3 +135,10 @@ off: no sideways scroll at either width (page width equals the screen).
   taps finishes its buy step. Reading it per pick would change the engine.
 - No phone alert is sent for the switch.
 - Nothing here is deployment proof.
+
+## Update 1 Dec 2026 - live
+
+Merged as #238 (`af09504b40eb8a1d8af7dd8f9235bc3ebd034ee7`) at 11:07 IST. At 11:09 IST a fresh process on
+/healthz carried `intraday_buying` (a field that exists only in this build)
+reading false. Still to see once: an Intraday pass that scores and stores its
+picks and opens none (skip reason `intraday_entries_off`).

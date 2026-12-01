@@ -17,6 +17,9 @@
     {% if user and user.role == 'owner' and not audit %}
     <p class="text-xs text-ink-faint mt-1"><!-- trade_audit_link_marker --><a href="/trades?audit=1" class="underline">🔎 Check every buy/sell price against the Upstox candles of its day</a> (your ask 2026-10-21; nothing changes until you tap Correct).</p>
     {% endif %}
+    {% if user and user.role == 'owner' and not trade_check %}
+    <p class="text-xs text-ink-faint mt-1"><!-- trade_check_link_marker --><a href="/trades?check=1#trade-check" class="underline">🧾 Check every closed trade against its exit rule · your losing Intraday trades</a> (your ask 1 Dec 2026; read-only, nothing is deleted).</p>
+    {% endif %}
   </div>
 </div>
 
@@ -134,6 +137,8 @@
   <p class="text-[10px] text-ink-faint mt-3">Root causes a wrong fill can have (code read 2026-10-21): a yfinance daily close served as the quote (quote_router.fetch_quotes yf_close), the scan's prev_close from a stale or back-adjusted stored candle (engine.scan fill_source prev_close), a price you typed on SELL (OWNER_SELL owner_typed), a bare quote on the owner BUY button (no slippage), and a split/bonus on a held name with no position adjustment. The "Why" column names the journal's source for each fill. <a href="/trades" class="underline">Close the audit</a>.</p>
 </div>
 {% endif %}
+
+{% if trade_check %}{% include "_trade_check.html" %}{% endif %}
 
 <!-- F9: P&L vs win-rate at a glance -->
 <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 lg:gap-4 mb-6 lg:mb-8">

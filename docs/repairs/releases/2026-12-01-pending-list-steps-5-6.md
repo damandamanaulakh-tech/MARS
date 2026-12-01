@@ -72,3 +72,11 @@ minutes) and the liquidity windows (5 days, 20 days) stay written as words.
   Intraday text, the Engine page's Ocean ACTIVE/DORMANT badge and the
   correction text "Everest off" while the brake is off, /lens "½-Kelly".
 - Nothing here is deployment proof.
+
+## Update 1 Dec 2026 - live
+
+Merged as #239 (squash `adfb1bee6c57a9e79381c6e241b3feec2fb11ed0`) on the owner's "go" at 15:58 IST, all twelve
+CI checks green, rotation idle. At 16:00 IST /healthz answered with
+`build_commit` = `adfb1bee6c57a9e79381c6e241b3feec2fb11ed0` (OPS-10's own field is the proof) and
+`intraday_buying` still false. DISP-002 and XR-053 change screens behind the
+owner login, so their text is not yet seen live from a session.
