@@ -112,7 +112,8 @@ def test_fund_block_renders_every_segment_without_the_total_row():
     assert "why_not_today_marker" not in page
     assert "no block recorded today" not in page
     # the totals strip still carries the book's numbers once each
-    for label in ("Capital", "Allocated", "Reserved", "Used (now)", "Cash",
+    # "Allocated" renamed "Invested at buy price" (owner pick 2026-12-01).
+    for label in ("Capital", "Invested at buy price", "Reserved", "Used (now)", "Cash",
                   "UNREALIZED P&amp;L"):
         assert label in page, label
     # the one-line summary, kept ONCE and enlarged inside the block

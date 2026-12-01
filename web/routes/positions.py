@@ -9,7 +9,7 @@ from datetime import datetime
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from .. import auth, market_gate, state
+from .. import auth, market_gate, sector_labels, state
 from ..templating import templates
 from trading import decision_evidence as de, quote_evidence as qe
 from trading.paper import PaperPosition
@@ -239,7 +239,14 @@ def positions_view(
     today = _today_ist()
     rows = []
     tot_invested = tot_value = 0.0
+    sec_index = sector_labels.nse_index()
     for pos in p.positions.values():
+        # Owner pick 2026-12-01 "Show only": the label stored at the buy (or
+        # the app's map) as before; a name both leave "Unknown" shows NSE's
+        # industry. Display only — the buying limits never read it.
+        sec = sector_labels.label_for(pos.ticker, pos.sector,
+                                      cfg.sector_map.get(pos.ticker),
+                                      index=sec_index)
         mode = category_budgets.category_of(pos)
         category = _MODE_LABEL.get(mode, mode.replace("_", " ").title())
         # Use the stop/target snapshotted at entry; fall back to the live cfg
@@ -300,7 +307,9 @@ def positions_view(
             "to_target_pct": (target_price / ltp - 1) * 100 if ltp else 0.0,
             "to_stop_pct": (stop_price / ltp - 1) * 100 if ltp else 0.0,
             "peak_price": getattr(pos, "peak_price", pos.entry_price),
-            "sector": pos.sector,
+            "sector": sec["label"],
+            "sector_source": sec["source"],
+            "sector_note": sec["note"],
             "entry_score": pos.entry_score,
             "components": buy_components.get(pos.ticker) or {},
             "reasoning": pos.reasoning,
@@ -365,7 +374,14 @@ def _sector_event_context(p, cfg) -> dict:
         from trading.sector_events import sector_alerts, unknown_feeds
         rows = (p.news_watch or {}).get("rows") or {}
         return {
-            "sector_alerts": sector_alerts(p.positions, rows, cfg.sector_map),
+            # Owner pick 2026-12-01 "Show only": grouped by cfg.sector_map as
+            # before, then the label stored on the position, then NSE's
+            # industry. The row tile keeps the stored label first, as before,
+            # so the two differ only where both are real and differ (e.g. a
+            # hand-typed "Defense" vs the map's "Capital Goods") - as before.
+            "sector_alerts": sector_alerts(
+                p.positions, rows,
+                sector_labels.display_map(p.positions, cfg.sector_map)),
             "news_unknown": unknown_feeds(p.positions, rows),
             "news_asof": (p.news_watch or {}).get("ts", "")[:16],
         }
@@ -857,8 +873,10 @@ async def sector_exit(request: Request):
 
     p, cfg = state.portfolio(), state.cfg()
     from trading.sector_events import sector_alerts
+    # The SAME grouping the card printed, so a button closes exactly the
+    # names listed under it (display labels; buying limits never read them).
     alerts = sector_alerts(p.positions, (p.news_watch or {}).get("rows") or {},
-                           cfg.sector_map)
+                           sector_labels.display_map(p.positions, cfg.sector_map))
     hit = next((a for a in alerts if a["sector"] == sector), None)
     if not hit:
         return RedirectResponse("/positions?error=sector_not_flagged",
