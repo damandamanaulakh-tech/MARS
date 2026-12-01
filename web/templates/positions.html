@@ -190,7 +190,8 @@
       {% if user and user.role == 'owner' %}
       <div class="mt-3 flex flex-wrap gap-2">
         <form method="post" action="/positions/sector-exit"
-              onsubmit="return confirm('Square off the {{ a.n_flagged }} named {{ a.sector }} holding(s) at live prices?');">
+              data-confirm="Square off the {{ a.n_flagged }} named {{ a.sector }} holding(s) at live prices?"
+              onsubmit="return confirm(this.dataset.confirm);">
           <input type="hidden" name="sector" value="{{ a.sector }}">
           <input type="hidden" name="scope" value="flagged">
           <button class="px-3 py-2 bg-red-700 text-white text-xs font-bold tracking-wide hover:bg-red-800">
@@ -199,7 +200,8 @@
         </form>
         {% if a.quiet %}
         <form method="post" action="/positions/sector-exit"
-              onsubmit="return confirm('Square off ALL {{ a.n_held }} {{ a.sector }} holding(s) at live prices?');">
+              data-confirm="Square off ALL {{ a.n_held }} {{ a.sector }} holding(s) at live prices?"
+              onsubmit="return confirm(this.dataset.confirm);">
           <input type="hidden" name="sector" value="{{ a.sector }}">
           <input type="hidden" name="scope" value="sector">
           <button class="px-3 py-2 bg-white border-2 border-red-700 text-red-700 text-xs font-bold tracking-wide hover:bg-red-50">

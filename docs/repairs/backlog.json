@@ -5482,7 +5482,7 @@
     "workflow": "LOCAL_TESTED_PUBLISHED_RUNTIME_PENDING",
     "assignee": "",
     "fix_commit": "",
-    "test_result": "web/tests/test_sector_labels_2026_12_01.py (8; the two grouping tests fail with the old grouping swapped back in).",
+    "test_result": "web/tests/test_sector_labels_2026_12_01.py (9; the two grouping tests fail with the old grouping swapped back in; the quote test fails on the old template). Independent review: 8 findings, 3 survived (2 the same): the sale confirmation broken by a typed quote - fixed; a wrong written claim - corrected.",
     "deployment_revision": "",
     "source_sheet": "Owner request",
     "source_row": ""

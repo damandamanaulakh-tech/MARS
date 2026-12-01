@@ -374,8 +374,11 @@ def _sector_event_context(p, cfg) -> dict:
         from trading.sector_events import sector_alerts, unknown_feeds
         rows = (p.news_watch or {}).get("rows") or {}
         return {
-            # Grouped by the labels the page shows (owner pick 2026-12-01
-            # "Show only"): cfg.sector_map first, NSE's industry for the rest.
+            # Owner pick 2026-12-01 "Show only": grouped by cfg.sector_map as
+            # before, then the label stored on the position, then NSE's
+            # industry. The row tile keeps the stored label first, as before,
+            # so the two differ only where both are real and differ (e.g. a
+            # hand-typed "Defense" vs the map's "Capital Goods") - as before.
             "sector_alerts": sector_alerts(
                 p.positions, rows,
                 sector_labels.display_map(p.positions, cfg.sector_map)),

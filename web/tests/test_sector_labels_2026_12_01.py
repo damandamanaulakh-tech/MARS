@@ -11,8 +11,9 @@ Pinned here:
   * a name the app leaves "Unknown" shows NSE's industry in the app's words,
     tagged NSE, and a name in neither list stays "Unknown" with the reason;
   * the NSE -> app word table is the app's own map read back (recomputed);
-  * the Event watch groups by the labels the page shows, and its square-off
-    button acts on exactly the names listed under the sector;
+  * the Event watch groups by cfg.sector_map, then the stored label, then
+    NSE, and its square-off button acts on exactly the names listed under the
+    sector; a hand-typed sector with a quote cannot break its confirmation;
   * the buying limits never see the labels: cfg.sector_map is untouched and
     the money path never imports the module.
 """
@@ -196,3 +197,28 @@ def test_the_square_off_button_closes_exactly_what_the_card_lists(monkeypatch):
     entry = next(e for e in reversed(p.decision_journal)
                  if e.get("action") == "OWNER_SECTOR_EXIT")
     assert sorted(entry["closed"]) == sorted([APP_IT, NSE_IT])
+
+
+def test_a_typed_sector_with_a_quote_cannot_skip_the_confirmation(monkeypatch):
+    """Review finding 2026-12-01: a sector typed on the add-holding form now
+    reaches the card's group title. It used to sit inside the inline
+    confirm('...') script, where an apostrophe ("Owner's picks") broke the
+    script and the browser submitted the sale with no dialog. The text now
+    lives in an attribute the script only reads."""
+    import re
+    p = state.portfolio()
+    p.positions.clear()
+    p.positions[NOWHERE] = _pos(NOWHERE, "Owner's picks")
+    p.news_watch = {"ts": "2026-12-01T09:30:00", "rows": {NOWHERE: _trigger(NOWHERE)}}
+    p.save()
+    sl.clear_cache()
+    _offline(monkeypatch)
+    body = _client().get("/positions").text
+    assert "Owner&#39;s picks" in body           # the group took the typed label
+    handlers = re.findall(r'onsubmit="([^"]*)"', body)
+    exits = [h for h in handlers if "dataset.confirm" in h]
+    assert len(exits) == 1                       # one named name -> one button
+    for h in handlers:
+        assert "picks" not in h and "Owner" not in h, h
+    assert ('data-confirm="Square off the 1 named Owner&#39;s picks holding(s) '
+            'at live prices?"') in body
