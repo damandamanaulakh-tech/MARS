@@ -390,9 +390,9 @@ def check_all(trades: Iterable) -> dict:
     return {"rows": rows, "flagged": flagged, "counts": counts, "total": len(rows)}
 
 
-def losing_intraday(trades: Iterable) -> dict:
-    """The owner's review list: closed Intraday trades with a net loss, worst
-    first; the worst half marked (their "50% of negative"). Nothing removed."""
+def _intraday_split(trades: Iterable):
+    """(all closed Intraday trades with a net result, the losing ones worst
+    first). The one place both the review list and the owner's removal read."""
     from .trade_performance import segment_of
     all_intraday, losers = [], []
     for t in trades:
@@ -408,7 +408,25 @@ def losing_intraday(trades: Iterable) -> dict:
         if net < 0:
             losers.append(t)
     losers.sort(key=lambda t: float(t.net_pnl))
-    half = (len(losers) + 1) // 2           # the worst half, rounded up
+    return all_intraday, losers
+
+
+def worst_half_losers(trades: Iterable) -> list:
+    """The worst half (rounded up) of the losing closed Intraday trades — the
+    rows the review list marks "worst half" (owner order 2026-12-01: "50% of
+    negative ... lose only, not even profit one")."""
+    _all, losers = _intraday_split(trades)
+    return losers[:(len(losers) + 1) // 2]
+
+
+def losing_intraday(trades: Iterable, removed: dict | None = None) -> dict:
+    """The owner's review list: closed Intraday trades with a net loss, worst
+    first; the worst half marked (their "50% of negative"). Once the owner's
+    removal of that half has run (`removed`, stored with the removal policy),
+    what remains is listed without a new "worst half" mark, so the page never
+    points at a second half to remove."""
+    all_intraday, losers = _intraday_split(trades)
+    half = 0 if removed else (len(losers) + 1) // 2   # the worst half, rounded up
     rows = []
     for i, t in enumerate(losers):
         chk = check_trade(t)
@@ -439,4 +457,5 @@ def losing_intraday(trades: Iterable) -> dict:
         "worst_half_loss": sum(r["net_pnl"] for r in worst),
         "rest_loss": total_loss - sum(r["net_pnl"] for r in worst),
         "by_reason": sorted(((k, v[0], v[1]) for k, v in by_reason.items()), key=lambda x: x[2]),
+        "removed": removed or None,
     }

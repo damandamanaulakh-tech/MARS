@@ -61,6 +61,9 @@
           <span class="hidden lg:inline truncate" data-welcome-ribbon="1">Welcome to Sourceborn &mdash; <span class="text-ink normal-case tracking-normal font-bold">{{ display_name(request, user) }}</span></span>
         </span>
         <span class="flex items-center gap-3 lg:gap-5 shrink-0">
+          {#- Owner order 2026-12-01: the market state, small, on every page
+              (Nifty against its own 200-day line as the engine last read it). -#}
+          {% set _ms = market_state() %}{% if _ms %}<span class="normal-case tracking-normal text-ink-faint whitespace-nowrap" data-market-state="{{ _ms }}" title="Market state: Nifty against its own 200-day line as the engine last read it — where the index is, not a forecast"><span class="hidden sm:inline">Market </span>{{ _ms }}</span>{% endif %}
           {% if request.session.get('upstox_token') %}
           <span class="flex items-center gap-2 normal-case tracking-normal text-emerald-700 font-medium">
             <span class="inline-block w-2 h-2 rounded-full bg-emerald-500"></span>

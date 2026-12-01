@@ -525,7 +525,10 @@ def _run_trade_check(p, db, total: int) -> dict:
             archive_note = f"archived trades could not be read ({type(e).__name__})"
     trades = older + list(p.trades)
     try:
-        return {"rules": erc.check_all(trades), "intraday": erc.losing_intraday(trades),
+        removed = ((getattr(p, "closed_history_policy", None) or {})
+                   .get("intraday_worst_half_removed"))
+        return {"rules": erc.check_all(trades),
+                "intraday": erc.losing_intraday(trades, removed=removed),
                 "n_archived": len(older), "archive_note": archive_note, "error": None}
     except Exception as e:                          # noqa: BLE001
         log.exception("trade check failed: %s", e)

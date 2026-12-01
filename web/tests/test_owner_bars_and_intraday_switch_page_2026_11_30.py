@@ -75,7 +75,11 @@ def test_no_screen_prints_a_freed_segment_as_zero_or_none():
     assert "data-den-no-bar" in den            # the sandbox says "no bar"
     assert ">no bar<" in den
     dash = c.get("/").text
-    assert "no total-capital bar" in dash       # the fund card explains its dash
+    # Owner order 2026-12-01: the Share and Free columns left the Dashboard's
+    # segment table, so there is no share dash to explain there any more -
+    # pin that neither column (nor a "0% / Rs 0" share reading) comes back.
+    seg = dash.split('data-fund-segments="1"')[1].split("</thead>")[0]
+    assert ">Share<" not in seg and ">Free<" not in seg
     risk = c.get("/risk").text
     card = risk.split("category_budget_marker")[1].split("IFR OVERLAY")[0]
     assert card.count("data-no-bar=") == 4

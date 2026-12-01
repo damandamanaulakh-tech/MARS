@@ -663,6 +663,159 @@ def _migrate_intraday_buying_off(cfg, p) -> bool:
     return True
 
 
+BOOK_TRUE_UP_MARKER = "book_true_up_2026_12_01"
+BOOK_TRUE_UP_SELECTION = "book_true_up_2026_12_01_selection"
+BOOK_TRUE_UP_MAX_SHARE = 0.10        # refuse a correction above 10% of capital
+# The order was given on 1 Dec 2026; only trades closed by its end (IST) are
+# chosen from. The engine's dates are naive UTC: 23:59:59 IST = 18:29:59 UTC.
+BOOK_TRUE_UP_EXIT_CUTOFF_UTC = datetime(2026, 12, 1, 18, 29, 59)
+
+
+def _migrate_book_true_up(cfg, p) -> dict | None:
+    """OWNER ORDER 2026-12-01 (night), verbatim: shown where the Rs 6.77 L of
+    listed profit went - "Result of 335 older closed trades taken off the list
+    on 20 Nov ... about -9,34,000 / Buy charges already paid on positions
+    still open about -55,000 ... it should not exist anywhere either in app or
+    anywhere, remove that all, just do plz and current intrday i said 50% from
+    booked and lose only not even profit one" - and, the same night, "no rules
+    for money and buying selling or anything change".
+
+    ONE TIME, on the first boot of this build that has its database:
+      1. the worst half (rounded up) of the LOSING closed Intraday trades
+         closed by the end of 1 Dec IST leaves the book: exactly the rows the
+         Trade check marked "worst half" (profitable trades are not touched).
+         The selection is stored and read back FIRST; a retry reuses it, so it
+         can never take a second "worst half";
+      2. the buy charges already paid on positions still open move to the
+         sale (flagged unpaid, so fees.prepare_exit takes them at the sale,
+         inside that trade's Booked P&L) - the mechanism older holdings
+         already use. New buys are NOT changed;
+      3. cash is set so that Total now = capital + Booked P&L of the listed
+         closed trades + Open P&L: cash = capital + sum(net P&L of the listed
+         trades) - sum(qty x entry price of the open positions) - the same
+         three expressions the dashboard uses. This takes out the result of
+         the 335 trades removed on 20 Nov, the removed Intraday losses and
+         the paid charges in one step that gives the same answer if repeated;
+      4. today's loss-halt start point and the drawdown peak move by the same
+         amount (trade_audit.shift_baselines, the sync_capital rule), so the
+         correction never reads as a trading gain or loss.
+    Order of writes: selection -> book (saved and read back) -> removal policy
+    (written and read back) -> marker. Each failure stops there; the next boot
+    repeats the same result. Journal lines are kept (the owner's append-only
+    rule). No buying, selling, sizing or exit rule changes."""
+    import math
+    from datetime import datetime as _dt
+    from trading.history_retention import approved_ids, fingerprint, retain
+    from .exit_rule_check import worst_half_losers
+    from .trade_audit import shift_baselines
+    if not db.is_connected():
+        return None
+    migrations = db.load_settings(doc_id="migrations")
+    if migrations.get(BOOK_TRUE_UP_MARKER):
+        return None
+    sel = migrations.get(BOOK_TRUE_UP_SELECTION)
+    if not (isinstance(sel, dict) and isinstance(sel.get("fingerprints"), list)):
+        closed_by_order = [t for t in p.trades
+                           if isinstance(getattr(t, "exit_date", None), _dt)
+                           and t.exit_date <= BOOK_TRUE_UP_EXIT_CUTOFF_UTC]
+        picked = worst_half_losers(closed_by_order)
+        sel = {"at": _dt.utcnow().isoformat(),
+               "fingerprints": [fingerprint(t) for t in picked],
+               "n": len(picked),
+               "net_pnl": round(sum(float(t.net_pnl) for t in picked), 2)}
+        approved_ids({"version": 1, "removed_fingerprints": sel["fingerprints"]})
+        db.save_settings({BOOK_TRUE_UP_SELECTION: sel}, doc_id="migrations")
+        stored = db.load_settings(doc_id="migrations").get(BOOK_TRUE_UP_SELECTION) or {}
+        if stored.get("fingerprints") != sel["fingerprints"]:
+            log.warning("book true-up: selection not stored - retried next boot")
+            return None
+    chosen = set(sel["fingerprints"])
+
+    def _num(v):
+        x = float(v or 0.0)
+        if not math.isfinite(x):
+            raise ValueError("non-finite figure in the book")
+        return x
+
+    base = _num(getattr(p, "capital_base", 0.0)) or _num(cfg.starting_capital)
+    kept = [t for t in p.trades if fingerprint(t) not in chosen]
+    removed_now = [t for t in p.trades if fingerprint(t) in chosen]
+    booked = sum(_num(t.net_pnl) for t in kept)
+    invested = sum(_num(pos.qty) * _num(pos.entry_price) for pos in p.positions.values())
+    moved = sum(_num(o.get("remaining_fee"))
+                for pos in p.positions.values()
+                for o in ((getattr(pos, "cost_basis", None) or {}).get("orders") or [])
+                if o.get("cash_paid"))
+    cash_before = _num(p.cash)
+    target = round(base + booked - invested, 2)
+    adjustment = round(target - cash_before, 2)
+    if target < 0 or abs(adjustment) > BOOK_TRUE_UP_MAX_SHARE * base:
+        log.error("book true-up refused: cash %.2f -> %.2f is outside the bound",
+                  cash_before, target)
+        return None
+
+    changed = bool(removed_now) or abs(adjustment) >= 0.01 or moved > 0
+    rec = {
+        "at": _dt.utcnow().isoformat(),
+        "cash_before": round(cash_before, 2), "cash_after": target,
+        "adjustment": adjustment,
+        "intraday_removed": len(removed_now),
+        "intraday_removed_loss": round(sum(_num(t.net_pnl) for t in removed_now), 2),
+        "charges_moved_to_sale": round(moved, 2),
+        "listed_booked": round(booked, 2), "invested": round(invested, 2),
+        "capital": base,
+    }
+    # what the cash gives back for the older removed trades and anything else
+    # the listed trades do not explain (positive = credited)
+    rec["older_removed_and_other"] = round(
+        adjustment + rec["intraday_removed_loss"] - rec["charges_moved_to_sale"], 2)
+    if changed:
+        p.trades = kept
+        for pos in p.positions.values():
+            for o in ((getattr(pos, "cost_basis", None) or {}).get("orders") or []):
+                if o.get("cash_paid"):
+                    o["cash_paid"] = False
+        p.cash = target
+        rec["baselines_moved"] = shift_baselines(p, adjustment, _dt.utcnow())
+        p.decision_journal.append({
+            "ts": rec["at"], "action": "OWNER_BOOK_TRUE_UP", **rec,
+            "source": "owner order 2026-12-01, applied once at start-up",
+            "why": ("Owner order of 1 December: results the Closed Trades list "
+                    "does not show must not stay in the cash. The worst half of "
+                    "the losing Intraday trades left the list; the 335 trades "
+                    "removed on 20 Nov, those Intraday losses and the buy charges "
+                    "already paid on open positions are taken out of the cash "
+                    "(those charges are taken at the sale instead, inside that "
+                    "trade's result). Total now = capital + Booked P&L + Open "
+                    "P&L. No buying, selling or sizing rule changed; journal "
+                    "lines are kept."),
+        })
+        if not p.save():
+            log.warning("book true-up applied in memory; save not confirmed - "
+                        "the next boot repeats the same result")
+            return None
+    doc = db.load_portfolio() or {}
+    if (abs(float(doc.get("cash", -1)) - target) > 0.01
+            or len(doc.get("trades") or []) != len(kept)):
+        log.warning("book true-up: read-back did not match - next boot repeats it")
+        return None
+    policy = dict(db.closed_history_policy() or {})
+    have = approved_ids(policy) if policy else set()
+    policy.update({
+        "version": 1,
+        "removed_fingerprints": sorted(have | chosen),
+        "intraday_worst_half_removed": {"at": sel["at"], "n": sel["n"],
+                                        "net_pnl": sel["net_pnl"]},
+    })
+    if not db.save_closed_history_policy(policy):
+        log.warning("book true-up: removal list not stored - retried next boot")
+        return None
+    p.closed_history_policy = policy
+    db.save_settings({BOOK_TRUE_UP_MARKER: rec}, doc_id="migrations")
+    log.info("book true-up done: cash %.2f -> %.2f", cash_before, target)
+    return rec
+
+
 PRE_MARS_MARKER = "archive_pre_mars_2026_09_15"
 
 
@@ -995,6 +1148,15 @@ def _bootstrap() -> None:
     # Owner order 2026-07-30: cash follows starting_capital (delta, journaled).
     if _PORTFOLIO.sync_capital(_CFG):
         _PORTFOLIO.save()
+
+    # OWNER ORDER 2026-12-01 (night): the book is trued up once - the results
+    # the Closed Trades list no longer shows leave the cash, and the worst half
+    # of the losing Intraday trades leaves the list. No rule changes. A failure
+    # changes nothing durable and is repeated at the next boot.
+    try:
+        _migrate_book_true_up(_CFG, _PORTFOLIO)
+    except Exception:
+        log.exception("book true-up not applied")
 
     # Policy C migration: re-snapshot every open position's stop/target from
     # its own mode's table (unknown / blank tags -> momentum preset).

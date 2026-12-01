@@ -111,15 +111,16 @@ def test_fund_block_renders_every_segment_without_the_total_row():
     assert "Ocean counts its own ticket" not in page
     assert "why_not_today_marker" not in page
     assert "no block recorded today" not in page
-    # the totals strip still carries the book's numbers once each
-    # "Allocated" renamed "Invested at buy price" (owner pick 2026-12-01).
-    for label in ("Capital", "Invested at buy price", "Reserved", "Used (now)", "Cash",
-                  "UNREALIZED P&amp;L"):
-        assert label in page, label
-    # the one-line summary, kept ONCE and enlarged inside the block
-    assert page.count('data-fund-summary-line="1"') == 1
-    assert "3 open positions" in page
-    # no live quote in this render -> the block says so, never "live"
+    # Owner order 2026-12-01: the strip reads Capital · Invested · Current
+    # value · Cash · Reserved (blocked) · Free to buy · Total now · Result
+    # since start · Open P&L; the heading line and the big summary line are
+    # gone. Reserved is real blocked cash now, not the old reserve-rule figure.
+    for tile in ("capital", "invested", "current", "cash", "reserved", "free",
+                 "total", "result", "open_pnl"):
+        assert page.count(f'data-fund-tile="{tile}"') == 1, tile
+    assert 'data-fund-summary-line' not in page
+    assert "Fund summary ·" not in page
+    # no live quote in this render -> the strip still says so, never "live"
     assert "entry marks — connect Upstox for live P&amp;L" in page
 
 
@@ -170,7 +171,8 @@ def test_a_loss_renders_red_and_a_gain_green():
     assert 'data-fund-segment="owner"' not in page
     assert "text-red-700" in _row(cb.MOMENTUM)
     assert "text-emerald-700" in _row("swing")
-    assert "live marks" in page
+    # all names live: the "live marks" note is gone (owner order 2026-12-01)
+    assert 'data-fund-marks' not in page
 
 
 # The zero-score-prints-as-zero pin that sat here read the dashboard's
@@ -179,11 +181,15 @@ def test_a_loss_renders_red_and_a_gain_green():
 # test_positions_owner_buy_500.py and test_positions_legend_2026_10_12.py.
 
 
-def test_market_state_is_labelled_as_a_reading_not_a_forecast():
+def test_the_headline_and_market_state_sentence_are_gone():
+    """Owner order 2026-12-01 ("Remove the whole line"): the big
+    "Rs X equity · N open positions · Market state" line and the sentence
+    under it left the dashboard."""
     with _Book():
         page = _render()
-    assert "Market state" in page
-    assert 'title="state reading, not a forecast"' in page
+    assert "Market state = Nifty against its own 200-day line" not in page
+    assert 'title="state reading, not a forecast"' not in page
+    assert 'data-fund-summary-line' not in page
 
 
 # ----------------------------------------------- item 30b/43: index strip

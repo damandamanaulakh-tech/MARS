@@ -297,7 +297,6 @@ def dashboard(request: Request):
             "upstox_notice": upstox_notice,
             "intraday_switch": _intraday_switch(
                 cfg, request.query_params.get("intraday")),
-            "scan_flags": (p.scan_matrix or {}).get("flags") or {},
             "filings": (p.filings or [])[:12],
             "active": "dashboard",
             # Owner item 30k: IST, formatted "%a, %d %b %Y · %H:%M IST"
