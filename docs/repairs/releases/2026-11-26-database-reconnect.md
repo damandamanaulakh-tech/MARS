@@ -5,6 +5,9 @@ NOT deployed.** The live process is still in the failed state described here
 at the last observation. Recovery of the live app needs an owner action
 (restart or deploy); see "Live recovery".
 
+**Update 1 Dec 2026: merged to main in e6634c8 (PR #234, 27 Nov 2026). Build af09504, which contains it, was seen serving on /healthz at 11:09 IST on 1 Dec (no commit id was read); no live observation of this repair itself is recorded yet.**
+
+
 ## Observed (live, read from outside; nothing was changed)
 
 | When (UTC, 26 Nov) | Source | Reading |
@@ -83,6 +86,9 @@ The running process has the old code, so it cannot reconnect. It must be
 restarted. **The recovery is a Render restart of the same build, not a merge
 of this pull request:** the pull request stays on its deployment hold until a
 save is acknowledged and the owner approves.
+
+**Update 1 Dec 2026: merged to main in e6634c8 (PR #234, 27 Nov 2026). Build af09504, which contains it, was seen serving on /healthz at 11:09 IST on 1 Dec (no commit id was read); no live observation of this repair itself is recorded yet.**
+
 
 Read from the baseline code (`dc50354`), not observed live:
 

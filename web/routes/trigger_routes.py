@@ -37,6 +37,37 @@ def _universe_names() -> list[str]:
         return []
 
 
+def _n_calibrated():
+    try:
+        from trading.triggers import CALIBRATION
+        return len(CALIBRATION)
+    except Exception:
+        return None
+
+
+def _danger_state() -> str:
+    """on / alerts / off — what a held-stock fire does today (row T7)."""
+    try:
+        from datetime import date
+        from trading import danger
+        cfg, p = state.cfg(), state.portfolio()
+        if not getattr(cfg, "danger_layer_enabled", False):
+            return "off"
+        return ("on" if danger.auto_mode_active(getattr(p, "danger_alerts_start", "") or "",
+                                                 date.today().isoformat()) else "alerts")
+    except Exception:
+        return "unknown"
+
+
+def _n_danger():
+    """How many tripwires the danger layer acts on (row T7, 2026-12-01)."""
+    try:
+        from trading import danger
+        return len(danger.VERIFIED)
+    except Exception:
+        return None
+
+
 def _pre_rise_note() -> dict:
     """The rule and its measured record, for both trigger pages."""
     try:
@@ -100,6 +131,9 @@ def triggers_page(request: Request):
             "n_external_pending": len(EXTERNAL_PENDING),
             "gate_rows": GATE_ROWS,
             "score_note": SCORE_NOTE,
+            "n_danger": _n_danger(),
+            "n_calibrated": _n_calibrated(),
+            "danger_state": _danger_state(),
             "pre_rise": _pre_rise_note(),
             "universe": _universe_names(),
             "detail": None,
@@ -194,6 +228,10 @@ def trigger_detail(request: Request, ticker: str):
             ext = None
         view = stock_view(df, asof=asof, ext=ext)
         from trading.triggers import CALIBRATION
+        # Row T7 (2026-12-01): the chip shows the ±10% run; a danger
+        # tripwire also carries the run the danger layer acts on, which can
+        # disagree (T12W_0085: REJECTED here, VERIFIED on the strict run).
+        from trading import danger
         by_family: dict[str, list[dict]] = {}
         for t in TRIGGERS:
             h = view["hits"].get(t.id)
@@ -206,6 +244,7 @@ def trigger_detail(request: Request, ticker: str):
                            else "FIRED" if h else "quiet"),
                 "needs": t.needs,
                 "cal": CALIBRATION.get(t.id),
+                "danger": danger.VERIFIED.get(t.id),
             })
         from trading.selection_sequence import STAGE_META, stage_for
         stage = stage_for(view["family_counts"],

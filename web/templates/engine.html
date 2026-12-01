@@ -54,17 +54,18 @@
 <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
 
   <!-- Everest -->
-  <div class="bg-white border border-line p-4 lg:p-6 {% if regime.everest_active %}border-2 border-emerald-500{% endif %}">
+  <div class="bg-white border border-line p-4 lg:p-6 {% if everest.active %}border-2 border-emerald-500{% endif %}">
     <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
       <div class="text-xs tracking-widest text-ink-faint uppercase">🏔️ EVEREST · Momentum / Breakout</div>
       <span class="px-3 py-1 text-xs font-bold tracking-widest uppercase whitespace-nowrap
-                   {% if regime.everest_active %}bg-emerald-500 text-white{% else %}bg-slate-200 text-slate-500{% endif %}">
-        {% if regime.everest_active %}ACTIVE{% else %}DORMANT{% endif %}
+                   {% if everest.active %}bg-emerald-500 text-white{% else %}bg-slate-200 text-slate-500{% endif %}">
+        {% if everest.active %}ACTIVE{% else %}DORMANT{% endif %}
       </span>
     </div>
-    <div class="mt-4 font-black text-2xl lg:text-3xl tabular-nums">
-      {{ "%.0f%%"|format(regime.sizing_multiplier_everest * 100) }} size
+    <div class="mt-4 font-black text-2xl lg:text-3xl" data-engine-everest-state>
+      {{ everest.text }}
     </div>
+    <div class="text-xs text-ink-faint mt-1">The other entry gates still apply · cash held back: {{ reserve_pct if reserve_pct is not none else 'DATA_NEEDED' }}{% if reserve_pct is not none %}%{% endif %} · trade size is not set by the regime</div>
     <div class="text-sm text-ink-faint mt-2">
       Buys momentum + breakout setups in trending markets.
     </div>
@@ -84,7 +85,7 @@
       </span>
     </div>
     <div class="mt-4 font-black text-2xl lg:text-3xl tabular-nums">
-      {% if ocean_enabled %}{{ "%.0f%%"|format(regime.sizing_multiplier_ocean * 100) }} size{% else %}0% size{% endif %}
+      {% if ocean_enabled %}Fixed ticket — size not set by the regime{% else %}Buys nothing (switch off){% endif %}
     </div>
     <div class="text-sm text-ink-faint mt-2">
       {% if ocean_enabled %}Buys deep-reversion setups after panic crashes.{% else %}

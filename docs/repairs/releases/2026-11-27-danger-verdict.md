@@ -5,6 +5,9 @@ deployed.** The deployment hold in
 [the intraday record](2026-11-26-intraday-pipeline.md) applies. **This is a
 money-path repair:** it changes which held positions the danger layer acts on.
 
+**Update 1 Dec 2026: merged to main in e6634c8 (PR #234, 27 Nov 2026). Build af09504, which contains it, was seen serving on /healthz at 11:09 IST on 1 Dec (no commit id was read); no live observation of this repair itself is recorded yet.**
+
+
 ## Owner decision
 
 27 November: "go", against the recommendation to take XR-060 next — the

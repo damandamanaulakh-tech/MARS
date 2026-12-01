@@ -109,7 +109,7 @@ def test_the_table_folds_and_every_stage_opens_into_code_branches(stored):
     html = _owner().get("/den").text
     seq = html[html.find('id="sequence"'):html.find("den_walk_form_marker")]
     assert "den_sequence_table_marker" in seq and "<details" in seq
-    assert "status as of <strong>2026-10-21</strong>" in seq
+    assert "status as of <strong>2026-12-01</strong>" in seq  # re-dated 2026-12-01 (rows Q1-Q13)
     w = _walk(html)
     assert len(STAGES) == 26 and "s17b" in STAGES
     for sid in STAGES:
@@ -314,7 +314,7 @@ def test_a_viewer_gets_403_and_never_stores_a_branch(stored, monkeypatch):
 
 def test_the_sequence_rows_this_batch_touched_say_what_changed():
     rows = {r["code"]: r for r in D._sequence()["rows"]}
-    assert D.SEQUENCE_STATUS_ASOF == "2026-10-21"
+    assert D.SEQUENCE_STATUS_ASOF == "2026-12-01"  # re-dated 2026-12-01 (rows Q1-Q13)
     assert "Upstox 10-year G-sec yield" in rows["13"]["where"]
     assert rows["13"]["status"] == "partly"                    # CPI / GDP / Brent not fed
     assert "normalised PAT on every route" in rows["11"]["where"]

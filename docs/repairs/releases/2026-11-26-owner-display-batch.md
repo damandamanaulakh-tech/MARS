@@ -5,6 +5,9 @@ deployment hold in [the intraday record](2026-11-26-intraday-pipeline.md)
 applies to this batch too. Display only: nothing here changes a score, gate,
 size, stop, target, cash balance or saved record.
 
+**Update 1 Dec 2026: merged to main in e6634c8 (PR #234, 27 Nov 2026). Build af09504, which contains it, was seen serving on /healthz at 11:09 IST on 1 Dec (no commit id was read); no live observation of this repair itself is recorded yet.**
+
+
 ## Owner request
 
 26 November, on the formula table: "Liquidity ₹5 crore 5-day turnover — but

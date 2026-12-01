@@ -20,10 +20,11 @@ def _mode_choices() -> list[tuple[str, str, str]]:
     """The mode cards, built from the live presets (truth pass 2026-10-15).
 
     The old literal cards had drifted from the 2026-09-10 horizon remap and
-    named bar sizes no scan uses: every category pass reads DAILY candles
-    (momentum 2 years, the other four 6 months — engine.scan_universe), the
-    hold is the preset's max_hold_days in calendar days, and the default
-    mode is momentum (config.Config.mode)."""
+    named bar sizes no scan uses. Momentum reads 2 years of daily bars and
+    short / swing / positional 6 months (engine.scan_universe); Intraday picks
+    its list from daily bars and scores today's completed 5-minute bars (row
+    S2, 2026-12-01). The hold is the preset's max_hold_days in calendar days,
+    and the default mode is momentum (config.Config.mode)."""
     from trading.modes import PRESETS
     from ..market_panels import hold_words
 
@@ -35,7 +36,9 @@ def _mode_choices() -> list[tuple[str, str, str]]:
         ("intraday", "Intraday",
          f"Same-day trades, squared off at "
          f"{PRESETS['intraday'].square_off_time or '15:25'} IST. "
-         f"Daily bars (6 months)."),
+         f"Picks its list from daily bars (the most-traded names), then "
+         f"scores completed 5-minute bars - the newest from today, the window "
+         f"reaching back into earlier sessions."),
         ("short", "Short-term",
          f"Holds {_hold('short')}. Daily bars (6 months). Target k×ATR."),
         ("swing", "Swing",
@@ -81,13 +84,13 @@ EDITABLE_FIELDS = [
     ("cash_reserve_pct",        "Cash Reserve %",          "Capital", "number", 0.5,  _RESERVE_HINT, True),
     ("position_size_value",     "Position Size (Rs)",      "Capital", "number", 1000, "Fixed Rs per new trade — used when Sizing Mode is 'fixed'", False),
     ("sizing_mode",             "Sizing Mode",             "Capital", "text",   None, "slab = LIVE (owner order 2026-09-10): score-driven size on a Rs 1.5 lakh floor · fixed = flat Position Size · half_kelly = Kelly with no slab", False),
-    ("kelly_fraction",          "Kelly Fraction",          "Capital", "number", 0.05, "0.5 = half-Kelly (75% of max growth, 12.5% halving risk). NEVER above 1.0", False),
+    ("kelly_fraction",          "Kelly Fraction",          "Capital", "number", 0.05, "The share of full Kelly that sizing uses — now {kelly_fraction}: if the assumed edge is right, it keeps {kelly_growth}% of the maximum growth with a {kelly_halving}% chance of ever halving the book. In slab sizing it sets the size above the {slab} minimum ticket. 0.5 would be half-Kelly. NEVER above 1.0", False),
     ("kelly_ic",                "Kelly IC (assumed edge)", "Capital", "number", 0.01, "Assumed information coefficient. Higher = bigger bets. 0.05 is realistic", False),
     ("kelly_max_pct",           "Kelly Max % per Position","Capital", "number", 0.5,  "Hard ceiling per name under Kelly sizing", True),
     ("max_position_pct",        "Max % per Position",      "Capital", "number", 0.5,  "Fallback sizing when Position Size (Rs) is 0", True),
     ("max_positions",           "Max Open Positions",      "Capital", "number", 1,    "Total positions at once", False),
     ("max_sector_positions",    "Max Positions per Sector","Capital", "number", 1,    "Diversification cap", False),
-    ("category_budgets_enabled","Category Cash Shares On (1/0)","Capital","number", 1,  "OWNER ORDER 2026-11-21: 1 = each of the six segments, including Ocean, spends only its own share of deployable capital. Unused shares stay as cash. 0 = one shared pot. Ocean keeps its ticket and slot limits. Usage on the Risk page", False),
+    ("category_budgets_enabled","Category Cash Shares On (1/0)","Capital","number", 1,  "OWNER ORDER 2026-11-21, narrowed 2026-11-30: 1 = only {capped_segments} carry a cash bar — each spends only its own share of deployable capital; every other segment has no bar and uses the cash that is left. Unused shares stay as cash. 0 = no bar for any segment (one shared pot). Ocean keeps its ticket and slot limits. Usage on the Risk page", False),
     ("budget_share_momentum",   "Momentum Cash Share %",   "Capital", "number", 1,    "INACTIVE since the owner's 2026-11-30 decision — this segment has NO total-capital bar and draws on whatever the book has left, so this number changes nothing. The number is kept so a bar can be put back — that is one code setting, not a field on this form, so ask for it. Was: share of deployable capital momentum may spend (owner pick: 30)", True),
     ("budget_share_intraday",   "Intraday Cash Share %",   "Capital", "number", 1,    "Owner pick: 10. ACTIVE — Intraday and Ocean are the only segments with a total-capital bar left (owner 2026-11-30). Returns to cash every day at the 15:25 square-off", True),
     ("budget_share_short",      "Short Cash Share %",      "Capital", "number", 1,    "INACTIVE since the owner's 2026-11-30 decision — this segment has NO total-capital bar and draws on whatever the book has left, so this number changes nothing. The number is kept so a bar can be put back — that is one code setting, not a field on this form, so ask for it. Was owner pick: 24", True),
@@ -109,7 +112,7 @@ EDITABLE_FIELDS = [
     ("breadth_block_high",      "Breadth Band High",       "Strategy","number", 0.01, "High edge of the no-buy band (measured 0.65). Above this breadth is healthy and entries are allowed", False),
     ("correction_brake_enabled","Correction Brake On (1/0)","Strategy","number", 1,   "0 = OWNER ORDER 2026-08-09: engine buys even when Nifty is below its 200DMA (correction). 1 = restore the old brake. Panic always blocks", False),
     ("rotation_auto_enabled",  "Auto Rotation On (1/0)",  "Strategy","number", 1,    "OWNER ORDER 2026-09-04: a position >=90% of the way to its target is SOLD at the scan to fund a pick THIS scan is buying, when cash is short for those picks, when the pick's category cash share is full (then only a holding of the same category is sold), or when cash is under 5% of the book. Only as many as needed; owner picks never rotated; no live quote = skipped", False),
-    ("danger_layer_enabled",   "Danger Layer On (1/0)",   "Strategy","number", 1,    "OWNER ORDER 2026-08-11: 12 calibration-VERIFIED tripwires (10 price + 2 sector/index panel) guard held names. 1 fire = the stop is raised to a leash below the live price, the WIDER of 2.5%, the position's own category stop and its own entry stop width (never loosened); 2+ fires = exit half. Sell side only. XR-060 REPAIRED 2026-11-27: all 10 price tripwires and both panel ones now count — before that only T12W_0079 and T12W_0096 could, because the other eight answer with a NumPy boolean the checker tested by identity. A tripwire whose own minimum history (70 bars) is not met abstains, and a name is acted on once a day", False),
+    ("danger_layer_enabled",   "Danger Layer On (1/0)",   "Strategy","number", 1,    "OWNER ORDER 2026-08-11: {danger_n} tripwires that passed calibration guard held names ({danger_price} price ones on the strict ±15% run, {danger_panel} sector/index panel ones on the ±10% run; the Triggers page chips show the ±10% run). 1 fire = the stop is raised to a leash below the live price, the WIDER of 2.5%, the position's own category stop and its own entry stop width (never loosened); 2+ fires = exit half. Sell side only. XR-060 REPAIRED 2026-11-27: all 10 price tripwires and both panel ones now count — before that only T12W_0079 and T12W_0096 could, because the other eight answer with a NumPy boolean the checker tested by identity. A tripwire whose own minimum history (70 bars) is not met abstains, and a name is acted on once a day", False),
     ("loss_halt_scope",         "Loss halt scope",         "Strategy", "text",   None, "OWNER ORDER 2026-10-21 ('Halt only the category that lost'). category = (default) the daily loss halt counts losing strategy exits PER CATEGORY: two losing momentum exits halt momentum for the day, the other four keep buying; limit per category = max(2, 10% of that category's open + lost today). book = the old rule, every category halted once the whole book's losers reach max(2, 10% of the book). Only these two words are accepted", False),
     ("measured_kelly_enabled", "Measured Kelly Check On (1/0)", "Strategy","number", 1, "AUDIT F-9, owner order 2026-10-02 ('write it'). 1 = the scan reads Kelly from your OWN closed strategy exits (never your sells, square-offs, kill switch or ladder): no measured edge = each new scan entry CAPPED at the Rs 1.5L minimum ticket, never refused (owner decision 2026-11-27, 'cap only, never block'); measured edge = each new trade capped at that size (never below the slab, never raised). Your BUY button and Buy Desk are never blocked. 0 = off. Reading on the Risk page. OWNER ORDER 2026-10-05 ('make it momentum only'): it counts MOMENTUM exits only and gates MOMENTUM buys only — intraday, short, swing, positional and Ocean are neither counted nor blocked.", False),
     ("measured_kelly_block_enabled", "Measured Kelly Veto On (1/0)", "Strategy","number", 1, "OWNER DECISION 2026-11-27, from an options card: 'Cap only, never block'. 0 = a reading with NO measured edge caps every new scan entry at the Rs 1.5L minimum ticket and the scan keeps buying, so the book can go on recording the exits the check needs. 1 = restores the 2026-10-02 veto: no measured edge means NO new scan entries in that pass. The veto had switched momentum off on a sample of NINE closed trades while the confidence ramp needs 300, so the book could not earn the record that would clear it. Either way your own BUY button and the Buy Desk are untouched, and the check can only cut a size, never raise one.", False),
@@ -187,8 +190,57 @@ def _trail_warning() -> dict | None:
     }
 
 
+def _hint_values(cfg) -> dict:
+    """Row S2 (2026-12-01): live numbers some hints print, read from the
+    running config at render (each on its own; DATA_NEEDED when unreadable)
+    so a hint can never describe last month's setting again."""
+    out = {}
+
+    def put(key, fn):
+        try:
+            out[key] = fn()
+        except Exception:
+            out[key] = "DATA_NEEDED"
+
+    def growth():
+        from trading.measured_kelly import growth_vs_ruin
+        return growth_vs_ruin(float(cfg.kelly_fraction))
+
+    def capped():
+        from trading import category_budget as cb
+        names = [cb.LABELS.get(c, c) for c in cb.capped_segments(cfg)]
+        return " and ".join(names) if names else "no segment"
+
+    put("kelly_fraction", lambda: f"{float(cfg.kelly_fraction):g}")
+    put("kelly_growth", lambda: f"{growth()['growth_kept_pct']:g}")
+    put("kelly_halving", lambda: f"{growth()['halving_risk_pct']:g}")
+    def slab():
+        from ..templating import inr
+        return "₹" + inr(float(cfg.position_slab_value))
+
+    def danger_counts():
+        from trading import danger
+        panel = sum(1 for v in danger.VERIFIED.values() if v.get("needs_panels"))
+        return len(danger.VERIFIED), len(danger.VERIFIED) - panel, panel
+
+    put("slab", slab)
+    put("danger_n", lambda: str(danger_counts()[0]))
+    put("danger_price", lambda: str(danger_counts()[1]))
+    put("danger_panel", lambda: str(danger_counts()[2]))
+    put("capped_segments", capped)
+    return out
+
+
+def _fill_hint(hint: str, values: dict) -> str:
+    out = str(hint or "")
+    for key, value in values.items():
+        out = out.replace("{" + key + "}", str(value))
+    return out
+
+
 def _grouped() -> dict[str, list[dict]]:
     cfg = state.cfg()
+    values = _hint_values(cfg)
     groups: dict[str, list[dict]] = {}
     for name, label, group, type_, step, hint, is_pct in EDITABLE_FIELDS:
         raw = getattr(cfg, name, None)
@@ -211,7 +263,7 @@ def _grouped() -> dict[str, list[dict]]:
             "value": display,
             "type": type_,
             "step": step,
-            "hint": hint,
+            "hint": _fill_hint(hint, values),
             "is_pct": is_pct,
         })
     return groups

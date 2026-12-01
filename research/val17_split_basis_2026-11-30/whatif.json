@@ -1,0 +1,266 @@
+[
+ {
+  "ticker": "TECHM.NS",
+  "bars": 1769,
+  "last_bar": "2026-11-27",
+  "price": 907.0,
+  "family": "earnings",
+  "no_bonus": {
+   "price": 907.0,
+   "base": 1481.96,
+   "low": 686.17,
+   "high": 2291.18,
+   "status": "OK",
+   "verdict": "insufficient",
+   "family": "earnings"
+  },
+  "A_full_history_adjusted": {
+   "price": 453.5,
+   "base": 1256.04,
+   "low": 343.08,
+   "high": 2291.18,
+   "status": "OK",
+   "verdict": "insufficient",
+   "family": "earnings"
+  },
+  "A_engine_buy_at_half": [
+   null,
+   "not_judged:insufficient",
+   null
+  ],
+  "B_only_last_bar_adjusted": {
+   "price": 453.5,
+   "base": 1481.96,
+   "low": 686.17,
+   "high": 2291.18,
+   "status": "OK",
+   "verdict": "insufficient",
+   "family": "earnings"
+  },
+  "B_engine_buy_at_half": [
+   null,
+   "not_judged:insufficient",
+   null
+  ]
+ },
+ {
+  "ticker": "NESTLEIND.NS",
+  "bars": 1769,
+  "last_bar": "2026-11-27",
+  "price": 1317.0,
+  "family": "earnings",
+  "no_bonus": {
+   "price": 1317.0,
+   "base": 1262.59,
+   "low": 937.39,
+   "high": 1723.62,
+   "status": "OK",
+   "verdict": "insufficient",
+   "family": "earnings"
+  },
+  "A_full_history_adjusted": {
+   "price": 658.5,
+   "base": 886.1,
+   "low": 620.62,
+   "high": 1104.78,
+   "status": "OK",
+   "verdict": "attractive",
+   "family": "earnings"
+  },
+  "A_engine_buy_at_half": [
+   886.1,
+   "judged",
+   34.56
+  ],
+  "B_only_last_bar_adjusted": {
+   "price": 658.5,
+   "base": 1262.59,
+   "low": 937.39,
+   "high": 1723.62,
+   "status": "OK",
+   "verdict": "insufficient",
+   "family": "earnings"
+  },
+  "B_engine_buy_at_half": [
+   null,
+   "not_judged:insufficient",
+   null
+  ]
+ },
+ {
+  "ticker": "TCS.NS",
+  "bars": 1769,
+  "last_bar": "2026-11-27",
+  "price": 2572.5,
+  "family": "earnings",
+  "no_bonus": {
+   "price": 2572.5,
+   "base": 4589.84,
+   "low": 3789.87,
+   "high": 5404.78,
+   "status": "OK",
+   "verdict": "attractive",
+   "family": "earnings"
+  },
+  "A_full_history_adjusted": {
+   "price": 1286.25,
+   "base": 3539.41,
+   "low": 1894.93,
+   "high": 5404.78,
+   "status": "OK",
+   "verdict": "insufficient",
+   "family": "earnings"
+  },
+  "A_engine_buy_at_half": [
+   null,
+   "not_judged:insufficient",
+   null
+  ],
+  "B_only_last_bar_adjusted": {
+   "price": 1286.25,
+   "base": 4589.84,
+   "low": 3789.87,
+   "high": 5404.78,
+   "status": "OK",
+   "verdict": "attractive",
+   "family": "earnings"
+  },
+  "B_engine_buy_at_half": [
+   4589.84,
+   "judged",
+   256.84
+  ]
+ },
+ {
+  "ticker": "SBIN.NS",
+  "bars": 1769,
+  "last_bar": "2026-11-27",
+  "price": 1123.9,
+  "family": "book",
+  "no_bonus": {
+   "price": 1123.9,
+   "base": 1144.24,
+   "low": 872.1,
+   "high": 1416.38,
+   "status": "OK",
+   "verdict": "watch",
+   "family": "book"
+  },
+  "A_full_history_adjusted": {
+   "price": 561.95,
+   "base": 1144.24,
+   "low": 872.1,
+   "high": 1416.38,
+   "status": "OK",
+   "verdict": "attractive",
+   "family": "book"
+  },
+  "A_engine_buy_at_half": [
+   1144.24,
+   "judged",
+   103.62
+  ],
+  "B_only_last_bar_adjusted": {
+   "price": 561.95,
+   "base": 1144.24,
+   "low": 872.1,
+   "high": 1416.38,
+   "status": "OK",
+   "verdict": "attractive",
+   "family": "book"
+  },
+  "B_engine_buy_at_half": [
+   1144.24,
+   "judged",
+   103.62
+  ]
+ },
+ {
+  "ticker": "ICICIBANK.NS",
+  "bars": 1769,
+  "last_bar": "2026-11-27",
+  "price": 1593.4,
+  "family": "book",
+  "no_bonus": {
+   "price": 1593.4,
+   "base": 1150.11,
+   "low": 876.66,
+   "high": 1423.55,
+   "status": "OK",
+   "verdict": "unattractive",
+   "family": "book"
+  },
+  "A_full_history_adjusted": {
+   "price": 796.7,
+   "base": 1150.11,
+   "low": 876.66,
+   "high": 1423.55,
+   "status": "OK",
+   "verdict": "attractive",
+   "family": "book"
+  },
+  "A_engine_buy_at_half": [
+   1150.11,
+   "judged",
+   44.36
+  ],
+  "B_only_last_bar_adjusted": {
+   "price": 796.7,
+   "base": 1150.11,
+   "low": 876.66,
+   "high": 1423.55,
+   "status": "OK",
+   "verdict": "attractive",
+   "family": "book"
+  },
+  "B_engine_buy_at_half": [
+   1150.11,
+   "judged",
+   44.36
+  ]
+ },
+ {
+  "ticker": "TRENT.NS",
+  "bars": 1769,
+  "last_bar": "2026-11-27",
+  "price": 3273.0,
+  "family": "ev_ebitda",
+  "no_bonus": {
+   "price": 3273.0,
+   "base": 2698.14,
+   "low": 2444.4,
+   "high": 2964.11,
+   "status": "OK",
+   "verdict": "unattractive",
+   "family": "ev_ebitda"
+  },
+  "A_full_history_adjusted": {
+   "price": 1636.5,
+   "base": 2698.14,
+   "low": 2444.4,
+   "high": 2964.11,
+   "status": "OK",
+   "verdict": "attractive",
+   "family": "ev_ebitda"
+  },
+  "A_engine_buy_at_half": [
+   2698.14,
+   "judged",
+   64.87
+  ],
+  "B_only_last_bar_adjusted": {
+   "price": 1636.5,
+   "base": 2698.14,
+   "low": 2444.4,
+   "high": 2964.11,
+   "status": "OK",
+   "verdict": "attractive",
+   "family": "ev_ebitda"
+  },
+  "B_engine_buy_at_half": [
+   2698.14,
+   "judged",
+   64.87
+  ]
+ }
+]

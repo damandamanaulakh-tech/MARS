@@ -168,7 +168,7 @@ def test_the_sequence_now_carries_the_chain_stages_dated_today():
     # and the status is re-dated (pinned in test_valuation_precompute_2026_10_21).
     assert rows["21"]["status"] == "exists"
     assert "valuation_exit" in rows["21"]["where"]
-    assert D.SEQUENCE_STATUS_ASOF == "2026-10-21"
+    assert D.SEQUENCE_STATUS_ASOF == "2026-12-01"  # re-dated 2026-12-01 (rows Q1-Q13)
 
 
 def test_names_to_show_orders_typed_then_targets_then_held(stored, monkeypatch):
