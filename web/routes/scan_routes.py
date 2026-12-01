@@ -224,6 +224,9 @@ def scan_view(request: Request, error: str | None = None):
             # same safety wrapper — a broken panel hides, the page renders.
             "sectors": mp.safe_panel(mp.sector_panel),
             "coverage": mp.safe_panel(mp.coverage_panel),
+            # Owner order 2026-12-01: the Structural flags card moved here from
+            # the Dashboard unchanged (same stored reading, same markup).
+            "scan_flags": (p.scan_matrix or {}).get("flags") or {},
         },
     )
 

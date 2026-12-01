@@ -384,6 +384,28 @@ def closed_history_policy() -> dict:
     approved_ids(policy)
     return policy
 
+def save_closed_history_policy(policy: dict) -> bool:
+    """Write the owner's closed-history removal policy (owner order
+    2026-12-01: the worst half of the losing Intraday trades joins the 20 Nov
+    removals) and READ IT BACK. True only when the stored policy now holds
+    every fingerprint given. The policy is validated before it is written."""
+    if not _CONNECTED or _DB is None:
+        return False
+    from trading.history_retention import approved_ids
+    wanted = approved_ids(policy)          # raises on a malformed policy
+    try:
+        with bounded('closed-history policy write'):
+            ack = _DB.settings.update_one({'_id': 'closed_history_retention'},
+                                          {'$set': {'policy': policy}}, upsert=True)
+        if ack.acknowledged is not True:
+            return False
+        return wanted <= approved_ids(closed_history_policy())
+    except Exception as exc:
+        note_link_failure(exc, "closed-history policy write")
+        log.warning("closed-history policy write failed: %s", exc)
+        return False
+
+
 def save_validation_event(event: dict) -> bool:
     """Append-only, acknowledged, idempotent outbox export; no ledger writes."""
     if not _CONNECTED or _DB is None:
@@ -1448,6 +1470,24 @@ def unset_settings_keys(keys: list, doc_id: str = "default") -> None:
         )
     except Exception as e:
         log.warning("Mongo unset_settings_keys failed: %s", e)
+
+
+def load_settings_strict(doc_id: str = "default") -> dict:
+    """Like load_settings, but a failed read RAISES instead of looking like an
+    empty document - for one-time steps where "absent" must mean absent
+    (owner book true-up 2026-12-01: a failed read must never pick a second
+    "worst half")."""
+    if not _CONNECTED or _DB is None:
+        raise RuntimeError("settings_unavailable")
+    try:
+        with bounded("settings read"):
+            doc = _DB.settings.find_one({"_id": doc_id})
+    except Exception as exc:
+        note_link_failure(exc, "settings read")
+        raise
+    doc = dict(doc or {})
+    doc.pop("_id", None)
+    return doc
 
 
 def load_settings(doc_id: str = "default") -> dict:

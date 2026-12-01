@@ -14,6 +14,45 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **NIGHT 1→2 DEC (read first): PR #242 now CARRIES CODE (draft, NOT merged, head 356370b+;
+  title no longer [skip render]) = DISP-005 dashboard + BOOK-001 owner book true-up. Release record
+  docs/repairs/releases/2026-12-01-dashboard-money-and-book.md. Full local suite 4,368 passed, 0 failed.
+  Awaits the owner's "go".** Owner rule given mid-build, BINDING: **"no rules for money and buying
+  selling or anything change with dashboard changes, if u did, re do"** - so the reserve-at-boot
+  "fix the source" and buy-charges-at-sale-for-new-buys were BUILT AND REMOVED; never re-add them
+  as part of a screen change. Owner order (verbatim) on where the ₹6.77 L went: "it should not exist
+  anywhere ... remove that all, just do plz" + "current intrday i said 50% from booked and lose only
+  not even profit one" = BOOK-001: one-time start-up step `state._migrate_book_true_up` (worst half
+  of losing Intraday trades closed ≤ 1 Dec IST leaves the book; paid buy charges of orders ≤ 1 Dec
+  move to the sale; cash = capital + listed booked − open at cost − charges still paid; equity
+  history / risk_day_equity / dd_peak shifted; stamp `p.book_true_up` travels with the book (JSON +
+  Mongo); selection stored once; strict reads; refusals shown). Flags card: owner said "keep it as it
+  is only, just move ... under scan/watch list" = moved verbatim, NO formula change (the 1st-of-month
+  F1 quirk is left as is by that order). Market state = top-bar label. Reserved tile = real blocked
+  cash per risk.can_open (behaviour-tested), % read from the stored market state. LESSONS: a
+  `{% set eq %}` in dashboard.html shadowed the equity chart's `eq` (renamed fund_eq) - never reuse a
+  context name in a top-level set; the save wrapper trims the journal from the FRONT, so undo an
+  appended line by identity; `grep PWD log` matched "OWNER_PWD is not set" - grep "^PWD ".
+- **LATE 1 DEC (read first): MAIN = `faf32f5` = PR #241, LIVE 20:36:57 IST (`/healthz build_commit`).**
+  It carries the EXR-01..13 exit-audit records AND **DISP-004** (owner's 4-point message: P&L "not
+  matching", "funds allocated still holding the bar", "mostly stocks under unknown", "why some
+  trades huge, some 1.5 lac - no changes, just tell me"). Answered in words: (a) the two reconcile
+  lines DO balance; "Released today" = buy cost back to cash, not profit; the "other" line =
+  archived pre-15-Sep trades + buy charges on open positions; (b) "Allocated" = money spent on open
+  positions, no bar on the four segments; (d) size = slab Kelly m=0.29 on score-above-floor and
+  volatility, Rs 1.5 L floor, Rs 25 L cap, momentum capped at the minimum ticket by cap-only Kelly
+  since 30 Nov, IFR throttle, whole-share round-up, Ocean fixed ticket, Buy Desk / owner taps.
+  Owner then chose on cards: sectors **"Show only"** and fund table **"Rename 'Allocated'"**. BUILT:
+  `web/sector_labels.py` - app label first (unchanged), else NSE industry from
+  `data/sector_identity_snapshot.json` (749 names, 13 Nov) in the app's words (`NSE_TO_APP` =
+  the app map read back, test recomputes it), else Unknown with the reason; Positions row tile
+  (`· NSE` tag) + Event watch grouping + the owner-only sector-exit route use it.
+  **`cfg.sector_map` is never written - the 12-per-sector caps are unchanged.** Dashboard
+  "Allocated" -> "Invested at buy price". Independent review (3 readers + refuters, 8 findings, 3
+  survived): a hand-typed sector with an apostrophe broke the Event watch confirm() and SOLD WITH
+  NO DIALOG - fixed with `data-confirm` + `confirm(this.dataset.confirm)`; never put owner text
+  inside an inline script again. BSE scrip list: the classifier refused a fetch with browser
+  headers - do not retry it; ~30% of Unknown names stay Unknown (outside NSE's list).
 - **EVENING 1 DEC (read first): MAIN = `d6e0f96` = PR #240 (DISP-003 trade check), LIVE since
   18:54 IST (`/healthz build_commit` proved it). Before it: PR #239 (steps 5-6) merged 15:58 IST =
   `adfb1be`, LIVE 16:00 IST - so the two bullets below that say "build ID not on /healthz" and

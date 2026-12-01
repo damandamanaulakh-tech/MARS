@@ -134,7 +134,11 @@ def test_an_odd_stored_trade_never_breaks_the_block(tmp_path, damage):
     assert swing["closed"] == (0 if damage == "text_qty" else 1)
 
 
-def test_the_dashboard_prints_both_lines_and_the_segment_columns(tmp_path):
+def test_the_dashboard_prints_the_strip_the_columns_and_the_day_walk(tmp_path):
+    """Owner order 2026-12-01: the "Does it add up?" block is gone; the strip
+    reads Capital · Invested · Current value · Cash · Total now (= cash +
+    current value) · Result since start · Open P&L, and one line walks the
+    day's cash. The fund_summary arithmetic above is unchanged."""
     cfg, book, prices = _book(tmp_path)
     p = state.portfolio()
     saved = (dict(p.positions), list(p.trades), p.cash, p.capital_base)
@@ -146,22 +150,23 @@ def test_the_dashboard_prints_both_lines_and_the_segment_columns(tmp_path):
     finally:
         p.positions, p.trades, p.cash, p.capital_base = saved
     page = _text(html)
-    assert "fund_reconcile_marker" in html
-    assert "Does it add up?" in page and "yes — both lines end on the same rupee" in page
-    assert "NO — the two lines differ" not in page
-    assert "+ booked ₹5,450" in page and "+ open P&amp;L ₹10,000" in page
-    assert "Closed trades listed in the book: 3, net +₹3,500" in page
-    assert "the other +₹1,950 is older trades no longer listed here" in page
-    assert "₹5,000 released by 1 close(s), booked −₹1,000" in page
-    assert "1 listed trade(s), net +₹500 , carry no segment" in page
+    assert "fund_reconcile_marker" not in html and "Does it add up?" not in page
+    for label in ("Capital", "Invested", "Current value", "Cash", "Total now",
+                  "Result since start", "Open P&amp;L"):
+        assert label in page, label
+    # equity = cash + 1,10,000 = capital + 5,450 realised + 10,000 open
+    assert 'data-fund-tile="total"' in html and "₹5,00,15,450" in page
+    assert "+₹15,450" in page and "+₹10,000" in page
     assert 'data-fund-released="intraday">₹5,000' in html
     assert 'data-fund-booked="intraday">−₹1,000' in html
-    assert "Released today" in page and "Booked P&amp;L" in page
-    # a sign never separates from its rupee amount when the line wraps
-    assert '<span class="whitespace-nowrap">+₹3,500</span>' in html
+    assert "Released today" in page and "Booked P&amp;L" in page and "Bought today" in page
+    # the fixture's close has no stored cash credit (an older record), so the
+    # day-start cash is labelled approximate rather than presented as exact
+    assert 'data-fund-day-walk="1"' in html
+    assert "back from sales ₹4,000 (1)" in page and "(about)" in page
 
 
-def test_an_empty_book_says_nothing_closed_and_still_renders():
+def test_an_empty_book_still_renders_the_strip_and_a_zero_day_walk():
     p = state.portfolio()
     saved = (dict(p.positions), list(p.trades), p.cash, p.capital_base)
     try:
@@ -172,5 +177,6 @@ def test_an_empty_book_says_nothing_closed_and_still_renders():
     finally:
         p.positions, p.trades, p.cash, p.capital_base = saved
     page = _text(html)
-    assert "fund_reconcile_marker" in html and "no position closed" in page
-    assert "Closed trades listed in the book: 0, net +₹0 ." in page
+    assert "fund_reconcile_marker" not in html
+    assert "back from sales ₹0" in page and "spent on buys ₹0" in page
+    assert "(about)" not in page

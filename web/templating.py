@@ -59,6 +59,22 @@ def display_name(request: Request | None, user: dict | None) -> str:
 templates.env.globals["display_name"] = display_name
 
 
+def market_state() -> str:
+    """The market state the engine last stored (owner order 2026-12-01: shown
+    as a small label in the top bar of every page). Reads the in-memory book
+    only; never raises, never touches the network or the database."""
+    try:
+        from . import state
+        p = state._PORTFOLIO          # no bootstrap from a template
+        reg = str(getattr(p, "last_regime", "") or "").strip() if p is not None else ""
+        return reg.replace("_", " ").upper() if reg else ""
+    except Exception:
+        return ""
+
+
+templates.env.globals["market_state"] = market_state
+
+
 def inr(value: float, digits: int = 0) -> str:
     """Indian-grouping rupee formatter. 2_500_000 -> '25,00,000'."""
     if value is None:

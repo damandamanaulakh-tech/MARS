@@ -133,75 +133,89 @@
 </div>
 
 {% if fund %}
-<!-- FUND SUMMARY (owner item 30b): capital · invested at buy price (was "Allocated", renamed 2026-12-01) · reserved · used · cash ·
-     P&L, per segment and in total. Every number is the book's or the config's;
-     the marks label says whether P&L is live or at entry prices. -->
+{#- FUND SUMMARY. Owner order 2026-12-01 ("Lets first fix the dashboard"): no
+    heading line, no market-state sentence, no "Does it add up?" block; the strip
+    reads Capital · Invested · Current value · Cash · Total now (= Cash + Current
+    value) · Result since start · Open P&L. The Reserved tile went: the reserve is
+    a rule inside the total, not money (owner pick "Total now, no Reserved"). -#}
 {% set fund_up = fund.pnl >= 0 %}
+{% if book_true_up and book_true_up.state in ('pending', 'refused') %}
+<div class="border border-amber-300 bg-amber-50 text-amber-900 text-sm px-4 py-2 mb-3" data-book-true-up="{{ book_true_up.state }}">
+  Your book correction (1 Dec order) is {{ 'not applied yet' if book_true_up.state == 'pending' else 'refused' }}: {{ book_true_up.reason }}.
+</div>
+{% endif %}
+{% set res_up = fund.total_result >= 0 %}
 <div class="border border-line bg-white mb-6" data-fund-summary="fund_summary_marker">
-  <div class="px-4 lg:px-6 py-4 border-b border-line">
-    <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-      <div class="text-[10px] tracking-widest text-ink-faint uppercase">Fund summary · {{ fund.marks }}</div>
-      <div class="text-[10px] tracking-widest text-ink-faint uppercase">paper book · capital ₹{{ fund.capital | inr_lakh }}</div>
-    </div>
-    <!-- the one-line summary, kept ONCE, enlarged, coloured by the sign of P&L (items 30b, 12) -->
-    <p class="mt-2 font-black text-2xl lg:text-4xl tracking-tight tabular-nums {% if fund_up %}text-emerald-700{% else %}text-red-700{% endif %}" data-fund-summary-line="1">
-      ₹{{ fund.equity | inr_lakh }} equity &middot;
-      <a href="/positions" class="no-underline hover:underline" title="open the book">{{ fund.open }} open position{% if fund.open != 1 %}s{% endif %}</a> &middot;
-      <span title="state reading, not a forecast" class="cursor-help">
-        <span class="text-ink-faint text-sm lg:text-lg font-semibold tracking-widest uppercase align-middle">Market state</span>
-        {{ regime }}</span>
-    </p>
-    <div class="mt-1 text-xs text-ink-faint">Market state = Nifty against its own 200-day line as the engine last read it — a reading of where the index IS, never a forecast.</div>
-  </div>
-
   <!-- totals strip -->
-  <div class="px-4 lg:px-6 py-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-x-4 gap-y-3 text-sm border-b border-line">
-    <div>
+  <div class="px-4 lg:px-6 py-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 2xl:grid-cols-9 gap-x-4 gap-y-3 text-sm border-b border-line" data-fund-strip="1">
+    <div data-fund-tile="capital">
       <div class="text-[10px] tracking-widest text-ink-faint uppercase">Capital</div>
-      <div class="font-bold tabular-nums">₹{{ fund.capital | inr }}</div>
+      <div class="font-bold tabular-nums">₹{{ fund.base | inr }}</div>
     </div>
-    <div title="money spent buying the open positions (qty × buy price) — it returns to cash when they are sold; not a limit">
-      <div class="text-[10px] tracking-widest text-ink-faint uppercase">Invested at buy price</div>
+    <div data-fund-tile="invested">
+      <div class="text-[10px] tracking-widest text-ink-faint uppercase">Invested</div>
       <div class="font-bold tabular-nums">₹{{ fund.allocated | inr }}</div>
-      <div class="text-[10px] text-ink-faint">spent on open positions · back to cash when sold, not a limit</div>
     </div>
-    <div title="regime cash reserve = cfg.cash_reserve_pct × equity; ladder {{ fund.ladder }}">
-      <div class="text-[10px] tracking-widest text-ink-faint uppercase">Reserved</div>
-      <div class="font-bold tabular-nums">₹{{ fund.reserved | inr }}</div>
-      <div class="text-[10px] text-ink-faint">regime reserve {{ (fund.reserve_pct * 100) | round(0) | int }}% · ladder {{ fund.ladder }}</div>
-    </div>
-    <div title="the open positions at this page's marks">
-      <div class="text-[10px] tracking-widest text-ink-faint uppercase">Used (now)</div>
+    <div data-fund-tile="current">
+      <div class="text-[10px] tracking-widest text-ink-faint uppercase">Current value</div>
       <div class="font-bold tabular-nums">₹{{ fund.now | inr }}</div>
-      <div class="text-[10px] text-ink-faint">{{ fund.marks }}</div>
+      {% if fund.open and not fund.live %}<div class="text-[10px] text-amber-800" data-fund-marks="1">{{ fund.marks }}</div>{% endif %}
     </div>
-    <div>
+    <div data-fund-tile="cash">
       <div class="text-[10px] tracking-widest text-ink-faint uppercase">Cash</div>
       <div class="font-bold tabular-nums">₹{{ fund.cash | inr }}</div>
     </div>
-    <div>
-      <div class="text-[10px] tracking-widest text-ink-faint uppercase">UNREALIZED P&amp;L</div>
-      <div class="font-bold tabular-nums {% if fund_up %}text-emerald-700{% else %}text-red-700{% endif %}">{{ '+' if fund.pnl >= 0 }}₹{{ fund.pnl | inr }}</div>
+    {#- Owner order 2026-12-01: Reserved is real cash the buying limit keeps
+        unspent (blocked), Free to buy the rest; the two always add up to Cash. -#}
+    {% set hold = fund.hold %}
+    <div data-fund-tile="reserved" title="Cash the buying limit keeps unspent now: money in open positions (at cost) may not pass Total now × (100% − {{ '%.0f' % (hold.pct * 100) }}%). The % is the market-state rule every scan applies (bull extension or neutral 0%, correction 20%, panic 40%). Positions below their cost count at cost, so an open loss is blocked too.">
+      <div class="text-[10px] tracking-widest text-ink-faint uppercase">Reserved (blocked)</div>
+      <div class="font-bold tabular-nums {% if hold.blocked > 0 %}text-amber-800{% endif %}">₹{{ hold.blocked | inr }}</div>
+      <div class="text-[10px] text-ink-faint">{{ '%.0f' % (hold.pct * 100) }}% rule{% if hold.per_state %} · market state{% endif %}{% if hold.open_loss > 0 %} + open loss ₹{{ hold.open_loss | inr }}{% endif %}</div>
+    </div>
+    <div data-fund-tile="free" title="Cash new buys may still use under the limit (Reserved + Free to buy = Cash)">
+      <div class="text-[10px] tracking-widest text-ink-faint uppercase">Free to buy</div>
+      <div class="font-bold tabular-nums">₹{{ hold.free | inr }}</div>
+      {% if hold.short > 0 %}<div class="text-[10px] text-red-700" data-fund-short="1">short by ₹{{ hold.short | inr }} — no new buys</div>
+      {% elif hold.free < hold.min_ticket %}<div class="text-[10px] text-amber-800" data-fund-below-ticket="1">below the ₹{{ hold.min_ticket | inr }} minimum buy</div>{% endif %}
+    </div>
+    <div data-fund-tile="total" title="Cash + Current value">
+      <div class="text-[10px] tracking-widest text-ink-faint uppercase">Total now</div>
+      <div class="font-black tabular-nums">₹{{ fund.equity | inr }}</div>
+      <div class="text-[10px] text-ink-faint">cash + current value</div>
+    </div>
+    <div data-fund-tile="result">
+      <div class="text-[10px] tracking-widest text-ink-faint uppercase">Result since start</div>
+      <div class="font-bold tabular-nums {% if res_up %}text-emerald-700{% else %}text-red-700{% endif %}">{{ '+' if res_up else '−' }}₹{{ fund.total_result | abs | inr }}</div>
+      {% if fund.total_result_pct is not none %}<div class="text-[10px] tabular-nums {% if res_up %}text-emerald-700{% else %}text-red-700{% endif %}">{{ '%+.2f' % fund.total_result_pct }}%</div>{% endif %}
+      {#- Owner 2026-12-01 ("what kind of math is this"): every term of
+          Total now = Capital + Booked + Open - charges, on one line. -#}
+      {% set fund_eq = fund.equation %}
+      <div class="text-[10px] text-ink-faint tabular-nums leading-tight" data-fund-equation="1">= Booked {{ '+' if fund_eq.booked >= 0 else '−' }}₹{{ fund_eq.booked | abs | inr }} · Open {{ '+' if fund_eq.open >= 0 else '−' }}₹{{ fund_eq.open | abs | inr }}{% if fund_eq.charges >= 1 %} · buy charges on open positions −₹{{ fund_eq.charges | inr }}{% endif %}{% if fund_eq.other | abs >= 1 %} · other {{ '+' if fund_eq.other >= 0 else '−' }}₹{{ fund_eq.other | abs | inr }}{% endif %}</div>
+    </div>
+    <div data-fund-tile="open_pnl">
+      <div class="text-[10px] tracking-widest text-ink-faint uppercase">Open P&amp;L</div>
+      <div class="font-bold tabular-nums {% if fund_up %}text-emerald-700{% else %}text-red-700{% endif %}">{{ '+' if fund_up else '−' }}₹{{ fund.pnl | abs | inr }}</div>
       <div class="text-[10px] tabular-nums {% if fund_up %}text-emerald-700{% else %}text-red-700{% endif %}">
-        {% if fund.pnl_vs_capital is not none %}{{ '%+.2f' % fund.pnl_vs_capital }}% vs capital{% else %}— vs capital{% endif %}
-        · {% if fund.pnl_vs_cost is not none %}{{ '%+.2f' % fund.pnl_vs_cost }}% vs used{% else %}— vs used{% endif %}
+        {% if fund.pnl_vs_cost is not none %}{{ '%+.2f' % fund.pnl_vs_cost }}% vs invested{% else %}—{% endif %}
       </div>
     </div>
   </div>
 
-  <!-- per-segment table -->
+  <!-- per-segment table (owner order 2026-12-01: no Share / Free columns,
+       "Invested", "Current value", Booked P&L beside Current value, Bought today
+       beside Released today; Open P&L ₹ and % unchanged) -->
   <div class="overflow-x-auto">
   <table class="w-full text-sm" data-fund-segments="1">
     <thead class="text-[10px] tracking-widest text-ink-faint uppercase border-b border-line">
       <tr>
         <th class="text-left px-4 py-2 whitespace-nowrap">Segment</th>
-        <th class="text-right px-1.5 py-2 whitespace-nowrap" title="the category's share of the deployable capital (equity minus the regime reserve) — the number risk.can_open refuses on">Share</th>
-        <th class="text-right px-1.5 py-2 leading-tight" title="money spent buying this segment's open positions (qty × buy price) — it returns to the common cash when they are sold; not a limit or a reserve">Invested<br>(buy price)</th>
-        <th class="text-right px-1.5 py-2 leading-tight" title="this segment's positions at the page's marks">Used<br>(now)</th>
-        <th class="text-right px-1.5 py-2 whitespace-nowrap" title="share minus invested — what this segment may still spend; — = no limit applies">Free</th>
+        <th class="text-right px-1.5 py-2 whitespace-nowrap" title="money spent buying this segment's open positions (qty × buy price)">Invested</th>
+        <th class="text-right px-1.5 py-2 leading-tight" title="this segment's open positions at the page's prices">Current<br>value</th>
+        <th class="text-right px-1.5 py-2 leading-tight" title="net result of this segment's closed trades listed on Closed Trades, after every cost of both legs — already inside Cash. Trades taken off the list by your orders (20 Nov; the worst half of the losing Intraday trades, 1 Dec) are out of this figure and out of Cash.">Booked<br>P&amp;L</th>
         <th class="text-right px-1.5 py-2 whitespace-nowrap">Open</th>
-        <th class="text-right px-1.5 py-2 leading-tight" title="entry cost of this segment's positions closed today (IST) — money that came back to its free room today">Released<br>today</th>
-        <th class="text-right px-1.5 py-2 leading-tight" title="net result of this segment's closed trades listed in the book, after every cost of both legs">Booked<br>P&amp;L</th>
+        <th class="text-right px-1.5 py-2 leading-tight" title="buy cost of this segment's positions sold today (IST); it went back into the one common cash, with the profit or loss">Released<br>today</th>
+        <th class="text-right px-1.5 py-2 leading-tight" title="cost of this segment's buys today (IST), paid from the one common cash">Bought<br>today</th>
         <th class="text-right px-1.5 py-2 leading-tight" title="open positions at this page's marks, against their entry cost">Open<br>P&amp;L ₹</th>
         <th class="text-right px-4 py-2 leading-tight" title="open P&amp;L as a percentage of the money in use, and of the segment's share">Open P&amp;L %<br>used · share</th>
       </tr>
@@ -211,15 +225,13 @@
       {% set up = r.pnl >= 0 %}
       <tr class="border-b border-line/60 last:border-0" data-fund-segment="{{ r.category }}">
         <td class="px-4 py-2 font-semibold whitespace-nowrap">{{ r.label }}
-          {% if r.note %}<span class="text-[10px] font-normal text-ink-faint">· {{ r.note }}</span>{% endif %}
-          {% if r.full %}<span class="text-[10px] font-normal text-amber-700">· share full</span>{% endif %}{% if r.category == 'intraday' and intraday_switch and not intraday_switch.on %}<span class="text-[10px] font-normal text-amber-800" data-intraday-off-tag="1">· buying OFF</span>{% endif %}{% if r.over_limit %}<div class="text-[10px] font-normal text-amber-800">₹{{ r.over_limit|inr }} over limit · holdings retained</div>{% endif %}</td>
-        <td class="px-1.5 py-2 text-right tabular-nums whitespace-nowrap">{% if r.limit is not none %}<span title="₹{{ r.limit | inr }}">₹{{ r.limit | inr_lakh }}</span>{% if r.share is not none %} <span class="text-[10px] text-ink-faint">({{ (r.share * 100) | round(0) | int }}%)</span>{% endif %}{% else %}<span class="text-ink-faint" title="no budget applies">—</span>{% endif %}</td>
+          {% if r.category == 'intraday' and intraday_switch and not intraday_switch.on %}<span class="text-[10px] font-normal text-amber-800" data-intraday-off-tag="1">· buying OFF</span>{% endif %}{% if r.over_limit %}<div class="text-[10px] font-normal text-amber-800">₹{{ r.over_limit|inr }} over limit · holdings retained</div>{% endif %}</td>
         <td class="px-1.5 py-2 text-right tabular-nums whitespace-nowrap">₹{{ r.allocated | inr }}</td>
-        <td class="px-1.5 py-2 text-right tabular-nums whitespace-nowrap">₹{{ r.now | inr }}</td>
-        <td class="px-1.5 py-2 text-right tabular-nums whitespace-nowrap">{% if r.free is not none %}₹{{ r.free | inr }}{% else %}<span class="text-ink-faint">—</span>{% endif %}</td>
+        <td class="px-1.5 py-2 text-right tabular-nums whitespace-nowrap" data-fund-current="{{ r.category }}">₹{{ r.now | inr }}</td>
+        <td class="px-1.5 py-2 text-right tabular-nums whitespace-nowrap {% if r.closed %}{% if r.booked >= 0 %}text-emerald-700{% else %}text-red-700{% endif %}{% else %}text-ink-faint{% endif %}" data-fund-booked="{{ r.category }}">{% if r.closed %}{{ '+' if r.booked >= 0 else '−' }}₹{{ r.booked | abs | inr }} <span class="text-[10px] text-ink-faint">({{ r.closed }})</span>{% else %}—{% endif %}</td>
         <td class="px-1.5 py-2 text-right tabular-nums whitespace-nowrap">{{ r.open }}</td>
         <td class="px-1.5 py-2 text-right tabular-nums whitespace-nowrap" data-fund-released="{{ r.category }}">{% if r.closed_today %}₹{{ r.released_today | inr }} <span class="text-[10px] text-ink-faint">({{ r.closed_today }})</span>{% else %}<span class="text-ink-faint">—</span>{% endif %}</td>
-        <td class="px-1.5 py-2 text-right tabular-nums whitespace-nowrap {% if r.closed %}{% if r.booked >= 0 %}text-emerald-700{% else %}text-red-700{% endif %}{% else %}text-ink-faint{% endif %}" data-fund-booked="{{ r.category }}">{% if r.closed %}{{ '+' if r.booked >= 0 else '−' }}₹{{ r.booked | abs | inr }} <span class="text-[10px] text-ink-faint">({{ r.closed }})</span>{% else %}—{% endif %}</td>
+        <td class="px-1.5 py-2 text-right tabular-nums whitespace-nowrap" data-fund-bought="{{ r.category }}">{% if r.bought_today_n %}₹{{ r.bought_today | inr }} <span class="text-[10px] text-ink-faint">({{ r.bought_today_n }})</span>{% else %}<span class="text-ink-faint">—</span>{% endif %}</td>
         <td class="px-1.5 py-2 text-right tabular-nums font-semibold whitespace-nowrap {% if r.open %}{% if up %}text-emerald-700{% else %}text-red-700{% endif %}{% else %}text-ink-faint{% endif %}">{% if r.open %}{{ '+' if r.pnl >= 0 else '−' }}₹{{ r.pnl | abs | inr }}{% else %}—{% endif %}</td>
         <td class="px-4 py-2 text-right tabular-nums whitespace-nowrap {% if r.pnl_vs_cost is not none %}{% if up %}text-emerald-700{% else %}text-red-700{% endif %}{% else %}text-ink-faint{% endif %}" data-fund-pct="{{ r.category }}">{% if r.pnl_vs_cost is not none %}{{ '%+.2f' % r.pnl_vs_cost }}%{% else %}—{% endif %} <span class="text-[10px] text-ink-faint">· {% if r.pnl_vs_share is not none %}{{ '%+.2f' % r.pnl_vs_share }}%{% else %}—{% endif %}</span></td>
       </tr>
@@ -227,36 +239,17 @@
     </tbody>
   </table>
   </div>
-  {#- Owner order 2026-11-26: "its not adding the margin released in the total,
-      it should add the amount, and must match with each total". Two lines that
-      land on the same rupee, built from market_panels.fund_summary.reconcile. -#}
-  {% set rc = fund.reconcile %}
-  {% if rc %}
-  {% macro signed(v) %}<span class="whitespace-nowrap">{{ '+' if v >= 0 else '−' }}₹{{ v | abs | inr }}</span>{% endmacro %}
-  {% macro term(v, label) %}<span class="whitespace-nowrap">{{ '+' if v >= 0 else '−' }} {{ label }} ₹{{ v | abs | inr }}</span>{% endmacro %}
-  <div class="px-4 lg:px-6 py-3 border-t border-line text-sm" data-fund-reconcile="fund_reconcile_marker">
-    <div class="text-[10px] tracking-widest text-ink-faint uppercase mb-1">Does it add up? {% if rc.balances %}<span class="text-emerald-700">yes — both lines end on the same rupee</span>{% else %}<span class="text-red-700">NO — the two lines differ, tell support</span>{% endif %}</div>
-    <div class="grid grid-cols-1 xl:grid-cols-2 gap-x-8 gap-y-1 tabular-nums">
-      <div data-fund-reconcile-line="result"><span class="whitespace-nowrap">Capital ₹{{ rc.capital | inr }}</span>
-        {{ term(rc.realised, 'booked') }}
-        {{ term(rc.unrealised, 'open P&amp;L' | safe) }}
-        <span class="whitespace-nowrap">= <b>₹{{ rc.equity | inr }}</b></span></div>
-      <div data-fund-reconcile-line="where"><span class="whitespace-nowrap">Cash ₹{{ rc.cash | inr }}</span> <span class="whitespace-nowrap">+ used (now) ₹{{ rc.used_now | inr }}</span> <span class="whitespace-nowrap">= <b>₹{{ rc.equity | inr }}</b></span></div>
-    </div>
-    <div class="text-[11px] text-ink-faint mt-1">
-      Booked = every closed trade and every charge paid since the book was funded.
-      Closed trades listed in the book: {{ rc.listed_closed }}, net {{ signed(rc.listed_booked) }}{% if rc.other | abs >= 1 %};
-      the other {{ signed(rc.other) }} is older trades no longer listed here and charges already paid on positions still open{% endif %}.
-      {% if rc.unplaced.closed %}{{ rc.unplaced.closed }} listed trade(s), net {{ signed(rc.unplaced.booked) }}, carry no segment and sit in no row above. {% endif %}
-      Today: {% if rc.closed_today %}<span class="whitespace-nowrap">₹{{ rc.released_today | inr }}</span> released by {{ rc.closed_today }} close(s), booked {{ signed(rc.booked_today) }}{% else %}no position closed{% endif %}.
-      Result since funding: {{ signed(rc.total_result) }}{% if rc.total_result_pct is not none %} ({{ '%+.2f' % rc.total_result_pct }}%){% endif %}.
-    </div>
+  {#- Owner order 2026-12-01 ("if 56 lac is released, where is that amount"):
+      segments hold no cash of their own; the day's money walk, one line. -#}
+  {% set tr = fund.trail %}
+  <div class="px-4 lg:px-6 py-3 border-t border-line text-sm tabular-nums" data-fund-day-walk="1">
+    <span class="text-[10px] tracking-widest text-ink-faint uppercase mr-2">Today's cash</span>
+    <span class="whitespace-nowrap">Cash at start of day ₹{{ tr.start_cash | inr }}{% if not tr.exact %} (about){% endif %}</span>
+    <span class="whitespace-nowrap">+ back from sales ₹{{ tr.back | inr }}{% if tr.closes %} ({{ tr.closes }}){% endif %}</span>
+    <span class="whitespace-nowrap">− spent on buys ₹{{ tr.spent | inr }}{% if tr.bought_n %} ({{ tr.bought_n }}){% endif %}</span>
+    {% if tr.adjust %}<span class="whitespace-nowrap" data-fund-day-adjust="1">{{ '+' if tr.adjust >= 0 else '−' }} your book correction ₹{{ tr.adjust | abs | inr }}</span>{% endif %}
+    <span class="whitespace-nowrap">= <b>Cash now ₹{{ fund.cash | inr }}</b></span>
   </div>
-  {% endif %}
-  {#- The Total row, the shares footnote and the "why not today" block (item 32)
-      were removed on the owner's screenshot markup of 2026-10-12 ("that green
-      marked doesn't make sense, remove that"). The book totals stay in the strip
-      above; the engine's block lines still live in the journal (Reports CSV). -#}
 </div>
 {% endif %}
 
@@ -274,7 +267,7 @@
         {% if ix.live %}
         <div class="text-xl lg:text-2xl font-black tabular-nums mt-0.5">{{ ix.last | inr(2) }}</div>
         {% if ix.chg is not none %}
-        <div class="text-xs font-semibold tabular-nums mt-0.5 {% if good %}text-emerald-700{% else %}text-red-700{% endif %}">
+        <div class="text-xs font-semibold tabular-nums mt-0.5 {% if good %}text-emerald-700{% else %}text-red-700{% endif %}" title="change from {% if ix.vs %}the {{ ix.vs }} close{% else %}the previous session's close (as Upstox reports it){% endif %}" data-index-change="1">
           {{ '%+.2f' % ix.chg }} ({{ '%+.2f' % ix.pct }}%)
         </div>
         {% endif %}
@@ -293,9 +286,9 @@
       {% endif %}
     </div>
     <div class="text-[10px] mt-1.5 tabular-nums {% if ix.live %}text-ink-faint{% else %}text-amber-800{% endif %}">
-      {% if ix.live and ix.delayed and ix.connected %}connected · Upstox returned no tick just now (rate limit / outage) · ~1 min delayed public candle{% if ix.hist_asof %} · grey line to {{ ix.hist_asof }}{% endif %}
-      {% elif ix.live and ix.delayed %}~1 min delayed · Upstox public candle (login = real-time){% if ix.hist_asof %} · grey line to {{ ix.hist_asof }}{% endif %}
-      {% elif ix.live %}live · Upstox{% if ix.hist_asof %} · grey line = stored shape to {{ ix.hist_asof }}{% endif %}
+      {% if ix.live and ix.delayed and ix.connected %}connected · Upstox returned no tick just now (rate limit / outage) · ~1 min delayed public candle{% if ix.hist_asof %} · grey line = daily closes to {{ ix.hist_asof }}{% endif %}
+      {% elif ix.live and ix.delayed %}~1 min delayed · Upstox public candle (login = real-time){% if ix.hist_asof %} · grey line = daily closes to {{ ix.hist_asof }}{% endif %}
+      {% elif ix.live %}live · Upstox{% if ix.hist_asof %} · grey line = daily closes to {{ ix.hist_asof }}{% endif %}
       {% elif ix.connected %}connected · no quote returned right now (Upstox rate limit / outage) — not a login problem
       {% else %}<a href="/upstox/login" class="underline font-semibold">Reconnect Upstox</a> for the live level{% endif %}
     </div>
@@ -310,7 +303,7 @@
 <div class="bg-white border border-line mb-6" data-market-gap="market_gap_marker">
   <div class="px-4 lg:px-6 py-3 border-b border-line flex flex-wrap items-baseline justify-between gap-2">
     <div class="font-bold">Market vs stocks</div>
-    <div class="text-xs {% if market_gap.stale %}text-amber-700{% else %}text-ink-faint{% endif %}">daily closes to {{ market_gap.asof }}{% if market_gap.stale %} — {% if market_gap.age_days is not none %}{{ market_gap.age_days }} days old{% else %}date unreadable{% endif %}, read with care{% endif %} · describes what happened, not a forecast</div>
+    <div class="text-xs {% if market_gap.stale %}text-amber-700{% else %}text-ink-faint{% endif %}">closes to {{ market_gap.asof_label or market_gap.asof }} — the last completed session the scan read{% if market_gap.stale %} — {% if market_gap.age_days is not none %}{{ market_gap.age_days }} days old{% else %}date unreadable{% endif %}, read with care{% endif %} · describes what happened, not a forecast</div>
   </div>
   <div class="px-4 lg:px-6 py-3 text-sm">
     {% set h = market_gap.headline %}
@@ -683,22 +676,8 @@
 </div>
 {% endif %}
 
-{% if scan_flags and (scan_flags.cascade or scan_flags.compressed_sectors or scan_flags.f1_held) %}
-<div class="border border-line bg-white mb-6">
-  <div class="px-4 lg:px-6 py-3 border-b border-line text-xs tracking-widest text-ink-faint uppercase">🚩 Structural flags — context only, never a gate</div>
-  <div class="px-4 lg:px-6 py-4 flex flex-wrap gap-2">
-    {% for c in scan_flags.cascade %}
-    <span class="text-xs border border-red-300 text-red-700 px-3 py-1.5 tracking-wide" title="fell ≥5% today — check: company news or market-wide day?">⚠ {{ c.ticker | replace('.NS','') }} {{ c.day_pct }}% today</span>
-    {% endfor %}
-    {% for sct in scan_flags.compressed_sectors %}
-    <span class="text-xs border border-amber-300 text-amber-700 px-3 py-1.5 tracking-wide" title="{{ sct.n }} scanned names avg {{ sct.avg_off_high_pct }}% below own 252d highs">📉 {{ sct.sector }} rout {{ sct.avg_off_high_pct }}%</span>
-    {% endfor %}
-    {% for f in scan_flags.f1_held %}
-    <span class="text-xs border px-3 py-1.5 tracking-wide {% if f.confirmed %}border-emerald-300 text-emerald-700{% else %}border-line text-ink-faint{% endif %}" title="three rising monthly lows = turn confirmed">{{ '✓' if f.confirmed else '✗' }} {{ f.ticker | replace('.NS','') }} turn {{ 'confirmed' if f.confirmed else 'unconfirmed' }}</span>
-    {% endfor %}
-  </div>
-</div>
-{% endif %}
+{#- The Structural flags card moved unchanged to the Scan / Watchlist page
+    (owner order 2026-12-01). -#}
 
 {#- The Scan-coverage card and the Sector-moves strip moved to /scan (owner order
     2026-10-12, item 30i) — same markers, same copy, rendered from scan_routes. -#}

@@ -137,12 +137,20 @@ def index_strip(bars: int = 60) -> list[dict]:
                 if not isinstance(q, dict):
                     continue
                 lp = q.get("last_price")
-                ohlc = q.get("ohlc") if isinstance(q.get("ohlc"), dict) else {}
-                pc = ohlc.get("close")
+                # Owner 2026-12-01 ("+0.00" on all four cards): the quote's
+                # ohlc.close is the most recent close — after the bell it IS
+                # today's price, so last - close printed +0.00 every evening
+                # (and the wrong colour). Upstox's own net_change is the move
+                # from the previous session's close; with no net_change the
+                # stored close of exactly the previous session is used below.
+                nc = q.get("net_change")
                 if lp:
                     live[sym] = float(lp)
-                if pc:
-                    prev_close[sym] = float(pc)
+                    try:
+                        if nc is not None and float(nc) == float(nc):
+                            prev_close[sym] = float(lp) - float(nc)
+                    except (TypeError, ValueError):
+                        pass
         # No login, an expired token, OR a connected token Upstox refused a
         # tick for (rate limit, outage): the PUBLIC ~1-minute-delayed
         # intraday candle carries the number, labelled delayed on the card
@@ -162,6 +170,7 @@ def index_strip(bars: int = 60) -> list[dict]:
 
     hist = {}
     asof = None
+    stored_rows: dict = {}
     try:
         import pandas as pd
         cols = ["trade_date"] + [c for _l, c, _v, _s in _INDICES]
@@ -175,8 +184,16 @@ def index_strip(bars: int = 60) -> list[dict]:
         if not df.empty:
             asof = df["trade_date"].iloc[-1]
             hist = {c: df[c].dropna() for _l, c, _v, _s in _INDICES}
+            stored_rows = {pd.Timestamp(d).date(): r for d, r in
+                           zip(df["trade_date"], df.to_dict("records"))}
     except Exception as e:
         log.warning("index_strip history unavailable: %s", e)
+
+    # The session the price on the card belongs to, and the one before it:
+    # the stored close of EXACTLY that previous session is the fallback
+    # reference (never an older one — a two-day move is not a day move).
+    quote_day, prev_day = _price_sessions()
+    prev_row = stored_rows.get(prev_day) if prev_day else None
 
     out = []
     for label, col, is_vix, sym in _INDICES:
@@ -188,6 +205,12 @@ def index_strip(bars: int = 60) -> list[dict]:
         # close produces a nonsense "day move" (+4.4% etc.) — the same class of
         # error the owner caught. No true previous close => no change shown.
         prev = prev_close.get(sym)
+        if prev is None and prev_row is not None:
+            try:
+                v = float(prev_row.get(col))
+                prev = v if v == v and v > 0 else None
+            except (TypeError, ValueError):
+                prev = None
         chg = (last - prev) if (is_live and prev) else None
         pct = (chg / prev * 100) if (chg is not None and prev) else None
 
@@ -214,9 +237,42 @@ def index_strip(bars: int = 60) -> list[dict]:
             "up": bool(chg is not None and chg >= 0),
             "invert": is_vix,                   # VIX up = risk up = red
             "points": pts, "high": hi, "low": lo,
-            "hist_asof": asof.strftime("%d %b %Y") if asof is not None else None,
+            "hist_asof": asof.strftime("%a %d %b %Y") if asof is not None else None,
+            # which close the day change is measured from (shown on hover)
+            "vs": (prev_day.strftime("%a %d %b")
+                   if (chg is not None and prev_day and sym not in prev_close) else None),
         })
     return out
+
+
+def _price_sessions(now=None):
+    """(quote_day, prev_day) in IST. Before 09:15 or on a holiday the price on
+    the card is the last session's close, so that session is the quote day;
+    from 09:15 on a trading day it is today. prev_day is the trading session
+    before quote_day. Either is None when the calendar cannot say."""
+    from datetime import timedelta
+    try:
+        from trading import calendars as cal
+        from .clock import ist_now
+        now = now or ist_now()
+        d = now.date()
+        open_today = cal.is_trading_day(d) and (now.hour, now.minute) >= (9, 15)
+        if not open_today:
+            d = d - timedelta(days=1)
+            for _ in range(15):
+                if cal.is_trading_day(d):
+                    break
+                d -= timedelta(days=1)
+            else:
+                return None, None
+        p = d - timedelta(days=1)
+        for _ in range(15):
+            if cal.is_trading_day(p):
+                return d, p
+            p -= timedelta(days=1)
+        return d, None
+    except Exception:
+        return None, None
 
 
 def breadth_panel() -> Optional[dict]:
@@ -729,7 +785,11 @@ def market_gap_panel(p, today_iso: str = None) -> dict:
         "broad": "The typical stock is keeping pace with the index — a broad move.",
         "falling": "The index itself is down over this window.",
     }.get(headline["state"], "")
-    return {"rows": rows, "asof": asof, "age_days": age,
+    try:
+        asof_label = date.fromisoformat(asof).strftime("%a %d %b")
+    except ValueError:
+        asof_label = asof
+    return {"rows": rows, "asof": asof, "asof_label": asof_label, "age_days": age,
             "stale": age is None or age > 5,
             "headline": headline, "words": words,
             "narrow_gap": mg.NARROW_GAP_POINTS,
@@ -755,6 +815,114 @@ def watch_label(score, buy_floor, watch_floor) -> str:
     if s >= buy:
         return "cleared"
     return "watch" if s >= watch else ""
+
+
+def money_trail_today(p, today: str) -> dict:
+    """Today's (IST) money in and out of the common cash, from the book's own
+    records (owner order 2026-12-01). Display only.
+
+      back  = cash credited by today's closes (each closed trade's stored
+              cost_evidence["cash_credit"]: sale proceeds after charges);
+      spent = cash today's buys took: every buy order dated today on an open
+              position (qty x price + the buy charge paid at purchase), every
+              order dated today whose position was sold the same day (from
+              that trade's entry allocations, counted once per order), and a
+              holding entered by hand today (its value; no charge recorded);
+      by_cat = per segment, the buy cost (qty x price) and the number of buys.
+    `exact` is False when a close of today carries no cash_credit (an older
+    record), so the screen can say the day-start cash is approximate."""
+    from trading import category_budget as cb
+    from trading.measured_kelly import trade_category
+    from .clock import to_ist
+    by_cat: dict = {}
+    spent = 0.0
+    bought = 0.0
+    n_buys = 0
+    open_ids: set = set()
+
+    def _add(cat, cost, fee):
+        nonlocal spent, bought, n_buys
+        slot = by_cat.setdefault(cat, {"cost": 0.0, "n": 0})
+        slot["cost"] += cost
+        slot["n"] += 1
+        bought += cost
+        spent += cost + fee
+        n_buys += 1
+
+    for pos in list(getattr(p, "positions", {}).values()):
+        cat = cb.category_of(pos)
+        orders = ((getattr(pos, "cost_basis", None) or {}).get("orders") or [])
+        for o in orders:
+            if o.get("id"):
+                open_ids.add(o["id"])
+        try:
+            if not orders:
+                if to_ist(getattr(pos, "entry_date", None), "%Y-%m-%d") == today:
+                    _add(cat, float(pos.qty) * float(pos.entry_price), 0.0)
+                continue
+            for o in orders:
+                if str(o.get("date_ist") or "")[:10] != today:
+                    continue
+                fee = (float((o.get("fee") or {}).get("total") or 0.0)
+                       if o.get("cash_paid") else 0.0)
+                _add(cat, float(o.get("qty") or 0) * float(o.get("price") or 0.0), fee)
+        except (TypeError, ValueError):
+            continue
+
+    back = 0.0
+    exact = True
+    seen_orders: set = set()
+    for tr in list(getattr(p, "trades", []) or []):
+        try:
+            if to_ist(getattr(tr, "exit_date", None), "%Y-%m-%d") != today:
+                continue
+        except Exception:
+            continue
+        ev = getattr(tr, "cost_evidence", None) or {}
+        credit = ev.get("cash_credit")
+        try:
+            back += float(credit)
+        except (TypeError, ValueError):
+            exact = False
+            try:
+                back += float(tr.qty) * float(tr.exit_price) - float(getattr(tr, "costs", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                pass
+        cat = trade_category(tr)
+        for a in (ev.get("entry_allocations") or []):
+            oid = a.get("order_id")
+            if (str(a.get("entry_date_ist") or "")[:10] != today
+                    or oid in open_ids):
+                continue
+            try:
+                cost = float(a.get("qty") or 0) * float(tr.entry_price)
+                fee = (float(a.get("booked_allocation") or 0.0)
+                       if a.get("cash_paid_at_buy") else 0.0)
+            except (TypeError, ValueError):
+                continue
+            if oid in seen_orders:
+                # a later partial sale of the same order: its cost and charge
+                # still count, but it is not a second buy
+                slot = by_cat.setdefault(cat, {"cost": 0.0, "n": 0})
+                slot["cost"] += cost
+                bought += cost
+                spent += cost + fee
+                continue
+            seen_orders.add(oid)
+            _add(cat, cost, fee)
+    # the owner's one-time book correction (2026-12-01): a cash change that is
+    # neither a sale nor a buy, so the day line names it instead of hiding it
+    # read from the stamp the correction leaves on the book, which stays
+    # there (the journal in memory is trimmed through the day)
+    adjust = 0.0
+    stamp = getattr(p, "book_true_up", None) or {}
+    try:
+        if stamp.get("done") and to_ist(stamp.get("at"), "%Y-%m-%d") == today:
+            adjust = float(stamp.get("adjustment") or 0.0)
+    except (TypeError, ValueError):
+        adjust = 0.0
+    return {"by_cat": by_cat, "spent": spent, "bought": bought,
+            "bought_n": n_buys, "back": back, "exact": exact, "adjust": adjust}
 
 
 def fund_summary(p, cfg, prices: dict, live_count: int) -> dict:
@@ -831,6 +999,10 @@ def fund_summary(p, cfg, prices: dict, live_count: int) -> dict:
             slot["closed_today"] += 1
     _no_closes = {"booked": 0.0, "closed": 0, "released_today": 0.0,
                   "booked_today": 0.0, "closed_today": 0}
+    # Owner order 2026-12-01 ("if 56 lac is released, where is that amount"):
+    # the money trail of the day — what came back from sales into the ONE
+    # common cash pot, and what today's buys took out of it, per segment.
+    trail = money_trail_today(p, today)
 
     def _row(cat: str, label: str, limit, share, note: str = "") -> dict:
         mine = [x for x in positions if cb.category_of(x) == cat]
@@ -849,6 +1021,8 @@ def fund_summary(p, cfg, prices: dict, live_count: int) -> dict:
             "over_limit": (max(0.0, allocated - limit) if limit is not None else None),
             "full": (limit is not None and (limit - allocated) < min_open),
             **closed_by.get(cat, _no_closes),
+            "bought_today": trail["by_cat"].get(cat, {}).get("cost", 0.0),
+            "bought_today_n": trail["by_cat"].get(cat, {}).get("n", 0),
         }
 
     rows = []
@@ -917,8 +1091,65 @@ def fund_summary(p, cfg, prices: dict, live_count: int) -> dict:
         # owner can see both sides land on the same rupee
         "balances": abs((base + realised + pnl) - (cash + now_val)) < 0.5,
     }
+    # Owner order 2026-12-01 ("Reserved ... should block the amount and show
+    # there, not a placeholder"): the cash split the buying gate really makes.
+    # risk.can_open lets new buys run while the money in open positions at
+    # cost stays under Total now x (1 - reserve %), and never past the cash
+    # itself. Free to buy = what that leaves; Reserved = the rest of the cash.
+    # Display only: the same arithmetic as the gate, nothing here changes it.
+    # The % is the one the next scan applies: every scan sets it from the
+    # market state (risk_v2.dynamic_cash_reserve_pct). Read the same way here,
+    # so a restart's left-over number never shows as a placeholder.
+    regime = str(getattr(p, "last_regime", "") or "").strip()
+    if regime:
+        from trading.risk_v2 import dynamic_cash_reserve_pct
+        hold_pct = dynamic_cash_reserve_pct(regime, floor=0.0)
+    else:
+        hold_pct = reserve_pct
+    hold_cap = equity * (1.0 - hold_pct)
+    room = hold_cap - allocated
+    free_to_buy = max(0.0, min(cash, room))
+    blocked = cash - free_to_buy
+    hold = {
+        "pct": hold_pct,
+        "per_state": bool(regime),
+        "rule": hold_pct * equity,                 # what the % keeps back
+        # positions below their cost count at cost against the limit, so an
+        # open loss is blocked too (blocked = rule - open P&L when it binds)
+        "open_loss": (max(0.0, -pnl) if blocked > hold_pct * equity + 0.5 else 0.0),
+        "blocked": blocked,
+        "free": free_to_buy,
+        "short": max(0.0, -room),
+        "min_ticket": float(getattr(cfg, "position_slab_value", 0.0) or 0.0),
+    }
+    # The owner's equation, every term on screen (2026-12-01): Total now =
+    # Capital + Booked P&L (listed) + Open P&L - buy charges already paid on
+    # open positions (+ anything else, named, never hidden).
+    paid_open = 0.0
+    for pos in list(getattr(p, "positions", {}).values()):
+        for o in ((getattr(pos, "cost_basis", None) or {}).get("orders") or []):
+            if o.get("cash_paid"):
+                try:
+                    paid_open += float(o.get("remaining_fee") or 0.0)
+                except (TypeError, ValueError):
+                    pass
+    equation = {
+        "booked": listed_booked, "open": pnl, "charges": paid_open,
+        "other": total_result - (listed_booked + pnl - paid_open),
+    }
     return {
+        "hold": hold, "equation": equation,
         "capital": capital, "equity": equity, "cash": cash,
+        "base": base, "total_result": total_result,
+        "total_result_pct": ((total_result / base * 100) if base else None),
+        "trail": {
+            "back": trail["back"], "spent": trail["spent"],
+            "bought": trail["bought"], "bought_n": trail["bought_n"],
+            "closes": reconcile["closed_today"],
+            "adjust": trail["adjust"],
+            "start_cash": cash - trail["back"] + trail["spent"] - trail["adjust"],
+            "exact": trail["exact"],
+        },
         "reconcile": reconcile,
         "allocated": allocated, "now": now_val, "pnl": pnl,
         "pnl_vs_cost": ((pnl / allocated * 100) if allocated else None),

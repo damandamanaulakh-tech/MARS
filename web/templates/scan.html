@@ -166,6 +166,29 @@
 </script>
 {% endif %}
 
+{#- Owner pick 2026-12-01 ("Split it"): the cascade and sector-rout chips of the
+    old dashboard Structural-flags card. Display only — no buy, sell or size rule
+    reads them, and their cut-offs (-5%, -40%, 3 names) were never tested. -#}
+{#- Owner order 2026-12-01: the Structural flags card is kept exactly as it was
+    (no change to formula, rule or workflow) and moved from the Dashboard to
+    this Scan / Watchlist page. -#}
+{% if scan_flags and (scan_flags.cascade or scan_flags.compressed_sectors or scan_flags.f1_held) %}
+<div class="border border-line bg-white mb-6">
+  <div class="px-4 lg:px-6 py-3 border-b border-line text-xs tracking-widest text-ink-faint uppercase">🚩 Structural flags — context only, never a gate</div>
+  <div class="px-4 lg:px-6 py-4 flex flex-wrap gap-2">
+    {% for c in scan_flags.cascade %}
+    <span class="text-xs border border-red-300 text-red-700 px-3 py-1.5 tracking-wide" title="fell ≥5% today — check: company news or market-wide day?">⚠ {{ c.ticker | replace('.NS','') }} {{ c.day_pct }}% today</span>
+    {% endfor %}
+    {% for sct in scan_flags.compressed_sectors %}
+    <span class="text-xs border border-amber-300 text-amber-700 px-3 py-1.5 tracking-wide" title="{{ sct.n }} scanned names avg {{ sct.avg_off_high_pct }}% below own 252d highs">📉 {{ sct.sector }} rout {{ sct.avg_off_high_pct }}%</span>
+    {% endfor %}
+    {% for f in scan_flags.f1_held %}
+    <span class="text-xs border px-3 py-1.5 tracking-wide {% if f.confirmed %}border-emerald-300 text-emerald-700{% else %}border-line text-ink-faint{% endif %}" title="three rising monthly lows = turn confirmed">{{ '✓' if f.confirmed else '✗' }} {{ f.ticker | replace('.NS','') }} turn {{ 'confirmed' if f.confirmed else 'unconfirmed' }}</span>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
 {#- Owner order 2026-10-12 (item 30i): the Sector-moves strip and the Scan-coverage
     card MOVED here from the dashboard — same markers, same copy, the same
     market_panels functions behind the same safety wrapper (scan_routes). -#}
@@ -175,7 +198,7 @@
 <div class="border border-line bg-white mb-6"><!-- sector_strip_marker -->
   <div class="px-4 lg:px-6 py-4 border-b border-line flex flex-wrap items-center justify-between gap-2">
     <div class="font-bold">🧭 Sector moves <span class="text-xs font-normal text-ink-faint">worst first</span></div>
-    <div class="text-xs text-ink-faint">{{ sectors.n }} NSE sector indices · closes to {{ sectors.asof }}</div>
+    <div class="text-xs text-ink-faint">{{ sectors.n }} NSE sector indices · big number = the move on {{ sectors.asof }} (that day's close vs the session before)</div>
   </div>
   <div class="px-4 lg:px-6 py-4">
     <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
@@ -192,7 +215,8 @@
       {% endfor %}
     </div>
     <p class="text-xs text-ink-faint mt-3">
-      Stored daily closes from the public Upstox candle feed, refreshed before the scan and after the close.
+      Stored daily closes from the public Upstox candle feed. Upstox publishes each day's close late in the
+      evening, so the app asks before the scan, after the close and again every hour until 23:40 IST.
       A dash means that sector has only one stored day yet, not a flat market.
       Display only: nothing here buys, sells or moves a stop, and the calibrated sector tripwires
       keep their own equal-weight construction so their measured evidence still holds.

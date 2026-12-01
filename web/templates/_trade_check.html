@@ -15,7 +15,8 @@
   {% if li.n_losers %}
   <p class="text-sm mt-1" data-intraday-losers-summary>
     <b>{{ li.n_losers }} of {{ li.n_intraday }}</b> closed Intraday trades lost money: <b class="text-red-700">₹{{ (li.total_loss | abs) | inr }}</b> in total.
-    The worst half (<b>{{ li.n_worst_half }}</b> trade{{ '' if li.n_worst_half == 1 else 's' }}) lost <b>₹{{ (li.worst_half_loss | abs) | inr }}</b>; the other {{ li.n_losers - li.n_worst_half }} lost ₹{{ (li.rest_loss | abs) | inr }}.
+    {% if li.removed %}<span data-intraday-half-removed>The worst half you ordered removed ({{ li.removed.n }} trade{{ '' if li.removed.n == 1 else 's' }}, ₹{{ (li.removed.net_pnl | abs) | inr }} of losses) left the book on {{ (li.removed.done_at or li.removed.at) | ist('%d %b %Y') }}; these are the ones that remain.</span>
+    {% else %}The worst half (<b>{{ li.n_worst_half }}</b> trade{{ '' if li.n_worst_half == 1 else 's' }}) lost <b>₹{{ (li.worst_half_loss | abs) | inr }}</b>; the other {{ li.n_losers - li.n_worst_half }} lost ₹{{ (li.rest_loss | abs) | inr }}.{% endif %}
     {{ li.n_winners }} Intraday trade{{ '' if li.n_winners == 1 else 's' }} made money: +₹{{ li.won | inr }}.
   </p>
   <p class="text-xs text-ink-faint mt-1">By exit reason:

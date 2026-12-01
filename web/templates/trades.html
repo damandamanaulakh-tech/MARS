@@ -177,6 +177,7 @@
       <h2 class="font-bold text-lg">Win / loss by segment</h2>
       <p class="text-xs text-ink-soft mt-1">{{ performance.period_label }}{% if performance.window_start %} · {{ performance.window_start }} to {{ performance.window_end }} (IST, inclusive){% endif %} · {{ performance.total }} closed trades</p>
       <p class="text-xs text-ink-faint mt-1">{% if performance.first_exit %}Observed exits: {{ performance.first_exit }} to {{ performance.last_exit }} IST.{% else %}No recorded exits in this period.{% endif %} Updated {{ performance.asof }}.</p>
+      {% if intraday_removed %}<p class="text-xs text-amber-800 mt-1" data-intraday-removed-note>Intraday leaves out the worst half of its losing trades ({{ intraday_removed.n }}, ₹{{ (intraday_removed.net_pnl | abs) | inr }} of losses), removed on {{ (intraday_removed.done_at or intraday_removed.at) | ist('%d %b %Y') }} by your order — its record reads better than the trading was.</p>{% endif %}
     </div>
     <form method="get" action="/trades#segment-performance" class="flex items-end gap-2">
       {% if show_archive %}<input type="hidden" name="archive" value="1">{% endif %}

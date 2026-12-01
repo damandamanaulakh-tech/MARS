@@ -233,6 +233,14 @@ def start_if_enabled() -> None:
             day_of_week="mon-fri", hour=15, minute=35,
             id="eod_refresh",
         )
+        # Owner order 2026-12-01: Upstox posts the day's daily index/sector
+        # bar late in the evening; ask again hourly until it lands.
+        _SCHED.add_job(
+            _evening_close_refresh, "cron",
+            day_of_week="mon-fri", hour="16-23", minute=40,
+            id="evening_close_refresh", max_instances=1,
+            replace_existing=True,
+        )
         # OWNER ORDER 2026-09-10: price + exits + rotation every 30 minutes
         # inside the session. `minute="*/30"` over hours 9-15 gives 09:00,
         # 09:30, ... 15:30; the pass no-ops before 09:15 via is_market_open.
@@ -1887,6 +1895,57 @@ def _weekly_index_refresh() -> None:
                          f"Weekly index refresh crashed: {e}")
 
 
+def _evening_close_refresh() -> None:
+    """Owner order 2026-12-01 ("system says 30 Nov … why this glitch is not
+    going"): Upstox publishes each day's DAILY index and sector bar late in
+    the evening — measured 1 Dec: still absent at 21:35 IST — so the 15:35
+    refresh finds nothing and every chart read the day before until 09:20.
+    This asks again every hour 16:40-23:40 IST on a trading day, for the index
+    bars and the sector bars SEPARATELY, until today's are all stored. Official
+    daily bars only, through the same refresh functions; nothing provisional
+    is ever written.
+
+    A partial index row (one index posted, another not yet) is completed by
+    re-asking for today only and merging, never left as it is: the normal
+    refresh only asks for dates AFTER the newest stored row, so a partial row
+    would otherwise stay partial for good.
+
+    The index store feeds the T12W_0095 danger overlay; it only gets today's
+    official bar earlier, and the danger pass runs in session hours only.
+    """
+    from datetime import date as _date, timedelta as _td
+    from trading.calendars import is_trading_day
+    from .clock import ist_today_iso
+    if not is_trading_day():
+        return
+    from . import db
+    if not db.is_connected():
+        return
+    try:
+        from trading import data as tdata, data_refresh as dr
+        today = ist_today_iso()
+        cols = [f"{prefix}_close" for prefix in dr.INDEX_FIELDS.values()]
+        mine = [r for r in (dr.stored_index_rows() or [])[-5:]
+                if str(r.get("date") or "")[:10] == today]
+        if not mine:
+            _weekly_index_refresh()
+        elif any(mine[-1].get(c) in (None, "") for c in cols):
+            broker = tdata.history_broker()
+            before = (_date.fromisoformat(today) - _td(days=1)).isoformat()
+            fresh = [r for r in dr.fetch_index_tail(broker, before)
+                     if r.get("date") == today] if broker is not None else []
+            if fresh:
+                merged = {k: v for k, v in mine[-1].items() if k != "_id"}
+                merged.update(fresh[0])
+                db.save_index_rows([merged])
+        have = {str(r.get("sector")) for r in (db.load_sector_rows(since_iso=today) or [])
+                if str(r.get("date") or "")[:10] == today}
+        if len(have) < len(dr.SECTOR_INDEX_KEYS):
+            _sector_index_refresh()
+    except Exception:
+        log.exception("evening close refresh failed")
+
+
 def _sector_identity_refresh() -> None:
     from .sector_context import refresh
     result = refresh()
@@ -1898,7 +1957,8 @@ def _sector_index_refresh() -> None:
     Nifty IT fell 10% in six sessions and no screen in the app said so).
 
     Runs beside the index tail — before the 09:20 scans, at boot catch-up,
-    in the 15:35 EOD pass (so TODAY'S close lands today) and in the Friday
+    in the 15:35 EOD pass, hourly 16:40-23:40 until today's bar lands
+    (Upstox posts it late in the evening, 2026-12-01) and in the Friday
     block. Tokenless public candles; idempotent; quiet when already current.
 
     DISPLAY ONLY, deliberately. The calibration-VERIFIED danger tripwires
@@ -3862,8 +3922,10 @@ def _eod_refresh() -> None:
     # still it show old data"). The index tail refreshed DAILY, but only at
     # 09:20 — BEFORE the market opens — so it could only ever reach the
     # PREVIOUS day's close. Today's close waited until tomorrow morning, and
-    # Friday's until Monday. This post-close run is what actually makes the
-    # line current; the 09:20 run stays as the catch-up for a missed evening.
+    # Friday's until Monday. CORRECTION 2026-12-01: at 15:35 Upstox has
+    # normally NOT published today's daily bar yet (measured: still absent at
+    # 21:35 IST), so this run usually finds nothing; _evening_close_refresh
+    # asks again hourly until 23:40, and 09:20 stays the catch-up.
     # Isolated: a failed index pull must never cost the exit pass above.
     try:
         _weekly_index_refresh()
