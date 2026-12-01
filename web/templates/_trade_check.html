@@ -1,0 +1,87 @@
+{# Owner 1 Dec 2026: losing Intraday trades for review + every closed trade
+   checked against its own exit rule. Read-only; nothing here changes a trade. #}
+<div class="bg-white border border-line p-4 lg:p-6 mb-6 lg:mb-8" id="trade-check" data-trade-check>
+  <!-- trade_check_marker -->
+  <div class="flex flex-wrap items-end justify-between gap-2">
+    <h2 class="font-bold text-lg">Trade check</h2>
+    <a href="/trades" class="text-xs underline">Close the check</a>
+  </div>
+  <p class="text-xs text-ink-faint mt-1">Read from each trade's own record — nothing is fetched, changed or deleted, and no total on this page moves.{% if trade_check.n_archived %} Includes {{ trade_check.n_archived }} archived trade{{ '' if trade_check.n_archived == 1 else 's' }}.{% endif %}{% if trade_check.archive_note %} <span class="text-amber-800">Note: {{ trade_check.archive_note }}.</span>{% endif %}</p>
+  {% if trade_check.error %}
+  <p class="text-sm text-red-700 mt-2" data-trade-check-error>The check could not run: {{ trade_check.error }}</p>
+  {% else %}
+  {% set li = trade_check.intraday %}
+  <h3 class="font-semibold mt-4" id="intraday-losers"><!-- intraday_losers_marker -->Losing Intraday trades — for your review</h3>
+  {% if li.n_losers %}
+  <p class="text-sm mt-1" data-intraday-losers-summary>
+    <b>{{ li.n_losers }} of {{ li.n_intraday }}</b> closed Intraday trades lost money: <b class="text-red-700">₹{{ (li.total_loss | abs) | inr }}</b> in total.
+    The worst half (<b>{{ li.n_worst_half }}</b> trade{{ '' if li.n_worst_half == 1 else 's' }}) lost <b>₹{{ (li.worst_half_loss | abs) | inr }}</b>; the other {{ li.n_losers - li.n_worst_half }} lost ₹{{ (li.rest_loss | abs) | inr }}.
+    {{ li.n_winners }} Intraday trade{{ '' if li.n_winners == 1 else 's' }} made money: +₹{{ li.won | inr }}.
+  </p>
+  <p class="text-xs text-ink-faint mt-1">By exit reason:
+    {% for reason, n, amt in li.by_reason %}<span class="whitespace-nowrap">{{ reason[:40] }} {{ n }} (₹{{ amt | inr }})</span>{% if not loop.last %} · {% endif %}{% endfor %}
+  </p>
+  <div class="overflow-x-auto mt-2">
+  <table class="w-full text-xs">
+    <thead><tr class="text-left text-[10px] tracking-widest text-ink-faint uppercase border-b border-line">
+      <th class="px-2 py-2">#</th><th class="px-2 py-2">Stock</th><th class="px-2 py-2">Bought</th><th class="px-2 py-2">Sold (IST)</th>
+      <th class="px-2 py-2 text-right">Buy ₹</th><th class="px-2 py-2 text-right">Sell ₹</th><th class="px-2 py-2 text-right">Net ₹</th><th class="px-2 py-2 text-right">Net %</th>
+      <th class="px-2 py-2">Exit reason</th><th class="px-2 py-2">Rule check</th>
+    </tr></thead>
+    <tbody>
+    {% for r in li.rows %}
+      {% if loop.index0 == li.n_worst_half and li.n_worst_half %}
+      <tr><td colspan="10" class="px-2 py-1 text-[10px] tracking-widest uppercase text-ink-faint bg-slate-50" data-intraday-half-divider>The other half</td></tr>
+      {% endif %}
+      <tr class="border-b border-line {% if r.worst_half %}bg-red-50{% endif %}" data-intraday-loser="{{ r.ticker }}">
+        <td class="px-2 py-1 tabular-nums">{{ r.rank }}</td>
+        <td class="px-2 py-1 font-semibold whitespace-nowrap">{{ r.ticker }}{% if r.worst_half %} <span class="text-[10px] text-red-800">worst half</span>{% endif %}</td>
+        <td class="px-2 py-1 whitespace-nowrap">{{ r.entry_date }}</td>
+        <td class="px-2 py-1 whitespace-nowrap">{{ r.exit_time }}</td>
+        <td class="px-2 py-1 text-right tabular-nums">{{ '%.2f' % r.entry_price if r.entry_price is not none else '—' }}</td>
+        <td class="px-2 py-1 text-right tabular-nums">{{ '%.2f' % r.exit_price if r.exit_price is not none else '—' }}</td>
+        <td class="px-2 py-1 text-right tabular-nums text-red-700">₹{{ r.net_pnl | inr }}</td>
+        <td class="px-2 py-1 text-right tabular-nums">{{ '%+.2f' % r.net_pct if r.net_pct is not none else '—' }}</td>
+        <td class="px-2 py-1">{{ r.reason[:60] }}</td>
+        <td class="px-2 py-1"><span class="font-semibold {% if r.verdict == 'NOT MET' %}text-red-700{% elif r.verdict == 'CHECK' %}text-amber-800{% endif %}" title="{{ r.why }}">{{ r.verdict }}</span></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="text-sm mt-1" data-intraday-losers-none>No closed Intraday trade lost money{% if li.n_intraday %} ({{ li.n_intraday }} closed Intraday trade{{ '' if li.n_intraday == 1 else 's' }} in the record){% else %} — the record holds no closed Intraday trade{% endif %}.</p>
+  {% endif %}
+
+  {% set rc = trade_check.rules %}
+  <h3 class="font-semibold mt-6" id="exit-rule-check"><!-- exit_rule_check_marker -->Was each trade closed by a rule that was really met?</h3>
+  <p class="text-sm mt-1" data-exit-rule-counts>
+    Of <b>{{ rc.total }}</b> closed trades:
+    <b>{{ rc.counts['MET'] }}</b> met their rule ·
+    <b>{{ rc.counts['YOUR TAP'] }}</b> closed by your own tap ·
+    <b class="{% if rc.counts['NOT MET'] %}text-red-700{% endif %}">{{ rc.counts['NOT MET'] }}</b> NOT met ·
+    <b class="{% if rc.counts['CHECK'] %}text-amber-800{% endif %}">{{ rc.counts['CHECK'] }}</b> to check ·
+    <b>{{ rc.counts['BOOK RULE'] }}</b> sold by a whole-book rule (kill switch / drawdown ladder) ·
+    <b>{{ rc.counts['NO RECORD'] }}</b> closed before the app stored its exit checks (12 Nov 2026).
+  </p>
+  <p class="text-xs text-ink-faint mt-1">MET = the rule the trade was sold under fired on the numbers the app recorded at the sale. NOT MET = the record shows that rule did not fire. CHECK = the rule fired, but on a stop or target another layer had moved after the buy, on levels restated for a split/bonus, on a quote more than 15 minutes old (an assumed limit) or not from a live source, or the record is incomplete — read the note. BOOK RULE = the stock itself hit no rule; the whole book did. The table lists every NOT MET, CHECK and BOOK RULE trade.</p>
+  {% if rc.flagged %}
+  <div class="mt-2 border-t border-line">
+    {% for r in rc.flagged %}
+    <div class="border-b border-line px-2 py-2 text-xs {% if r.verdict == 'NOT MET' %}bg-red-50{% elif r.verdict == 'CHECK' %}bg-amber-50{% else %}bg-slate-50{% endif %}" data-exit-rule-flag="{{ r.ticker }}">
+      <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <b class="text-sm">{{ r.ticker }}</b>
+        <span class="whitespace-nowrap text-ink-soft">sold {{ r.exit_date }} IST</span>
+        <span class="text-ink-soft">{{ r.reason[:60] }}</span>
+        <b class="whitespace-nowrap {% if r.verdict == 'NOT MET' %}text-red-700{% elif r.verdict == 'CHECK' %}text-amber-800{% endif %}">{{ r.verdict }}</b>
+      </div>
+      <p class="mt-1">{{ r.why }}</p>
+      {% for n in r.notes %}<p class="mt-0.5 text-ink-soft">· {{ n }}</p>{% endfor %}
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="text-sm mt-2" data-exit-rule-none>No trade with a stored record was closed against a rule that was not met, and none needs a second look.</p>
+  {% endif %}
+  {% endif %}
+</div>

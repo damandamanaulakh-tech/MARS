@@ -455,11 +455,18 @@ def trades_view(request: Request):
     user = auth.current_user(request)
     if request.query_params.get("audit") == "1" and user and user.get("role") == "owner":
         audit = _run_trade_audit(p, cfg, db)
+    # Owner 1 Dec 2026: every closed trade against its own exit rule, and
+    # the losing Intraday trades listed for review. Reads the stored records
+    # only (no network); owner only, like the price audit.
+    trade_check = None
+    if request.query_params.get("check") == "1" and user and user.get("role") == "owner":
+        trade_check = _run_trade_check(p, db, total)
 
     return templates.TemplateResponse(
         request, "trades.html",
         {
             "audit": audit,
+            "trade_check": trade_check,
             "audit_msg": audit_msg,
             "flag_ok": "OK",
             "pre_mars_count": pre_mars_count,
@@ -481,6 +488,33 @@ def trades_view(request: Request):
             "performance": performance,
         },
     )
+
+
+def _run_trade_check(p, db, total: int) -> dict:
+    """The exit-rule check + losing Intraday list over the live book's
+    closed trades and, once the book reached its cap, the archived overflow
+    (pre-MARS trades stay out, as on the rest of this page)."""
+    from .. import exit_rule_check as erc
+    from trading.paper import ClosedTrade, TRADES_DOC_CAP
+    older, archive_note = [], ""
+    if total >= TRADES_DOC_CAP:
+        try:
+            for d in db.list_trades() or []:
+                try:
+                    older.append(ClosedTrade.from_dict(
+                        {k: v for k, v in d.items() if k != db.PRE_MARS_FLAG}))
+                except Exception:                   # a malformed doc stays out
+                    continue
+        except Exception as e:                      # noqa: BLE001
+            archive_note = f"archived trades could not be read ({type(e).__name__})"
+    trades = older + list(p.trades)
+    try:
+        return {"rules": erc.check_all(trades), "intraday": erc.losing_intraday(trades),
+                "n_archived": len(older), "archive_note": archive_note, "error": None}
+    except Exception as e:                          # noqa: BLE001
+        log.exception("trade check failed: %s", e)
+        return {"rules": None, "intraday": None, "n_archived": len(older),
+                "archive_note": archive_note, "error": f"{type(e).__name__}: {e}"}
 
 
 def _audit_messages(request: Request) -> dict:
