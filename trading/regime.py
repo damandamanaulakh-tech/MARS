@@ -5,7 +5,8 @@ Reads a few cheap signals to decide which engine should be active:
   - bull_extension  : Nifty > 200-DMA AND rising, FII net buying past 5d
                       -> Everest engine ON, Ocean OFF
   - neutral         : Nifty near 200-DMA, mixed FII flow
-                      -> Both engines reduced size; prefer Everest
+                      -> Both engines may buy (the regime sets no trade
+                         size — row E22, 2026-12-01)
   - correction      : Nifty < 200-DMA AND falling, FII net selling
                       -> Ocean engine ON (vulture mode), Everest OFF
   - panic           : Nifty < -10% from 52w high, VIX > 25, FII heavy selling
@@ -214,7 +215,10 @@ def classify(
         return (
             "panic", False, True, 0.0, 0.5,
             f"PANIC: Nifty {pct_below_52w_high:.1f}% off 52w high, VIX {vix:.1f}. "
-            "Everest off; Ocean active but half-size, tighter rules."
+            "Everest off: new scored buys stop unless the VIX-crush "
+            "re-entry (when switched on) fires; Ocean's dip buys still run "
+            "behind their own rails; the panic cash reserve applies. Trade "
+            "size is not changed by the regime."
         )
     if (
         global_risk_off
@@ -272,7 +276,8 @@ def classify(
         return (
             "neutral", True, True, 0.5, 0.5,
             f"NEUTRAL: Nifty {nifty_close:.0f} within 2% of 200-DMA. "
-            "Both engines active at half-size; prefer Everest for new picks."
+            "Both engines may buy. Trade size is not changed by the "
+            "regime."
         )
 
     # BULL EXTENSION: Nifty well above 200-DMA and not at fresh top
@@ -286,7 +291,7 @@ def classify(
         return (
             "bull_extension", True, False, 1.0, 0.0,
             "BULL EXTENSION: " + " | ".join(msg_parts) +
-            ". Everest active full-size; Ocean dormant (no oversold names left)."
+            ". Everest active; Ocean dormant (no oversold names left)."
         )
 
     # Insufficient data — neutral fallback

@@ -1,0 +1,56 @@
+[
+ {
+  "symbol": "NESTLEIND",
+  "period_end": "2025-03-31",
+  "actions": [
+   {
+    "ex_date": "2025-08-08",
+    "kind": "bonus",
+    "ratio": 2.0,
+    "subject": "Bonus 1:1",
+    "source": "committed_file"
+   }
+  ],
+  "basic_eps": 16.63,
+  "basic_shares_avg": 1928797354.0,
+  "shares_outstanding": 1928314320.0,
+  "net_income": 32075900000.0,
+  "equity": 40102100000.0
+ },
+ {
+  "symbol": "TECHM",
+  "period_end": "2026-03-31",
+  "actions": [
+   {
+    "ex_date": "2026-11-30",
+    "kind": "bonus",
+    "ratio": 2.0,
+    "subject": "Bonus 1:1",
+    "source": "nse_api"
+   }
+  ],
+  "basic_eps": 54.28,
+  "basic_shares_avg": 886377239.0,
+  "shares_outstanding": 885605623.0,
+  "net_income": 48109000000.0,
+  "equity": 296154000000.0
+ },
+ {
+  "symbol": "TRENT",
+  "period_end": "2026-03-31",
+  "actions": [
+   {
+    "ex_date": "2026-06-04",
+    "kind": "bonus",
+    "ratio": 1.5,
+    "subject": "Bonus 1:2",
+    "source": "nse_api"
+   }
+  ],
+  "basic_eps": 48.37,
+  "basic_shares_avg": 355487461.0,
+  "shares_outstanding": 533231191.0,
+  "net_income": 17196500000.0,
+  "equity": 69846800000.0
+ }
+]

@@ -179,11 +179,17 @@ ASSUMED_CONSTANTS: dict[str, str] = {
 
 # BT rows: the register's backtest knobs vs what AM07's backtest actually
 # does — documentation, not computation.
+# Row R17 (owner's pending list, 2026-12-01): notes that carried typed
+# numbers (universe 2,393, max_positions 80, floor Rs 1 Cr) now carry
+# {placeholders} that web/routes/register_routes.py fills from code at render
+# — fill_note() below. Never type a live number into these notes again.
 BT_MAPPING: dict[str, str] = {
     "BT-01": "AM07 uses CA-adjusted candles + the cleaning quarantine "
              "instead of a return clip; era-pinned studies note their own",
     "BT-02": "AM07 momentum needs >=252 bars per name (min-history floor)",
-    "BT-03": "AM07 filters by liquidity (Rs 1Cr+ median turnover), not a "
+    "BT-03": "AM07 filters by liquidity — a buy needs at least Rs {floor_cr} "
+             "Cr average daily turnover over the last 5 days; the weekly list "
+             "is ranked on 20-day median turnover with the same floor. Not a "
              "volatility proxy",
     "BT-04": "AM07 scans daily; walk-forward re-forms monthly in studies",
 }
@@ -191,19 +197,31 @@ BT_MAPPING: dict[str, str] = {
 # S/U rows: the register audits the ASH08 build. AM07's equivalents, for the
 # page — documentation, not computation.
 U_S_MAPPING: dict[str, str] = {
-    "U-01": "AM07 has no CORE_MIN concept; universe = full NSE auto-refresh "
-            "(2,393), scan = rotating ~50/day",
-    "U-02": "AM07 cap = max_positions 80 (book), scan bucket ~50",
-    "U-03": "AM07 discovery = whole universe via rotation, no 5000 cap needed",
-    "U-04": "AM07 liquidity gate fails closed post-audit (A-batch); "
-            "turnover floor Rs 1Cr+ median",
-    "U-05": "AM07 uses median daily turnover, not 5-day sum — same intent",
+    "U-01": "AM07 has no CORE_MIN concept. Universe file: {universe_file} "
+            "NSE names, refreshed daily. The daily-bar scans read "
+            "{scan_source} plus held names; the Intraday pass reads only the "
+            "most-traded names of that list; fund units are never scanned",
+    "U-02": "AM07 book ceiling = {max_positions} open positions; the scan "
+            "reads {scan_source}",
+    "U-03": "AM07 discovery = the weekly rebuild ranks the stored names by "
+            "turnover (fund units and names under Rs {floor_cr} Cr a day left "
+            "out) and keeps the top {scan_target}, plus held, watched and your "
+            "own listed names; no 5000 cap needed",
+    "U-04": "AM07 liquidity gate fails closed post-audit (A-batch): at "
+            "least Rs {floor_cr} Cr average daily turnover over 5 days, and "
+            "at least {real_volume_days} of those 5 days must carry a real "
+            "volume",
+    "U-05": "AM07's buy gate uses the 5-day AVERAGE daily turnover (at "
+            "least Rs {floor_cr} Cr); the weekly list is ranked on 20-day "
+            "median turnover. Neither is a 5-day sum — same intent",
     "U-06": "AM07 eligibility = liquidity + blocklist + score floor + "
             "abs-momentum + regime gates, all fail-closed",
     "U-07": "AM07 ranks by momentum score, never alphabetical (the "
             "alphabetical-bucket fault was found and fixed 2026-08-04)",
-    "S-01": "AM07 momentum = 6m+12m vol-adjusted rank blend (v2.1/v3 "
-            "tested) — already rank-based, the register's canonical form",
+    "S-01": "AM07 momentum = 6m+12m vol-adjusted score (v2.1/v3 tested): "
+            "an ABSOLUTE score per stock from its own 6- and 12-month "
+            "return-to-volatility, clipped 0-100 — not ranked against other "
+            "stocks",
     "S-02": "AM07 quality blend 35% exists; missing-inputs handling differs",
     "S-03": "AM07 blend 65/35 equivalent lives in strategy config",
     "S-04": "AM07 ADV-equivalent gate fails closed (audit A-batch)",
@@ -212,20 +230,36 @@ U_S_MAPPING: dict[str, str] = {
     "S-07": "AM07 absolute-momentum gate ON (own 6m return > 0)",
     "S-08": "AM07 computes REAL pairwise correlation, cap 0.85 (risk_v2)",
     "S-09": "AM07 hard pass = all gates AND; kill switch on top",
-    "S-10": "AM07 momentum floor = 62 (owner order 2026-07-30); ASH08 "
-            "ruling 67 applies to ASH08's different score scale",
-    "S-11": "AM07 has no WATCH band; trigger layer provides watchlist",
-    "S-12": "AM07 states: scan pick / no-pick / blocked (journaled); "
-            "UNKNOWN-vs-REJECT split adopted here as page telemetry",
-    "S-13": "coverage telemetry — computed on this page (see scan_quality)",
-    "S-14": "effective score telemetry — computed on this page",
+    "S-10": "AM07 momentum floor = {momentum_floor} (owner order "
+            "2026-07-30); ASH08 ruling 67 applies to ASH08's different score "
+            "scale",
+    "S-11": "AM07 WATCH band: a score from {watch_floor} up to the floor is "
+            "labelled WATCH on the screens (display only); the trigger layer "
+            "keeps its own watchlist",
+    "S-12": "AM07 states: scan pick / no-pick / blocked (journaled). The "
+            "register's UNKNOWN-vs-REJECT split is written in the code but no "
+            "page runs it",
+    "S-13": "coverage telemetry — written in the code but not computed: no "
+            "page calls it",
+    "S-14": "effective score telemetry — written in the code but not "
+            "computed: no page calls it",
 }
 
+
+
+def fill_note(note: str, values: dict) -> str:
+    """Fill a mapping note's {placeholders}; a value that could not be read
+    prints DATA_NEEDED, never a guess (row R17, 2026-12-01)."""
+    out = str(note)
+    for key, value in (values or {}).items():
+        out = out.replace("{" + key + "}", "DATA_NEEDED" if value is None else str(value))
+    return out
 
 @dataclass
 class Reading:
     """One register item evaluated. state: VALUE | FIRED | QUIET | NA |
-    PARTIAL | DATA_NEEDED | HAVE."""
+    PARTIAL | DATA_NEEDED | HAVE | NOT_BUILT (the register documents the rule;
+    AM07 does not compute it — row R17, 2026-12-01)."""
     id: str
     state: str
     value: Optional[float] = None
@@ -1498,10 +1532,10 @@ def portfolio_items(weights: dict[str, float],
         out["W-028"] = _na("W-028", "no book/vol supplied")
     out["W-029"] = _dn("W-029", "needs covariance matrix — research script "
                                 "order, not a page metric")
-    out["W-030"] = Reading("W-030", "QUIET", None,
+    out["W-030"] = Reading("W-030", "NOT_BUILT", None,
                            "rule documented: sum|dw|/2 <= threshold; AM07 "
                            "has no rebalance-turnover cap today")
-    out["W-031"] = Reading("W-031", "QUIET", None,
+    out["W-031"] = Reading("W-031", "NOT_BUILT", None,
                            "AM07 sector caps = partial neutralization; "
                            "full-neutral not implemented")
     return out

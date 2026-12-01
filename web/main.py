@@ -166,6 +166,17 @@ def root_head():
     return Response(status_code=200)
 
 
+def _build_commit():
+    """RENDER_GIT_COMMIT when it reads as a git commit id, else None. Never
+    raises — it runs inside the health probe (row P13, 2026-12-01)."""
+    try:
+        import re
+        raw = (os.environ.get("RENDER_GIT_COMMIT") or "").strip().lower()
+        return raw if re.fullmatch(r"[0-9a-f]{7,40}", raw) else None
+    except Exception:
+        return None
+
+
 @app.api_route("/healthz", methods=["GET", "HEAD"])
 def healthz() -> dict:
     """For Render's health checks. history_tickers = stored OHLCV count so
@@ -278,12 +289,21 @@ def healthz() -> dict:
                                        True))
     except Exception:
         pass
+    # OWNER'S PENDING LIST 2026-12-01 (row P13): which build is live, readable
+    # without a login. Render's own build variable; a value that is not a git
+    # commit id prints null, never a guess. Own guard: this is the probe path.
+    build_commit = None
+    try:
+        build_commit = _build_commit()
+    except Exception:
+        pass
     return {"ok": True, "db": state.db_status(), "history_tickers": hist,
             "forward_validation": forward,
             "sector_context": sector_context.status(),
             "universe": universe, "scan_universe": scan_universe,
             "rotation": rotation,
             "intraday_buying": intraday_buying,
+            "build_commit": build_commit,
             "memory": memory, "mongo": mongo,
             # audit M-3: structure only (key names / types / list lengths)
             "market_info_shape": stats.get("market_info_shape"),

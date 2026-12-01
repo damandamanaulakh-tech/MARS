@@ -5,6 +5,9 @@ deployed.** The deployment hold in
 [the intraday record](2026-11-26-intraday-pipeline.md) applies. With the
 switch off (the default) no size and no stored record changes.
 
+**Update 1 Dec 2026: merged to main in e6634c8 (PR #234, 27 Nov 2026). Build af09504, which contains it, was seen serving on /healthz at 11:09 IST on 1 Dec (no commit id was read); no live observation of this repair itself is recorded yet.**
+
+
 ## Owner request
 
 26 November formula table: "VIX sizing — size x 1.15 / 1 / 0.8 / 0.65 / 0.5 by

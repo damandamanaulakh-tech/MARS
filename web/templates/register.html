@@ -38,6 +38,7 @@
   {% elif s == 'PARTIAL' %}<span class="px-2 py-0.5 bg-violet-100 text-violet-800 text-[10px] font-bold" title="computed with a disclosed missing leg">PARTIAL</span>
   {% elif s == 'DATA_NEEDED' %}<span class="px-2 py-0.5 bg-amber-100 text-amber-800 text-[10px] font-bold">DATA_NEEDED</span>
   {% elif s == 'NA' %}<span class="text-[10px] text-ink-faint" title="not enough stored history">n/a</span>
+  {% elif s == 'NOT_BUILT' %}<span class="text-[10px] text-ink-faint" title="the register documents this rule; the app does not compute it">not built</span>
   {% else %}<span class="text-xs text-ink-faint">quiet</span>{% endif %}
 {%- endmacro %}
 

@@ -14,7 +14,28 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
-- **MAIN = `79d9bcb`. PR #237 (VAL-16, the split fix) MERGED 30 Nov 22:20 IST** on the owner's
+- **LATER SAME DAY (read first): MAIN = `af09504` = PR #238 (OWN-INTRA-02) MERGED 11:07 IST** on
+  the owner's order; all six CI jobs green. **LIVE PROOF 11:09 IST:** a fresh process on /healthz
+  carried the new `intraday_buying` field (it exists only in that build) reading **false** =
+  Intraday buying is OFF live. The one-time start-up order holds OFF in memory too when the live
+  database is down or does not hand the value back (it does NOT "change nothing" then), and stores
+  it + its marker once a save reads back. Today's 09:20 rotation had stopped after Momentum
+  (`rotation.status save_failed`, 3 resume tries spent by 09:50); the 11:09 restart re-ran the
+  four unfinished segments and the rotation read `complete` at 12:24 IST.
+  **OWNER ORDER 1 Dec, after the 17-step work table: "fix the 5 & 6 first / no skipping, no
+  changes in others / remove 3 to do anything on that".** Step 3 (2027 intraday holiday list,
+  P14) is REMOVED - do nothing on it (consequence stated to the owner: from 1 Jan 2027 the
+  Intraday scan stops scoring). Steps 5 + 6 = 16 rows (P5 P9 P2 P13; Q1 Q6 Q10 Q13 E5 E6 E22 W11
+  T7 R17 S2 L29), built on branch work copy `local/steps56impl`, release record
+  `docs/repairs/releases/2026-12-01-pending-list-steps-5-6.md`, records DISP-002 / OPS-10 /
+  NEW-25 NEW-26 OPS-01B ALLOC-002 NEW-27; 23 merged records updated (21 MERGED_RUNTIME_PENDING,
+  VIX-001 MERGED_SWITCH_DEFAULT_OFF_TEST_NOT_SUPPORTED, NEW-04 PARTIAL_MERGED_RUNTIME_PENDING).
+  Text only + `/healthz build_commit` (P13) + the VAL-17 research folder (P2). Show the owner
+  before merging. The work order lives on artifact HayuiBn1xopbvEz8BY2K7m (17 steps).
+  ONCE THIS MERGES it supersedes two bullets below: "The live BUILD ID is not on /healthz"
+  (it is - `build_commit`) and "VAL-17 MEASUREMENT IS PACKAGED, NOT PUSHED" (it is in this PR;
+  do not push the folder again).
+- **(earlier) MAIN = `79d9bcb`. PR #237 (VAL-16, the split fix) MERGED 30 Nov 22:20 IST** on the owner's
   "merge 237 once CI is green" (all six CI jobs green on `e0a976c`; squash; branch restarted from
   main). A fresh process answered within ~2 minutes, saves landing. **The live BUILD ID is not on
   /healthz** - `RENDER_GIT_COMMIT` is written only into decision evidence and the Validation page

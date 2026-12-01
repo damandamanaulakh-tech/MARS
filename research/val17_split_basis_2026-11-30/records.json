@@ -1,0 +1,173 @@
+[
+ {
+  "symbol": "NESTLEIND",
+  "action": [
+   {
+    "ex_date": "2025-08-08",
+    "kind": "bonus",
+    "ratio": 2.0,
+    "subject": "Bonus 1:1",
+    "source": "committed_file"
+   }
+  ],
+  "ratio": 2.0,
+  "ex_date": "2025-08-08",
+  "close_before_ex": [
+   "2025-08-07",
+   1117.3
+  ],
+  "close_on_or_after_ex": [
+   "2025-08-08",
+   1096.5
+  ],
+  "latest_close": [
+   "2026-11-30",
+   1323.8
+  ],
+  "statements": {
+   "period_end": "2025-03-31",
+   "basic_eps": 16.63,
+   "basic_shares_avg": 1928797354.0,
+   "shares_outstanding": 1928314320.0
+  },
+  "record_as_is": {
+   "price": 1323.8,
+   "price_date": "2026-11-30",
+   "base": 1389.97,
+   "low": 1154.19,
+   "high": 1653.01,
+   "range_status": "OK",
+   "verdict": "watch",
+   "family": "earnings",
+   "method": "fmcg_pe"
+  },
+  "engine_target_for_a_buy_now": null,
+  "engine_reason": "below_margin",
+  "upside_pct": null,
+  "record_if_statements_restated": {
+   "price": 1323.8,
+   "price_date": "2026-11-30",
+   "base": 1389.02,
+   "low": 1153.39,
+   "high": 1651.07,
+   "range_status": "OK",
+   "verdict": "watch",
+   "family": "earnings",
+   "method": "fmcg_pe"
+  }
+ },
+ {
+  "symbol": "TECHM",
+  "action": [
+   {
+    "ex_date": "2026-11-30",
+    "kind": "bonus",
+    "ratio": 2.0,
+    "subject": "Bonus 1:1",
+    "source": "nse_api"
+   }
+  ],
+  "ratio": 2.0,
+  "ex_date": "2026-11-30",
+  "close_before_ex": [
+   "2026-11-27",
+   907.0
+  ],
+  "close_on_or_after_ex": [
+   "2026-11-30",
+   950.5
+  ],
+  "latest_close": [
+   "2026-11-30",
+   950.5
+  ],
+  "statements": {
+   "period_end": "2026-03-31",
+   "basic_eps": 54.28,
+   "basic_shares_avg": 886377239.0,
+   "shares_outstanding": 885605623.0
+  },
+  "record_as_is": {
+   "price": 950.5,
+   "price_date": "2026-11-30",
+   "base": 839.81,
+   "low": 682.1,
+   "high": 1019.3,
+   "range_status": "OK",
+   "verdict": "unattractive",
+   "family": "earnings",
+   "method": "earnings"
+  },
+  "engine_target_for_a_buy_now": null,
+  "engine_reason": "not_judged:unattractive",
+  "upside_pct": null,
+  "record_if_statements_restated": {
+   "price": 950.5,
+   "price_date": "2026-11-30",
+   "base": 839.63,
+   "low": 681.82,
+   "high": 1018.95,
+   "range_status": "OK",
+   "verdict": "unattractive",
+   "family": "earnings",
+   "method": "earnings"
+  }
+ },
+ {
+  "symbol": "TRENT",
+  "action": [
+   {
+    "ex_date": "2026-06-04",
+    "kind": "bonus",
+    "ratio": 1.5,
+    "subject": "Bonus 1:2",
+    "source": "nse_api"
+   }
+  ],
+  "ratio": 1.5,
+  "ex_date": "2026-06-04",
+  "close_before_ex": [
+   "2026-06-03",
+   2838.5
+  ],
+  "close_on_or_after_ex": [
+   "2026-06-04",
+   2837.6
+  ],
+  "latest_close": [
+   "2026-11-30",
+   3309.0
+  ],
+  "statements": {
+   "period_end": "2026-03-31",
+   "basic_eps": 48.37,
+   "basic_shares_avg": 355487461.0,
+   "shares_outstanding": 533231191.0
+  },
+  "record_as_is": {
+   "price": 3309.0,
+   "price_date": "2026-11-30",
+   "base": 2698.14,
+   "low": 2444.4,
+   "high": 2964.11,
+   "range_status": "OK",
+   "verdict": "unattractive",
+   "family": "ev_ebitda",
+   "method": "retail_ev_ebitda"
+  },
+  "engine_target_for_a_buy_now": null,
+  "engine_reason": "not_judged:unattractive",
+  "upside_pct": null,
+  "record_if_statements_restated": {
+   "price": 3309.0,
+   "price_date": "2026-11-30",
+   "base": 2698.14,
+   "low": 2444.4,
+   "high": 2964.11,
+   "range_status": "OK",
+   "verdict": "unattractive",
+   "family": "ev_ebitda",
+   "method": "retail_ev_ebitda"
+  }
+ }
+]

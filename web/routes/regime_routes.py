@@ -49,9 +49,62 @@ def engine_view(request: Request):
             "regime": _LAST_REGIME,
             "regime_at": _LAST_REGIME_AT,
             "ocean_enabled": bool(getattr(cfg, "ocean_enabled", False)),
+            # Row E22 (2026-12-01): the cards printed "50% size" from
+            # sizing_multiplier_*, which no buy path reads (XR-053). What the
+            # regime does change is the cash held back and whether new
+            # score-based buys may open — printed from the code instead.
+            "reserve_pct": _reserve_pct(_LAST_REGIME),
+            "everest": _everest_verdict(_LAST_REGIME, cfg),
+            "vix_reentry": bool(getattr(cfg, "correction_vix_reentry", True)),
+            "correction_brake": bool(getattr(cfg, "correction_brake_enabled", True)),
             "flow_status": _flow_status(),
         },
     )
+
+
+def _everest_verdict(regime, cfg) -> dict:
+    """ONE reading for the Everest card's badge, border and headline (row
+    E22, 2026-12-01), mirroring engine.scan: an untrusted reading brakes only
+    when the last MEASURED regime was correction or panic
+    (engine._sticky_regime_brake); a correction with the owner's brake off
+    still lets scored buys through."""
+    try:
+        last = (getattr(app_state.portfolio(), "last_regime", None) or "").lower()
+    except Exception:
+        last = ""
+    if regime is None:
+        return {"active": False, "text": "No regime reading yet"}
+    if not getattr(regime, "feed_ok", True):
+        if last in ("correction", "panic"):
+            return {"active": False,
+                    "text": f"Feed not trusted — the engine keeps the last measured regime's brake ({last})"}
+        if last:
+            return {"active": True,
+                    "text": f"Feed not trusted — the last measured regime ({last.replace('_', ' ')}) sets no brake"}
+        return {"active": True,
+                "text": "Feed not trusted — no measured regime stored, so no brake is applied"}
+    if regime.everest_active:
+        return {"active": True, "text": "Regime allows new buys"}
+    if regime.regime == "correction" and not bool(getattr(cfg, "correction_brake_enabled", True)):
+        return {"active": True, "text": "Regime allows new buys — your correction brake is OFF"}
+    reentry = (" (unless the VIX-crush re-entry fires)"
+               if bool(getattr(cfg, "correction_vix_reentry", True)) else "")
+    return {"active": False, "text": "Regime stops new scored buys" + reentry}
+
+
+def _reserve_pct(regime) -> Optional[int]:
+    """The reserve the engine applies for this reading. On a reading the
+    feed does not trust the engine uses the last MEASURED regime
+    (engine.scan, XR-050), so the page does too — never the fallback's 0%."""
+    try:
+        from trading.risk_v2 import DYNAMIC_CASH_RESERVE
+        name = regime.regime if getattr(regime, "feed_ok", True) else (
+            getattr(app_state.portfolio(), "last_regime", None) or None)
+        if not name:
+            return None
+        return round(float(DYNAMIC_CASH_RESERVE[name]) * 100)
+    except Exception:
+        return None
 
 
 def _flow_status() -> dict:

@@ -363,7 +363,7 @@ def test_the_den_shows_the_records_and_stage_21(docs):
     assert "den_valexit_marker" in html and "den_valexit_form_marker" in html
     assert "<strong>1</strong> name(s), <strong>1</strong> judged" in html
     rows = {r["code"]: r for r in D._sequence()["rows"]}
-    assert rows["21"]["status"] == "exists" and D.SEQUENCE_STATUS_ASOF == "2026-10-21"
+    assert rows["21"]["status"] == "exists" and D.SEQUENCE_STATUS_ASOF == "2026-12-01"  # re-dated 2026-12-01 (rows Q1-Q13)
     assert 'name="valuation_exit_enabled"' in html
 
 

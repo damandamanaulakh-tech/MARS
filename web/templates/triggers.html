@@ -215,11 +215,12 @@
           <span class="font-semibold">{{ t.name }}</span>
           <span class="text-[10px] text-ink-faint ml-1">{{ t.side }} · w{{ t.weight }}</span>
           {% if t.cal %}
-            {% if t.cal.proof_tag == 'VERIFIED' %}<span class="ml-1 px-1.5 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold">VERIFIED lift {{ t.cal.lift }} · leads {{ t.cal.median_lead_days|int }}d</span>
-            {% elif t.cal.proof_tag == 'SUPPORTED' %}<span class="ml-1 px-1.5 py-0.5 bg-sky-100 text-sky-800 text-[10px] font-bold">SUPPORTED lift {{ t.cal.lift }}</span>
-            {% elif t.cal.proof_tag == 'REJECTED' %}<span class="ml-1 px-1.5 py-0.5 bg-rose-100 text-rose-800 text-[10px] font-bold" title="fired {{ t.cal.fires }}x in 94k windows; no edge over chance">REJECTED lift {{ t.cal.lift }}</span>
-            {% else %}<span class="ml-1 px-1.5 py-0.5 bg-slate-100 text-ink-faint text-[10px]">few fires</span>{% endif %}
+            {% if t.cal.proof_tag == 'VERIFIED' %}<span class="ml-1 px-1.5 py-0.5 bg-emerald-100 text-emerald-800 text-[10px] font-bold" title="{{ t.cal.run or 'recalibrated: ' ~ t.cal.recalibrated }}">±10% run: VERIFIED lift {{ t.cal.lift }} · leads {{ t.cal.median_lead_days|int }}d</span>
+            {% elif t.cal.proof_tag == 'SUPPORTED' %}<span class="ml-1 px-1.5 py-0.5 bg-sky-100 text-sky-800 text-[10px] font-bold" title="{{ t.cal.run or 'recalibrated: ' ~ t.cal.recalibrated }}">±10% run: SUPPORTED lift {{ t.cal.lift }}</span>
+            {% elif t.cal.proof_tag == 'REJECTED' %}<span class="ml-1 px-1.5 py-0.5 bg-rose-100 text-rose-800 text-[10px] font-bold" title="{{ t.cal.run or 'recalibrated: ' ~ t.cal.recalibrated }} — fired {{ t.cal.fires }}x in 94k windows; no edge over chance">±10% run: REJECTED lift {{ t.cal.lift }}</span>
+            {% else %}<span class="ml-1 px-1.5 py-0.5 bg-slate-100 text-ink-faint text-[10px]" title="{{ t.cal.run or 'recalibrated: ' ~ t.cal.recalibrated }}">±10% run: few fires</span>{% endif %}
           {% endif %}
+          {% if t.danger %}<span class="ml-1 px-1.5 py-0.5 bg-red-100 text-red-800 text-[10px] font-bold" data-trigger-danger-chip>danger layer ({{ t.danger.labels }} run): VERIFIED lift {{ t.danger.lift }} — guards held names</span>{% endif %}
           <div class="text-xs text-ink-soft">{{ t.definition }}</div>
           <div class="text-[10px] text-ink-faint font-mono mt-0.5">{{ t.formula }}</div>
           {% if t.status == 'DATA_NEEDED' %}<div class="text-[10px] text-amber-700 mt-0.5">needs: {{ t.needs }}</div>{% endif %}
@@ -361,8 +362,8 @@
     </tbody>
   </table>
   <div class="px-4 py-3 text-[10px] text-ink-faint border-t border-line">
-    Side scores: {{ score_note }}. GATE_RISE_ENTRY_01 is displayed, never traded —
-    your sheets mark every trigger REQUIRES_15Y_BACKTEST first; that calibration run is the next step when you order it.
+    Side scores: {{ score_note }}. The calibration your sheets ask for (REQUIRES_15Y_BACKTEST) has been run for {{ n_calibrated if n_calibrated is not none else 'DATA_NEEDED' }} of {{ n_triggers }} triggers on the committed price panel — about 12 years, short of the 15 your sheets ask for; news- and option-chain-fed triggers cannot be calibrated (no archive). Its verdict is the chip beside each trigger on any stock's page.
+    GATE_RISE_ENTRY_01 is shown, never traded. Only the {{ n_danger if n_danger is not none else 'DATA_NEEDED' }} danger tripwires that passed act on money. On a stock you already hold: {% if danger_state == 'on' %}one firing tightens the stop and two or more sell half{% elif danger_state == 'alerts' %}the layer is in its alerts-only week, so a firing alerts and changes nothing yet{% elif danger_state == 'off' %}nothing — the danger layer is switched OFF in §9{% else %}see the Den, §4{% endif %}. A price tripwire firing also blocks an Ocean dip buy. No trigger ever opens a buy.
   </div>
 </div>
 {% endif %}

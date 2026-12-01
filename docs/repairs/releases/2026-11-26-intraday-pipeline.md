@@ -4,6 +4,9 @@ Status: **implemented and locally tested; published for review. NOT merged, NOT
 deployed. Deployment is on hold** while live storage refuses writes (see
 "Deployment hold"). Nothing in this record is a claim about the live app.
 
+**Update 1 Dec 2026: merged to main in e6634c8 (PR #234, 27 Nov 2026). Build af09504, which contains it, was seen serving on /healthz at 11:09 IST on 1 Dec (no commit id was read); no live observation of this repair itself is recorded yet.**
+
+
 ## Baseline and incident
 
 Starts from main `dc503543f089e46641a8c625435a95894b009699` (PR233).
@@ -157,3 +160,6 @@ Every merge to main restarts the process, and a restart would reload the
 08:53:56 UTC copy of the book. Per WORKFLOW.md this change is delivered to the
 repository with an explicit deployment hold: do not merge until an
 acknowledged save is observed and the owner approves.
+
+**Update 1 Dec 2026: merged to main in e6634c8 (PR #234, 27 Nov 2026). Build af09504, which contains it, was seen serving on /healthz at 11:09 IST on 1 Dec (no commit id was read); no live observation of this repair itself is recorded yet.**
+

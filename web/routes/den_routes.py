@@ -14,8 +14,8 @@ TRUTH RULES FOR THIS PAGE
     constants it points at (trading/targets.py, trading/sizing.py,
     trading/lens_v2.py, trading/danger.py, trading/risk_v2.py, ...) or
     stored portfolio state. The template never carries a typed number.
-  * The ONE hand-written table is the owner's 24-stage selection sequence
-    status (SEQUENCE below). It is dated on screen (SEQUENCE_STATUS_ASOF).
+  * The ONE hand-written table is the owner's selection sequence status
+    (SEQUENCE below; the page prints the stage count from it). It is dated on screen (SEQUENCE_STATUS_ASOF).
   * Section 10, the Sandbox, is an EDITABLE COPY: a draft lands in the
     settings store under doc_id="formula_drafts" and in process memory, and
     the stock readings are computed on a copy.copy() of the Config with the
@@ -75,11 +75,12 @@ SECTIONS = [
 ]
 
 # --------------------------------------------------------------------- 1.
-# The owner's 24-stage selection sequence. STATUS IS HAND-WRITTEN here (the
+# The owner's selection sequence (codes 00-24 plus 17b; the page prints the
+# count from this table). STATUS IS HAND-WRITTEN here (the
 # one place that is acceptable on this page) and dated. "exists" = the stage
 # runs in code today; "partly" = a piece of it runs, named in `where`;
 # "not yet" = nothing in the repo does this.
-SEQUENCE_STATUS_ASOF = "2026-10-21"
+SEQUENCE_STATUS_ASOF = "2026-12-01"
 SEQUENCE: list[tuple[str, str, str, str]] = [
     # Owner order 2026-10-14 ("lets hit the formulas work completion"): the
     # valuation chain stages 07-18 run as code in trading/valuation/* and
@@ -87,6 +88,11 @@ SEQUENCE: list[tuple[str, str, str, str]] = [
     # 2026-10-21 (valuation fixes batch 2, owner's choice cards): rows 07,
     # 11, 12, 13, 15, 16, 17 and 18 re-worded for what changed; statuses
     # unchanged (13 stays partly — CPI / GDP / Brent are not fed).
+    # 2026-12-01 (owner's pending list, rows Q1 / Q6 / Q10 / Q13 — "fix the 5
+    # & 6 first, no skipping, no changes in others"): 04 not yet -> partly;
+    # 06 and 22 partly -> exists; 24 not yet -> exists; 02, 03, 05, 15, 17b,
+    # 20 and 21 re-worded. TEXT ONLY — nothing the engine does changed.
+    # Words in {braces} are printed from code by _sequence() (never typed).
     ("00", "Valuation basis by sector", "exists",
      "trading/valuation/route.py — the 21-row sector-method table, label from "
      "cfg.sector_map then the Nifty-500 industry file, keyword rules for the "
@@ -96,16 +102,36 @@ SEQUENCE: list[tuple[str, str, str, str]] = [
      "always-include list; no written mandate per batch"),
     ("02", "Capture + validate raw scan inputs", "partly",
      "store-first fetch_daily, stale docs refetched, SCAN_COVERAGE_SHORT "
-     "journaled; no per-row validation report"),
+     "journaled; Intraday's 5-minute bars are checked before scoring — each "
+     "stock gets one status, a reason and a count of rejected bars "
+     "(trading/intraday_bars.validate); the daily bars of the other segments "
+     "get no such check"),
     ("03", "Scan captured inputs", "exists",
-     "engine.scan — five-category rotation at 09:20 and 14:30"),
-    ("04", "Per-stock checkpoint", "not yet", ""),
+     "engine.scan — the {n_rot}-segment rotation at 09:20 and 14:30 (the "
+     "09:20 one is resumed if a segment did not finish); plus an "
+     "Intraday-only pass every 5 minutes from 09:20 to {last_buy} "
+     "(scheduler._intraday_side_pass), skipped while a rotation runs. Whether "
+     "Intraday may buy at all is the Intraday switch on the Dashboard"),
+    ("04", "Per-stock checkpoint", "partly",
+     "since 12 Nov 2026 every stock in every pass gets its own decision "
+     "record with each check and the reason it stopped "
+     "(trading/decision_evidence.py, SCAN_DECISION journal line; the 5-minute "
+     "Intraday pass records only names that cleared the score); progress is "
+     "saved per segment, not per stock (web/rotation_progress.py), so a pass "
+     "that stops part-way re-runs that whole segment"),
     ("05", "Rotation reconciliation", "partly",
-     "engine._rotation_exits funds only this scan's cleared picks "
-     "(audit F-7 / S-4)"),
-    ("06", "Durable rotation save", "partly",
-     "portfolio.save → JSON + Mongo mirror after each pass; no rotation "
-     "ledger of its own"),
+     "engine._rotation_exits funds only this scan's cleared picks (audit F-7 "
+     "/ S-4) and sells nothing when every pick would be refused even with the "
+     "cash freed (ROTATION_STOOD_DOWN); each segment's result and one "
+     "ROTATION_SUMMARY line per rotation are recorded; no check afterwards "
+     "that a sale's cash went to the pick it was sold for"),
+    ("06", "Durable rotation save", "exists",
+     "web/rotation_progress.py (since 2026-11-02): the rotation's progress is "
+     "saved with the book after every segment, and the next segment starts "
+     "only after that save is confirmed. If the 09:20 rotation stops "
+     "part-way, only the segments that did not finish are run again — "
+     "checked every 5 minutes in session, up to {resume_max} tries a day. "
+     "The 14:30 rotation is not resumed"),
     ("07", "Financial snapshot", "partly",
      "trading/valuation/snapshot.py over the committed statements zip (200 "
      "Nifty-200 names) + the monthly Yahoo refresh (+ the tangible-book line "
@@ -143,8 +169,12 @@ SEQUENCE: list[tuple[str, str, str, str]] = [
     ("14", "Thesis + falsifier", "not yet", ""),
     ("15", "Revenue/margin/financing scenarios", "exists",
      "trading/valuation/scenarios.py — the owner's Tata Tech P/E-driver sheet "
-     "reproduced cell for cell (164 cells, zero difference), three cases with "
-     "ASSUMED deltas; the repo and institutional rows are fed since "
+     "reproduced cell for cell at the sheet's own inputs, with three faults "
+     "in the sheet corrected on the owner's order of 2026-10-21 (TT01: the "
+     "extra depreciation and interest now come off before tax, so they get "
+     "their tax saving; TT02: new capex paid by debt adds to borrowings; "
+     "TT03: a closing P/E that would go negative reads DATA_NEEDED); three "
+     "cases with ASSUMED deltas; the repo and institutional rows are fed since "
      "2026-10-21, the rows the app does not store count 0 and are listed "
      "DATA_NEEDED"),
     ("16", "Scenario EPS", "exists",
@@ -162,14 +192,15 @@ SEQUENCE: list[tuple[str, str, str, str]] = [
     # Owner order 2026-10-12 ("both, indian sector only, discount rate -
     # go"): the context stage sits between the justified range and the
     # selection — it verifies a standalone target against the sector, the
-    # discount rate and the fear gauges. The target itself is typed until
-    # stages 09-17 produce it.
+    # discount rate and the fear gauges. The target is typed in §11 or taken
+    # from a §12 chain row ("use as §11 target").
     ("17b", "Market · sector · rates · sentiment context (target verify)",
      "exists",
      "trading/valuation_context.py + Den §11 — sector leg 1:1 and measured "
      "β side by side (Indian NSE indices), rates through the discount rate, "
      "sentiment as a wider buy discount, move split with a re-run flag; the "
-     "standalone target is typed until stages 09-17 produce it"),
+     "standalone target is typed in §11 or taken from a §12 chain row "
+     "(\"use as §11 target\")"),
     ("18", "Financial-selection assessment", "exists",
      "trading/valuation/assess.py — attractive / watch / unattractive / "
      "insufficient with the reasons and warnings beside it (quality, share "
@@ -179,23 +210,45 @@ SEQUENCE: list[tuple[str, str, str, str]] = [
      "trading/ifr.py — frozen thresholds over the 191 reference names, "
      "throttle applied in engine.scan"),
     ("20", "Unified risk governor", "exists",
-     "risk.can_open (cash, reserve, category share, sector, heat, ceiling, "
+     "risk.can_open (cash, reserve, a cash share only for {capped} — the "
+     "other segments use whatever cash is left, sector, heat, ceiling, "
      "minimum) + drawdown governor + kill switch"),
     # Owner order 2026-10-21 ("Wire A3" + "Exit as tested"), after the
     # pre-registered test (TEST +5.68% vs k x ATR +5.46%): the first
     # decision a valuation verdict is permitted to drive is the EXIT target.
     ("21", "Permitted decision conditions", "exists",
-     "item 19 — trading/valuation_exit.py: a judged record (attractive / "
-     "watch, range OK, base above fill x 1.05, <= 35 days old) sets a new "
-     "buy's target, re-targets held k x ATR positions once, re-marks every "
-     "closed month with the Sensex / sector (VAL_TARGET_DOWN exit); records "
-     "precomputed 16:50 IST (scheduler.run_valuation_precompute). Entries "
-     "still never read a verdict"),
-    ("22", "Paper-engine decision capture", "partly",
-     "BUY/SELL journal with config snapshot, stop/target/sizing diagnostics; "
-     "no decision-conditions record"),
+     "item 19 — trading/valuation_exit.py. A new buy takes the valuation "
+     "target only when all of these hold: the valuation-exit switch is on; "
+     "the buy is not Intraday; the stored records are loaded; the stock has "
+     "a record whose date can be read and is at most {max_age} days old; its "
+     "verdict is attractive or watch; its range reads OK; its base is above "
+     "zero; it was built on the default assumptions, not a Den draft; the "
+     "fill price is known; and the base is more than {margin_pct} above "
+     "the fill. Otherwise the k × ATR target stands. A held k × ATR position is "
+     "re-targeted once when the same checks pass against its entry price, it "
+     "has no hand-set levels, it is not Intraday, it has had no split or "
+     "bonus since it was bought, and today's price is no more than "
+     "{ceiling_pct} above the base and not above the range high. Every closed "
+     "month the target is re-marked with the Sensex / sector "
+     "(VAL_TARGET_DOWN exit). Records precomputed 16:50 IST "
+     "(scheduler.run_valuation_precompute). Entries still never read a "
+     "verdict"),
+    ("22", "Paper-engine decision capture", "exists",
+     "trading/decision_evidence.py — since 12 Nov 2026 every buy, refusal "
+     "and exit decision carries its conditions: a list of {n_entry} entry "
+     "checks and {n_exit} exit checks; each check the decision reached is "
+     "stored with its value, threshold and reason, the rest are marked "
+     "skipped (SCAN_DECISION / EXIT_DECISION / TRADE_AMENDMENT journal "
+     "lines), beside the BUY/SELL journal with config snapshot and "
+     "stop/target/sizing"),
     ("23", "URR verification", "not yet", ""),
-    ("24", "Persist decision + evidence", "not yet", ""),
+    ("24", "Persist decision + evidence", "exists",
+     "since 12 Nov 2026 each open position and closed trade keeps its own "
+     "trade record — the entry decision, every stop/target change and the "
+     "exit decision (trade_evidence in trading/paper.py) — saved with the "
+     "book; oversized records move to the database archive. A trade opened "
+     "before then has no record and its row reads \"Historical gates "
+     "unavailable\""),
 ]
 
 # Sandbox knobs: form name + label. `kind` = "pct" means the box is typed as
@@ -355,8 +408,90 @@ def _literal(src: str, pattern: str) -> Optional[float]:
 
 # ------------------------------------------------------------------ 1. seq
 
-def _sequence() -> dict:
-    rows = [{"code": c, "name": n, "status": s, "where": w}
+def _sequence_tokens(cfg) -> dict:
+    """The numbers the sequence text prints, read from code (rows Q1-Q13,
+    2026-12-01). Each is read on its own; a failure leaves plain words, never
+    an error — the page calls _sequence() through _safe and one raise would
+    blank the whole table."""
+    def pct(x) -> str:
+        return f"{round((float(x) - 1.0) * 100):g}%"
+
+    def n_rot():
+        from .. import scheduler
+        return str(len(scheduler._DAILY_MODE_ORDER))
+
+    def resume_max():
+        from .. import scheduler
+        return str(int(scheduler.RESUME_MAX_ATTEMPTS_PER_DAY))
+
+    def last_buy():
+        value = str(getattr(cfg, "intraday_last_entry_time", "") or "").strip()
+        if not value:
+            raise ValueError("no last-buy time")
+        return value
+
+    def n_entry():
+        from trading import decision_evidence as de
+        return str(len(de.ENTRY_GATES))
+
+    def n_exit():
+        from trading import decision_evidence as de
+        return str(len(de.EXIT_GATES))
+
+    def max_age():
+        from trading import valuation_exit as ve
+        return str(int(ve.RECORD_MAX_AGE_DAYS))
+
+    def margin_pct():
+        from trading import valuation_exit as ve
+        return pct(ve.VALUATION_EXIT_MARGIN)
+
+    def ceiling_pct():
+        from trading import valuation_exit as ve
+        return pct(ve.RETARGET_PRICE_CEILING)
+
+    def capped():
+        if cfg is None:
+            raise ValueError("no config")
+        from trading import category_budget as cb
+        names = [cb.LABELS.get(c, c) for c in cb.SHARE_FIELDS
+                 if cb.share(cfg, c) is not None]
+        return " and ".join(names) if names else "no segment"
+
+    readers = {
+        "n_rot": (n_rot, "five"),
+        "resume_max": (resume_max, "a few"),
+        "last_buy": (last_buy, "the last-buy time"),
+        "n_entry": (n_entry, "the"),
+        "n_exit": (n_exit, "the"),
+        "max_age": (max_age, "a set number of"),
+        "margin_pct": (margin_pct, "a set margin"),
+        "ceiling_pct": (ceiling_pct, "a set margin"),
+        "capped": (capped, "the segments set in config"),
+    }
+    out = {}
+    for key, (read, fallback) in readers.items():
+        try:
+            out[key] = read()
+        except Exception:
+            out[key] = fallback
+    return out
+
+
+def _sequence(cfg=None) -> dict:
+    if cfg is None:
+        try:
+            cfg = state.cfg()
+        except Exception:
+            cfg = None
+    tokens = _sequence_tokens(cfg)
+
+    def fill(text):
+        for key, value in tokens.items():
+            text = text.replace("{" + key + "}", value)
+        return text
+
+    rows = [{"code": c, "name": n, "status": s, "where": fill(w)}
             for c, n, s, w in SEQUENCE]
     counts = Counter(r["status"] for r in rows)
     return {"asof": SEQUENCE_STATUS_ASOF, "rows": rows,
@@ -718,6 +853,105 @@ def _market_hours() -> Optional[str]:
         return None
 
 
+def _entry_rules_block(cfg, p) -> dict:
+    """Row E5 (owner's pending list, 2026-12-01): six live entry rules the
+    Den did not print — the Budget / election halt, the one-stock results
+    blackout, the look-alike (correlation) check, the IFR size cut, the
+    Intraday rules and the Intraday buying switch. Display only. Every
+    number is read from code: the halt days, the blackout days and the
+    0.85 are inline literals in engine.scan, so they are read out of its
+    source (the _literal pattern); a line the code no longer has prints
+    DATA_NEEDED, never a stale number. Each piece is read on its own."""
+    from trading import calendars as C
+    from trading import ifr, intraday_bars, risk_v2
+    from trading.engine import TradingEngine
+    from ..clock import ist_today_iso
+
+    out: dict = {}
+
+    def put(key, fn):
+        try:
+            out[key] = fn()
+        except Exception:
+            log.exception("den entry rule %s could not be read", key)
+            out[key] = None
+
+    scan_src = ""
+    try:
+        scan_src = inspect.getsource(TradingEngine.scan)
+    except Exception:
+        pass
+    today = date.fromisoformat(ist_today_iso())
+
+    def as_int(v):
+        return int(v) if v is not None else None
+
+    put("halt_days", lambda: as_int(_literal(scan_src, r"is_system_event_within\(days=(\d+)\)")))
+    exempt_words = {"expiry": "F&O monthly expiry", "rbi_mpc": "RBI policy meeting"}
+    put("halt_exempt", lambda: [exempt_words.get(t, str(t)) for t in C.HALT_EXEMPT_EVENT_TYPES])
+
+    def halt_next():
+        for ev in C.upcoming_events(today, lookahead_days=400):
+            if ev.impact == "system_wide" and ev.event_type not in C.HALT_EXEMPT_EVENT_TYPES:
+                return {"what": ev.description, "date": ev.event_date.isoformat()}
+        return None
+    put("halt_next", halt_next)
+    put("blackout_days", lambda: as_int(_literal(
+        scan_src, r"is_ticker_event_within\(pick\[\"ticker\"\],\s*days=(\d+)\)")))
+
+    def blackout():
+        dates = [d for v in C.INDIA_EARNINGS_DATES_2026.values() for d in v]
+        last = max(dates) if dates else None
+        return {"names": len(C.INDIA_EARNINGS_DATES_2026),
+                "last": last.isoformat() if last else None,
+                "live": bool(last and last >= today)}
+    put("blackout", blackout)
+    put("corr_threshold", lambda: _literal(scan_src, r"open_returns,\s*threshold=(\d+(?:\.\d+)?)"))
+    put("corr_window", lambda: int(inspect.signature(risk_v2.daily_returns).parameters["n"].default))
+    put("corr_min_overlap", lambda: as_int(_literal(inspect.getsource(risk_v2.correlation), r"len\(df\)\s*<\s*(\d+)")))
+
+    def ifr_rules():
+        frozen = ifr.FROZEN or {}
+        def two(x):
+            return None if x is None else f"{float(x):.2f}"
+        return {"cut_pct": _pct(ifr.THROTTLE_MULTIPLIER, 0),
+                "min_fires": ifr.CLUSTER_MIN_FIRES, "window": ifr.CLUSTER_WINDOW,
+                "hold_days": ifr.ACTIVE_DAYS_AFTER_FIRE,
+                "cluster": two(frozen.get("cluster")), "ratio": two(frozen.get("ratio")),
+                "names": len(frozen.get("tickers") or []),
+                "min_names": ifr.MIN_REFERENCE_NAMES,
+                "last_fire": getattr(p, "last_ifr_fire_date", None),
+                "last_ratio_fire": getattr(p, "last_ifr_ratio_fire_date", None),
+                "slab": float(getattr(cfg, "position_slab_value", 0) or 0)}
+    put("ifr", ifr_rules)
+
+    def intraday():
+        from trading.modes import PRESETS
+        pre = PRESETS.get("intraday")
+        return {"on": bool(getattr(cfg, "intraday_entries_enabled", True)),
+                "always_scan": bool(getattr(cfg, "intraday_always_scan", True)),
+                "sessions": int(intraday_bars.SESSIONS),
+                "universe": int(getattr(cfg, "intraday_universe_size", 0) or 0),
+                "last_entry": str(getattr(cfg, "intraday_last_entry_time", "") or ""),
+                "square_off": getattr(pre, "square_off_time", None) if pre else None,
+                "max_positions": int(getattr(cfg, "intraday_max_positions", 0) or 0),
+                "rebuy_after_stop": bool(getattr(cfg, "intraday_rebuy_after_stop", True)),
+                "interval": intraday_bars.INTERVAL,
+                "required_bars": int(intraday_bars.required_bars(cfg)),
+                "years": sorted(intraday_bars.VERIFIED_CALENDAR_YEARS)}
+    put("intraday", intraday)
+    return out
+
+
+def _valuation_target_rules(cfg) -> dict:
+    from trading import valuation_exit as VE
+    return {"on": bool(getattr(cfg, "valuation_exit_enabled", True)),
+            "judged": list(VE.JUDGED),
+            "max_age_days": int(VE.RECORD_MAX_AGE_DAYS),
+            "margin_pct": round((float(VE.VALUATION_EXIT_MARGIN) - 1.0) * 100),
+            "retarget_ceiling_pct": round((float(VE.RETARGET_PRICE_CEILING) - 1.0) * 100)}
+
+
 def _engines(cfg, p) -> dict:
     from trading import targets as T
     mf = _momentum_formula()
@@ -728,6 +962,7 @@ def _engines(cfg, p) -> dict:
         "momentum_doc": mf["doc"],
         "market_hours": _market_hours(),
         "volume_gates": _volume_gate_rules(cfg),
+        "entry_rules": _safe(_entry_rules_block, cfg, p, default={}),
         "abs_mom_rule": ("own 6-month return > 0 (engine.scan _abs_mom_ok: "
                          "last close above the close 126 bars earlier) — "
                          "momentum pass only"),
@@ -749,6 +984,9 @@ def _engines(cfg, p) -> dict:
             "k": dict(T.ATR_TARGET_K), "median_atr_pct": T.MEDIAN_ATR_PCT_OF_PRICE,
             "band": {m: [_pct(lo), _pct(hi)] for m, (lo, hi) in T.TARGET_BAND.items()},
             "window": T.ATR_WINDOW,
+            # Row E6 (2026-12-01): the valuation target replaced k x ATR for
+            # non-intraday buys on 2026-10-21; printed from its own constants.
+            "valuation": _safe(_valuation_target_rules, cfg, default=None),
         },
         "candle_skip_modes": list(getattr(cfg, "candle_confirm_skip_modes", ()) or ()),
         "candle_enabled": bool(getattr(cfg, "candle_confirm_enabled", False)),
@@ -764,14 +1002,80 @@ def _engines(cfg, p) -> dict:
 
 # -------------------------------------------------------------- 3. weights
 
+def _bar_span(bars: int, minutes_per_bar: int) -> str:
+    total = int(bars) * int(minutes_per_bar)
+    if total < 120:
+        return f"{total} minutes of trading"
+    h, m = divmod(total, 60)
+    return (f"{h} h {m} min" if m else f"{h} h") + " of trading"
+
+
+def _intraday_descriptions(cfg) -> dict:
+    """Row W11 (owner's pending list, 2026-12-01). The shared descriptions
+    (strategy_routes.COMPONENT_DESCRIPTIONS, also read by /strategy and the
+    daily segments' tables) talk in DAYS; Intraday scores the same windows on
+    completed 5-minute bars (trading/intraday_scoring.py), so on the Den's
+    Intraday table a "21-day return" is 21 bars = 105 minutes. Intraday-only
+    text, every count read from the running config and intraday_bars.INTERVAL;
+    the shared dict is not touched. Display only."""
+    from trading import intraday_bars, intraday_scoring
+    iv = int(intraday_bars.INTERVAL)
+    mom = int(cfg.momentum_lookback_days)
+    med = int(cfg.medium_lookback_days)
+    brk = int(cfg.breakout_lookback_days)
+    vs, vl = int(cfg.volume_short_days), int(cfg.volume_long_days)
+    vold = int(cfg.volatility_days)
+    word = {1: "one", 3: "three", 5: "five", 10: "ten", 15: "fifteen"}.get(iv, str(iv))
+    bars = f"{word}-minute bars"
+    ann = ""
+    m = None
+    try:
+        m = re.search(r"np\.sqrt\((\d+)\s*\*\s*(\d+)\)",
+                      inspect.getsource(intraday_scoring.compute))
+        if m:
+            ann = (f", annualised ({m.group(2)} bars a session × "
+                   f"{m.group(1)} sessions)")
+    except Exception:
+        ann = ""
+    session = " — less than one session" if m and med < int(m.group(2)) else ""
+    return {
+        "momentum_1m": (f"Return over the last {mom} {bars} ({_bar_span(mom, iv)}), "
+                        "absolute (not ranked against other stocks): 50 + 10 x "
+                        "return %, so +5% scores 100 and -5% scores 0"),
+        "volume_expansion": (f"Average volume of the last {vs} {bars} "
+                             f"({_bar_span(vs, iv)}) ÷ the last {vl} "
+                             f"({_bar_span(vl, iv)}) (1.0 = 50, 2.0 = 100); a "
+                             f"{word}-minute bar that closed flat or down scores 0 "
+                             "whatever its volume"),
+        "relative_strength": (f"Return over the last {med} {bars} "
+                              f"({_bar_span(med, iv)}{session}) minus the Nifty "
+                              "50's over the same bars: 50 + 5 x the gap; "
+                              "neutral 50 when the Nifty's bars do not line up"),
+        "vol_adj_upside": (f"Return over the last {mom} {bars} "
+                           f"({_bar_span(mom, iv)}) ÷ the volatility of the last "
+                           f"{vold} bar-to-bar moves{ann}"),
+        "breakout_quality": (f"Distance below the highest close of the last {brk} "
+                             f"{bars} ({_bar_span(brk, iv)}): at the high = 100, "
+                             "5% below = 0"),
+        "sector_alignment": (f"Sector peers' average return over the last {mom} "
+                             f"{bars} ({_bar_span(mom, iv)}) + PIB policy boost"),
+    }
+
+
 def _weights(cfg) -> dict:
     from trading.scoring import COMPOSITE_MODES, weights_for
     from .strategy_routes import COMPONENT_DESCRIPTIONS
+    try:
+        intraday_text = _intraday_descriptions(cfg)
+    except Exception:
+        log.exception("den intraday descriptions could not be read")
+        intraday_text = {}
     tables = []
     for m in COMPOSITE_MODES:
         w = weights_for(m)
+        own = intraday_text if m == "intraday" else {}
         rows = sorted(({"component": c, "weight_pct": round(v * 100, 1),
-                        "description": COMPONENT_DESCRIPTIONS.get(c, ("?", "?"))[0],
+                        "description": own.get(c) or COMPONENT_DESCRIPTIONS.get(c, ("?", "?"))[0],
                         "status": COMPONENT_DESCRIPTIONS.get(c, ("?", "?"))[1]}
                        for c, v in w.items()), key=lambda r: -r["weight_pct"])
         tables.append({"mode": m, "label": _MODE_LABELS.get(m, m),
@@ -784,14 +1088,26 @@ def _weights(cfg) -> dict:
 
 # ------------------------------------------------------ 4. triggers/danger
 
+def _run_date(csv_path) -> Optional[str]:
+    """The date of a calibration run, read from its folder name
+    (run_2026-08-09_strict15 -> 2026-08-09). Row T7, 2026-12-01."""
+    m = re.search(r"(\d{4}-\d{2}-\d{2})", Path(csv_path).parent.name)
+    return m.group(1) if m else None
+
+
 def _triggers(p) -> dict:
     from trading import danger
     from trading.selection_sequence import STAGES, STAGE_META
     from trading.triggers import (CALIBRATION, CHAIN_FED, COMPUTABLE,
                                   EXTERNAL, EXTERNAL_PENDING, EXTERNAL_WIRED,
                                   GATE_ROWS, NEWS_FED, SCORE_NOTE, TRIGGERS)
+    # Row T7 (2026-12-01): two calibration runs judge these tripwires and
+    # do not always agree. The danger layer acts on its own run (`labels`);
+    # the Triggers page chips read triggers.CALIBRATION (the ±10% runs).
+    # Both are printed per row so neither page contradicts the other.
     tripwires = sorted(
-        ({"id": k, **v} for k, v in danger.VERIFIED.items()),
+        ({"id": k, **v, "chip": CALIBRATION.get(k)}
+         for k, v in danger.VERIFIED.items()),
         key=lambda r: -float(r.get("lift") or 0.0))
     # The two evidence bars, named by the tripwires' own `labels` field so the
     # footnote can never disagree with the table above it.
@@ -820,6 +1136,8 @@ def _triggers(p) -> dict:
         "alerts_start": getattr(p, "danger_alerts_start", None),
         "panel_fed": list(danger.PANEL_FED),
         "ohlcv_labels": ohlcv_labels, "panel_labels": panel_labels,
+        "strict_run": _safe(_run_date, danger._STRICT_CSV, default=None),
+        "external_run": _safe(_run_date, danger._EXTERNAL_CSV, default=None),
         "n_triggers": len(TRIGGERS), "n_computable": len(COMPUTABLE),
         "n_external": len(EXTERNAL), "n_external_wired": len(EXTERNAL_WIRED),
         "n_external_pending": len(EXTERNAL_PENDING),
@@ -1255,7 +1573,7 @@ def den_page(request: Request, draft: Optional[str] = None,
     ctx = {
         "user": user, "active": "den",
         "sections": SECTIONS,
-        "seq": _safe(_sequence, default={}),
+        "seq": _safe(_sequence, cfg, default={}),
         "eng": eng,
         "wts": _safe(_weights, cfg, default={}),
         "trg": _safe(_triggers, p, default={}),

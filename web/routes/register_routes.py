@@ -61,10 +61,65 @@ def _rows_for(readings: dict) -> list[dict]:
             "note": r.note,
         })
     order = {"FIRED": 0, "VALUE": 1, "PARTIAL": 2, "QUIET": 3,
-             "NA": 4, "DATA_NEEDED": 5}
+             "NA": 4, "DATA_NEEDED": 5, "NOT_BUILT": 6}
     out.sort(key=lambda x: (x["group"], order.get(x["state"], 9), x["id"]))
     return out
 
+
+
+def _note_values() -> dict:
+    """Row R17 (2026-12-01): the live numbers the register's own notes
+    print, each read from code on its own (None -> DATA_NEEDED)."""
+    out = {}
+
+    def put(key, fn):
+        try:
+            out[key] = fn()
+        except Exception:
+            out[key] = None
+
+    from .. import state
+    cfg = state.cfg()
+
+    def universe_file():
+        from trading.universes import load_full_universe
+        return f"{len(load_full_universe()):,}"
+
+    def floor_cr():
+        from trading.risk_v2 import LiquidityRules
+        return f"{LiquidityRules().min_rupee_volume_5d_cr:g}"
+
+    def real_days():
+        from trading.risk_v2 import LiquidityRules
+        return int(LiquidityRules().min_real_volume_days)
+
+    def scan_source():
+        n = len(cfg.custom_universe or ())
+        if n:
+            return (f"the weekly liquidity list ({n:,} names now, target "
+                    f"{int(cfg.universe_target_size):,})")
+        return "a rotating bucket of names each day (no weekly list is set)"
+
+    def momentum_floor():
+        from trading.modes import PRESETS
+        return f"{float(PRESETS['nifty200_momentum'].min_score_to_enter):g}"
+
+    put("universe_file", universe_file)
+    put("scan_source", scan_source)
+    put("scan_target", lambda: f"{int(cfg.universe_target_size):,}")
+    put("max_positions", lambda: int(cfg.max_positions))
+    put("floor_cr", floor_cr)
+    put("real_volume_days", real_days)
+    put("momentum_floor", momentum_floor)
+    put("watch_floor", lambda: f"{float(cfg.watch_floor):g}")
+    return out
+
+
+def _us_map(rv) -> list:
+    values = _note_values()
+    return [(rid, rv.fill_note(note, values))
+            for rid, note in (sorted(rv.U_S_MAPPING.items())
+                              + sorted(rv.BT_MAPPING.items()))]
 
 @router.get("/register", response_class=HTMLResponse)
 def register_page(request: Request, ticker: str = ""):
@@ -188,7 +243,7 @@ def register_page(request: Request, ticker: str = ""):
             "stock_rows": stock_rows,
             "ticker": t, "stock_err": stock_err,
             "have": sorted(rv.AM07_HAVE.items()),
-            "us_map": sorted(rv.U_S_MAPPING.items()) + sorted(rv.BT_MAPPING.items()),
+            "us_map": _us_map(rv),
             "assumed": sorted(rv.ASSUMED_CONSTANTS.items()),
             "counts": counts, "states": states,
             "n_registry": len(rv.REGISTRY),
