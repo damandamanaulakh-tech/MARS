@@ -486,16 +486,42 @@ def _book_activity_ts(journal) -> Optional[datetime]:
     """
     newest = None
     for row in (journal or ()):
-        raw = row.get('ts') if isinstance(row, dict) else None
-        if not isinstance(raw, str):
-            continue
-        try:
-            when = datetime.fromisoformat(raw)
-        except ValueError:
+        when = _journal_time_utc(row.get('ts') if isinstance(row, dict) else None)
+        if when is None:
             continue
         if newest is None or when > newest:
             newest = when
     return newest
+
+
+def _journal_time_utc(raw) -> Optional[datetime]:
+    """OWNER ORDER 2026-12-02 (table row S34, Priority Sequence goal R05).
+
+    One form for every journal time before two are compared: a plain UTC
+    time with no zone attached. The app writes most stamps as plain UTC
+    (`datetime.utcnow().isoformat()`), but a stamp carrying a zone
+    ("...+05:30", "...Z") or a datetime the database handed back can sit in
+    the same journal - and Python refuses to order a zoned time against a
+    plain one (TypeError), which used to stop the restart recovery dead and
+    leave the book unsaved. A zoned stamp is moved to UTC and its zone
+    dropped; a plain stamp is read as UTC, as the app writes it; anything
+    unreadable is skipped, never guessed at.
+    """
+    from datetime import timezone as _tz
+    if isinstance(raw, datetime):
+        when = raw
+    elif isinstance(raw, str) and raw.strip():
+        try:
+            when = datetime.fromisoformat(raw.strip())
+        except ValueError:
+            return None
+    else:
+        return None
+    if when.tzinfo is not None and when.utcoffset() is not None:
+        when = when.astimezone(_tz.utc).replace(tzinfo=None)
+    else:
+        when = when.replace(tzinfo=None)
+    return when
 
 
 def _resolve_book_conflict(p: Portfolio, persisted: dict) -> bool:
