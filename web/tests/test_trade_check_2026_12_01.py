@@ -215,6 +215,24 @@ def test_rotation_names_what_it_funded_and_checks_the_ninety_percent_bar(eng):
     assert erc.check_trade(short)["verdict"] == erc.NOT_MET
 
 
+def test_a_rehearsed_rotation_sale_says_what_it_let_through(eng):
+    """Since 2026-12-03 (row S11) the sale's record carries the picks the
+    rehearsal showed it let open, and why each could not open before; a sale
+    made before then says its buy was not rehearsed."""
+    lvl = {"min_progress": 0.9, "rule": "sell only when the rehearsed buy opens"}
+    t = _sell_by_gate(eng, _open(eng, "ROT3.NS"), 118.5, "ROTATION_EXIT", "rotation",
+                      {"progress_pct": 92.5, "target": 120., "enables": ["NEW.NS"],
+                       "refused_before": {"NEW.NS": "below_min_value_150000"}}, lvl)
+    r = erc.check_trade(t)
+    assert r["verdict"] == erc.MET
+    assert "rehearsed first" in r["why"] and "NEW.NS" in r["why"]
+    assert "below_min_value_150000" in r["why"]
+    legacy = _sell_by_gate(eng, _open(eng, "ROT4.NS"), 118.5, "ROTATION_EXIT", "rotation",
+                           {"progress_pct": 92.5, "target": 120., "fund_ticker": "NEW.NS"},
+                           {"min_progress": 0.9, "cash_trigger": 0.05})
+    assert "not rehearsed" in erc.check_trade(legacy)["why"]
+
+
 def test_a_stale_or_unproven_exit_quote_reads_check(eng):
     old = _sell_by_rule(eng, _open(eng, "OLDQ.NS"), 94., age_s=erc.STALE_QUOTE_S + 60)
     r = erc.check_trade(old)

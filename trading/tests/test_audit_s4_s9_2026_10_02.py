@@ -108,6 +108,21 @@ def test_a_pick_that_clears_every_gate_still_rotates(tmp_path, monkeypatch):
     tests in test_category_budgets_2026_10_04.py."""
     e = _scan_engine(tmp_path, monkeypatch, event=None)
     e.cfg.category_budgets_enabled = False
+    # 2026-12-03 (row S11): rotation now rehearses the real buy before it
+    # sells. On the Rs 11,000 book UPP.NS could not be bought even after the
+    # sale (the 5% per-stock cap and the Rs 1.5 L minimum), and the old code
+    # sold OLD.NS anyway - the fault S11 removes. So the book here is a Rs 5 Cr
+    # one: the owner's own Rs 4.9 Cr holding (never rotated) and a near-target
+    # OLD.NS big enough to fund the pick.
+    e.portfolio.positions["FILL.NS"] = PaperPosition(
+        ticker="FILL.NS", qty=4_90_000, entry_price=100.0,
+        entry_date=datetime(2026, 8, 1), sector="Energy", peak_price=100.0,
+        entry_score=70.0, reasoning="fixture book", mode="nifty200_momentum",
+        target_price=200.0, tags=["owner_pick"])
+    from trading.portfolio_marks import remember
+    remember(e.portfolio.positions["FILL.NS"], 100.0, "quote_response",
+             datetime(2026, 8, 1, 10))                       # a held name has a mark
+    e.portfolio.positions["OLD.NS"].qty = 50_000              # Rs 59.5 L at 119
     picks_seen = []
     real = e._rotation_exits
 
@@ -119,6 +134,7 @@ def test_a_pick_that_clears_every_gate_still_rotates(tmp_path, monkeypatch):
     assert picks_seen == [["UPP.NS"]]
     assert [t.ticker for t in e.portfolio.trades
             if t.reason == "ROTATION_EXIT"] == ["OLD.NS"]
+    assert "UPP.NS" in e.portfolio.positions        # and the funded pick really bought
 
 
 # --------------------------------------------------------------------- S-9

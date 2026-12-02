@@ -91,22 +91,31 @@ def test_normal_scan_applies_the_ocean_share_and_explains_its_own_category(
         assert not e.portfolio.trades
 
 
+# 2026-12-03 (row S11): rotation now rehearses the real buy, and can_open
+# measures a share against MARKED equity. With SWING.NS quoted 19.5% up the
+# book is worth ~Rs 5.95 Cr, so a Rs 10 L Ocean holding left ~Rs 1.9 L of Ocean
+# share - not full - and only cash was short (a sale of SWING.NS would really
+# let the pick open). Rs 12 L makes Ocean genuinely full at marked value, which
+# is what these two tests are about.
+OCEAN_FULL = 1_200_000.
+
+
 def test_ocean_full_cannot_rotate_an_unrelated_holding(tmp_path, monkeypatch):
     e = _engine(tmp_path, monkeypatch, [
-        _position("OCEAN.NS", 1_000_000., tags=("ocean", "owner_pick")),
+        _position("OCEAN.NS", OCEAN_FULL, tags=("ocean", "owner_pick")),
         _position("SWING.NS", 48_950_000., mode="swing")], 50_000.)
     _quotes(monkeypatch, {"SWING.NS": 119.5, "OCEAN.NS": 119.})
-    assert e._rotation_exits([{"ticker": "NEW.NS", "score": 80., "ocean": True}], NOW) == []
+    assert e._rotation_exits([{"ticker": "NEW.NS", "score": 80., "ocean": True, "last_close": 100.}], NOW) == []
     assert set(e.portfolio.positions) == {"OCEAN.NS", "SWING.NS"}
     assert not e.portfolio.trades
 
 
 def test_ocean_rotation_can_free_its_own_share(tmp_path, monkeypatch):
     e = _engine(tmp_path, monkeypatch, [
-        _position("OCEAN.NS", 1_000_000., tags=("ocean",)),
+        _position("OCEAN.NS", OCEAN_FULL, tags=("ocean",)),
         _position("SWING.NS", 48_950_000., mode="swing")], 50_000.)
     _quotes(monkeypatch, {"SWING.NS": 119.5, "OCEAN.NS": 119.})
-    assert e._rotation_exits([{"ticker": "NEW.NS", "score": 80., "ocean": True}], NOW) == ["OCEAN.NS"]
+    assert e._rotation_exits([{"ticker": "NEW.NS", "score": 80., "ocean": True, "last_close": 100.}], NOW) == ["OCEAN.NS"]
     assert "SWING.NS" in e.portfolio.positions
     assert e.portfolio.trades[-1].reason == "ROTATION_EXIT"
     line = next(row for row in e.portfolio.decision_journal if row.get("action") == "ROTATION_EXIT")
@@ -234,8 +243,10 @@ def test_mixed_rotation_cannot_spend_the_same_cash_for_both_groups(
         _position("HOLD.NS", BOOK-cash-200_000., mode="swing", tags=("owner_pick",)),
         _position("ROT.NS", 200_000., mode="swing")], cash)
     _quotes(monkeypatch, {"ROT.NS": 119.})
-    regular = [{"ticker": f"NEW{i}.NS", "score": 63.} for i in range(20)]
-    ocean = [{"ticker": "OCNEW.NS", "score": 80., "ocean": True}]
+    # Picks as scan() builds them carry their last close (2026-12-03, row
+    # S11: rotation now rehearses the real buy, which prices each pick).
+    regular = [{"ticker": f"NEW{i}.NS", "score": 63., "last_close": 100.} for i in range(20)]
+    ocean = [{"ticker": "OCNEW.NS", "score": 80., "ocean": True, "last_close": 100.}]
     picks = ocean + regular if ocean_first else regular + ocean
     rotated = e._rotation_exits(picks, NOW)
     assert rotated == (["ROT.NS"] if expect_rotation else [])
@@ -244,7 +255,12 @@ def test_mixed_rotation_cannot_spend_the_same_cash_for_both_groups(
         assert e.portfolio.cash == pytest.approx(cash + e.portfolio.trades[-1].cost_evidence["cash_credit"])
         assert e.portfolio.cash >= 20 * 150_000. + 168_750.
         line = next(r for r in e.portfolio.decision_journal if r.get("action") == "ROTATION_EXIT")
-        assert line["cash_reserved_for_earlier_picks"] == (168_750. if ocean_first else 3_000_000.)
+        # 2026-12-03 (row S11): the per-group cash reservation estimate is
+        # gone - one rehearsal of the whole loop, in its own order, decides.
+        # The line names the picks the sale let open and why they could not
+        # open before it.
+        assert line["enables"] and set(line["enables"]) <= {p["ticker"] for p in picks}
+        assert all(line["refused_before"][t] for t in line["enables"])
         assert line["short_of"] == "cash"
     else:
         assert e.portfolio.cash == cash

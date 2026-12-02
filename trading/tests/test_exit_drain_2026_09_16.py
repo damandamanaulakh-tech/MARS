@@ -259,7 +259,8 @@ def test_a_real_funded_pick_still_rotates(tmp_path, monkeypatch):
     eng.portfolio.positions["KEPT.NS"] = _pos(
         ticker="KEPT.NS", entry=100.0, qty=498500, mode="swing", tags=["owner_pick"])
     eng.portfolio.cash = 0.0
-    real_pick = [{"ticker": "INFY.NS", "score": 80.0, "ocean": True}]
+    real_pick = [{"ticker": "INFY.NS", "score": 80.0, "ocean": True,
+                  "last_close": 1500.0}]          # as scan() builds an Ocean pick
     out = eng._rotation_exits(real_pick, datetime(2026, 9, 16, 5, 0),
                               entries_blocked=True)
     assert out == ["TCS.NS"]

@@ -158,16 +158,20 @@ def test_the_scan_calls_the_check():
     rotation sized the need on the uncapped ticket). This pin follows that one
     hop instead of pinning the old name, and asserts the hop really does end
     at the cap - otherwise it would pass on an indirection that caps nothing.
+
+    UPDATED 2026-12-03 (row S11): the opening loop's sizing moved, unchanged,
+    into _plan_entry, which both the loop and rotation's rehearsal call. The
+    pin follows that hop too, and still asserts it ends at the cap.
     """
     from trading import engine
     scan_names = _attrs(engine.TradingEngine.scan)
     assert "_measured_kelly" in scan_names
-    assert ("_measured_kelly_cap" in scan_names
-            or "_measured_kelly_cap_for" in scan_names), scan_names
-    if "_measured_kelly_cap" not in scan_names:
-        assert "_measured_kelly_cap" in _attrs(
-            engine.TradingEngine._measured_kelly_cap_for), (
-            "the sizing site reaches a cap helper that never calls the cap")
+    assert "_plan_entry" in scan_names, scan_names
+    plan_names = _attrs(engine.TradingEngine._plan_entry)
+    assert "_measured_kelly_cap_for" in plan_names, plan_names
+    assert "_measured_kelly_cap" in _attrs(
+        engine.TradingEngine._measured_kelly_cap_for), (
+        "the sizing site reaches a cap helper that never calls the cap")
 
 
 def test_the_sizing_site_and_rotation_share_one_cap_rule():
@@ -181,7 +185,14 @@ def test_the_sizing_site_and_rotation_share_one_cap_rule():
     body = "\n".join(l for l in src.splitlines()
                      if not l.lstrip().startswith("#"))
     calls = re.findall(r"self\._measured_kelly_cap_for\(", body)
-    assert len(calls) == 2, f"expected 2 call sites, found {len(calls)}"
+    # UPDATED 2026-12-03 (row S11): rotation no longer sizes its own ticket
+    # estimate; it rehearses the loop through _plan_entry, the ONE sizing
+    # site. One call, inside _plan_entry, reached by both - stricter than two.
+    assert len(calls) == 1, f"expected 1 call site, found {len(calls)}"
+    from trading import engine as eng_mod
+    assert "_measured_kelly_cap_for" in _attrs(eng_mod.TradingEngine._plan_entry)
+    assert "_plan_entry" in _attrs(eng_mod.TradingEngine._simulate_opens)
+    assert "_plan_entry" in _attrs(eng_mod.TradingEngine.scan)
 
 
 def test_a_target_exit_is_not_clipped_as_an_outlier():

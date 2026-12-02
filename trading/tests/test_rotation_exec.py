@@ -23,6 +23,9 @@ from trading.paper import PaperPosition, Portfolio
 NOW = datetime(2026, 9, 4, 9, 25)
 
 
+BOOK_FILL = 4_90_00_000.0
+
+
 def _eng(tmp_path, cash: float):
     cfg = Config(state_dir=str(tmp_path), mode="nifty200_momentum")
     # These pin the CASH rule. On a Rs 3.5 lakh fixture book every holding
@@ -32,6 +35,17 @@ def _eng(tmp_path, cash: float):
     cfg.category_budgets_enabled = False
     p = Portfolio.fresh(cfg)
     p.cash = cash
+    # 2026-12-03 (row S11): rotation now rehearses the real buy before it
+    # sells, so the book must be one a Rs 1.5 L pick can actually be bought
+    # into. On the old Rs 1-3.5 lakh fixture book the 5% per-stock cap and
+    # the sector cap refuse every buy - the old code sold anyway, which is
+    # exactly the fault S11 removes. A Rs 4.9 Cr holding of the owner's own
+    # (never rotated) makes it a Rs 5 Cr book like the live one.
+    p.positions["FILL.NS"] = PaperPosition(
+        ticker="FILL.NS", qty=int(BOOK_FILL // 100), entry_price=100.0,
+        entry_date=NOW, mode="nifty200_momentum", sector="Energy",
+        peak_price=100.0, entry_score=70.0, reasoning="fixture book",
+        target_price=200.0, tags=["owner_pick"])
     return TradingEngine(cfg=cfg, portfolio=p)
 
 
@@ -44,12 +58,14 @@ def _hold(eng, ticker, entry=1000.0, target=1200.0, qty=100, tags=()):
 
 
 def _quotes(monkeypatch, table: dict):
+    table = {"TCS.NS": 3000.0, **table}          # the pick's own live price
     monkeypatch.setattr("trading.engine.routed_fetch_quotes",
                         lambda tickers, upstox_client=None:
                         {t: table[t] for t in tickers if t in table})
 
 
-FRESH = [{"ticker": "TCS.NS", "score": 71.0}]
+# A pick as scan() builds it: ticker, score and its last close.
+FRESH = [{"ticker": "TCS.NS", "score": 71.0, "last_close": 3000.0}]
 
 
 def _acts(p):
@@ -77,7 +93,7 @@ def test_near_target_position_is_sold_when_cash_is_short(tmp_path, monkeypatch):
 def test_nothing_is_sold_when_cash_already_covers_the_picks(tmp_path, monkeypatch):
     """Selling early when the cash is there just gives up the last 10% —
     the +20% target handles the name."""
-    eng = _eng(tmp_path, cash=10_00_000)
+    eng = _eng(tmp_path, cash=30_00_000)          # above the 5% cash floor
     _hold(eng, "NEAR.NS")
     _quotes(monkeypatch, {"NEAR.NS": 1190.0})
     assert eng._rotation_exits(FRESH, NOW) == []
@@ -143,4 +159,6 @@ def test_scan_runs_rotation_before_the_opening_loop():
                     if not ln.lstrip().startswith("#"))
     rot = src.index("self._rotation_exits(")
     assert src.index("for pick in picks:") < rot < src.index("for pick in cleared:")
-    assert rot < src.index("can_open(")
+    # 2026-12-03 (row S11): can_open moved, unchanged, into _plan_entry,
+    # which both the loop and rotation's rehearsal call.
+    assert rot < src.index("self._plan_entry(")

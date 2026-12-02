@@ -203,10 +203,21 @@ def _rule_text(gate: str, g: dict) -> str:
         if gate == "max_hold":
             return f"held {int(_f(value))} calendar days, the limit is {int(_f(level))}"
         if gate == "rotation":
+            base = (f"{_f(value.get('progress_pct')):.1f}% of the way to its target "
+                    f"{_f(value.get('target')):,.2f} (bar {_f(level.get('min_progress')) * 100:.0f}%)")
+            enables = value.get("enables")
+            if isinstance(enables, list):
+                # Since 2026-12-03 (row S11) a rotation sale is rehearsed first
+                # and records what it let through.
+                before = value.get("refused_before") or {}
+                if enables:
+                    why = ", ".join(f"{t} (refused before: {before.get(t) or 'unknown'})"
+                                    for t in enables)
+                    return base + f"; rehearsed first, the sale let {why} open"
+                return base + "; rehearsed first, the sale let today's picks buy more"
             fund = value.get("fund_ticker")
-            return (f"{_f(value.get('progress_pct')):.1f}% of the way to its target "
-                    f"{_f(value.get('target')):,.2f} (bar {_f(level.get('min_progress')) * 100:.0f}%), "
-                    f"sold to fund {fund or 'a new buy'}")
+            return (base + f", sold to fund {fund or 'a new buy'} (sold before "
+                    f"3 Dec 2026: the buy was not rehearsed before the sale)")
         if gate == "kill_switch":
             return (f"the whole book was {_pct(value.get('daily_pnl_pct'))} on the day "
                     f"against the {_pct(level)} kill switch"
