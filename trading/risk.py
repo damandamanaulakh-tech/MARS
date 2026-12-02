@@ -183,8 +183,33 @@ def can_open(
         else cfg.starting_capital
     deployed = sum(p.qty * p.entry_price for p in open_positions.values())
     deploy_cap = base_capital * (1 - cfg.cash_reserve_pct)
+    # OWNER ORDER 2026-12-02 - the Ocean reserve (cfg.ocean_reserve_pct;
+    # trading/category_budget.ocean_pool). With a reserve set: Ocean entries
+    # are bounded by the pool (Ocean's own cost against it) and cash, not by
+    # the regime reserve, so the dip engine has its money in a correction or
+    # a panic; every other entry is bounded by equity x (1 - regime reserve
+    # - Ocean reserve) on its own cost, and may not spend the cash the pool
+    # has not used yet. Reserve 0 (the default) = exactly the gate before.
+    from . import category_budget as _cb
+    ocean_frac = _cb.ocean_reserve_fraction(cfg)
+    usable_cash = cash
+    if ocean_frac > 0:
+        ocean_cost = _cb.used(open_positions.values(), _cb.OCEAN)
+        pool = _cb.ocean_pool(cfg, base_capital)
+        if category == _cb.OCEAN:
+            deployed = ocean_cost
+            deploy_cap = pool
+            de.record("ocean_reserve", deployed, deploy_cap,
+                      passed=deployed < deploy_cap,
+                      reason=f"Ocean reserve {ocean_frac:.2%} of {base_capital}")
+            if deployed >= deploy_cap:
+                return False, "ocean_reserve_full", 0
+        else:
+            deployed = deployed - ocean_cost
+            deploy_cap = base_capital * (1 - cfg.cash_reserve_pct - ocean_frac)
+            usable_cash = max(0.0, cash - max(0.0, pool - ocean_cost))
     de.record("reserve", deployed, deploy_cap, passed=deployed < deploy_cap,
-              reason=f"Current equity base {base_capital}; reserve fraction {cfg.cash_reserve_pct}")
+              reason=f"Current equity base {base_capital}; reserve fraction {cfg.cash_reserve_pct}; Ocean reserve {ocean_frac}")
     if deployed >= deploy_cap:
         return False, "reserve_breached", 0
 
@@ -200,13 +225,13 @@ def can_open(
         per_stock_cap = float(notional_override)
     else:
         per_stock_cap = cfg.position_notional()
-    headroom = min(per_stock_cap, deploy_cap - deployed, cash)
+    headroom = min(per_stock_cap, deploy_cap - deployed, usable_cash)
 
     # OWNER ORDER 2026-10-04: per-category cash budget (trading/
     # category_budget.py). A remainder under the slab is a FULL budget, never
     # a dust trade — the same floor the IFR throttle respects.
     # The money that may not be exceeded, whatever the rounding below does.
-    hard_room = min(deploy_cap - deployed, cash)
+    hard_room = min(deploy_cap - deployed, usable_cash)
     if category is not None:
         from . import category_budget as cb
         left = cb.room(cfg, open_positions, category, base_capital)

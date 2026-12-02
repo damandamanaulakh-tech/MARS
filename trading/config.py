@@ -295,6 +295,20 @@ class Config:
     # numbers to move.
     ocean_position_value: float = 168_750.0
     ocean_max_positions: int = 8
+    # OWNER ORDER 2026-12-02 ("consider 5% of capital for this ... infact do
+    # in the app too"; then, on the options card, "Kept for Ocean dips" with
+    # "25 lac yes ... at one time only one thing will happen and it can use
+    # full that time"). A fraction of the book held back for Ocean's dip buys
+    # only: no other segment may spend it, and Ocean draws on it (not on the
+    # 2% Ocean share) in whatever market state is current - the market state
+    # is one of bull-extension / neutral / correction / panic at a time, so
+    # one pool serves all of them. The regime reserve (correction 20%, panic
+    # 40%) is unchanged and still binds every other segment.
+    # 0.0 here = no Ocean reserve, the behaviour before this order: tests,
+    # committed replays and studies read this default. The owner's 5% is
+    # applied to the STORED settings once at start-up
+    # (web/state._migrate_ocean_reserve), the OWN-INTRA-02 pattern.
+    ocean_reserve_pct: float = 0.0
     # OWNER ORDER 2026-08-09 ("i want to take risk on 200 DMA" -> picked
     # "Brake fully OFF" after being shown the v4 evidence: blind correction
     # dip-buying tested -2.2pp across 10 episodes). False = the CORRECTION

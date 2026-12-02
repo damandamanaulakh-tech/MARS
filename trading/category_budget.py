@@ -19,6 +19,9 @@ THE RULES, each stated to the owner before it was built:
   * A share a category does not use stays as cash. It is never lent to
     another category: a quiet intraday day does not hand momentum more.
   * Ocean spends its 2% share; its own slot ceiling and ticket also apply.
+    OWNER ORDER 2026-12-02: when an Ocean reserve is set
+    (cfg.ocean_reserve_pct), that pool of the book replaces the 2% share and
+    no other segment may spend it - see ocean_pool below.
   * A position's category is the trade category it was opened under
     (`PaperPosition.mode`). A blank mode is momentum, the same reading the
     boot retag uses; an unknown mode belongs to no budget.
@@ -171,7 +174,43 @@ def deployable(cfg, base_capital: float) -> float:
     return max(0.0, float(base_capital)) * (1.0 - reserve)
 
 
+# OWNER ORDER 2026-12-02: the Ocean reserve. "consider 5% of capital for
+# this ... infact do in the app too", then "Kept for Ocean dips" and "25 lac
+# yes ... at one time only one thing will happen and it can use full that
+# time". One pool, a fraction of the book, held back from every other
+# segment; Ocean spends it in whatever market state is current. While it is
+# set it REPLACES Ocean's 2% share (it is Ocean's ceiling, of the book, not
+# of the deployable capital, so a panic's 40% reserve does not shrink it).
+OCEAN_RESERVE_MAX = 0.50        # a typo can never hold back most of the book
+
+
+def ocean_reserve_fraction(cfg) -> float:
+    """The Ocean reserve as a fraction of the book; 0 = none (the default)."""
+    try:
+        v = float(getattr(cfg, "ocean_reserve_pct", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    if v != v or v <= 0:            # NaN or not set
+        return 0.0
+    return min(v, OCEAN_RESERVE_MAX)
+
+
+def ocean_pool(cfg, base_capital: float) -> float:
+    """Rupees held for Ocean: the reserve fraction of the book."""
+    return ocean_reserve_fraction(cfg) * max(0.0, float(base_capital or 0.0))
+
+
+def ocean_unspent(cfg, positions: dict, base_capital: float) -> float:
+    """The part of the pool Ocean has not spent: cash no other segment may use."""
+    pool = ocean_pool(cfg, base_capital)
+    if pool <= 0:
+        return 0.0
+    return max(0.0, pool - used(positions.values(), OCEAN))
+
+
 def limit(cfg, category: str, base_capital: float) -> Optional[float]:
+    if category == OCEAN and ocean_reserve_fraction(cfg) > 0:
+        return ocean_pool(cfg, base_capital)
     s = share(cfg, category)
     if s is None:
         return None
@@ -202,13 +241,17 @@ def usage(cfg, positions: dict, base_capital: float) -> list[dict]:
     vals = list(positions.values())
     rows = []
     for cat in SHARE_FIELDS:
-        s = share(cfg, cat)
+        pool_row = cat == OCEAN and ocean_reserve_fraction(cfg) > 0
+        s = ocean_reserve_fraction(cfg) if pool_row else share(cfg, cat)
         lim = limit(cfg, cat, base_capital)
         u = used(vals, cat)
         rows.append({
             "category": cat,
             "label": LABELS[cat],
             "share": s,
+            # True: `share` is the Ocean reserve, a fraction of the BOOK
+            # (owner order 2026-12-02), not of the deployable capital
+            "reserve": pool_row,
             "limit": lim,
             "used": u,
             "left": None if lim is None else max(0.0, lim - u),

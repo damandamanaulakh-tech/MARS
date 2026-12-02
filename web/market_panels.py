@@ -1109,6 +1109,19 @@ def fund_summary(p, cfg, prices: dict, live_count: int) -> dict:
     hold_cap = equity * (1.0 - hold_pct)
     room = hold_cap - allocated
     free_to_buy = max(0.0, min(cash, room))
+    # OWNER ORDER 2026-12-02: the Ocean reserve. The same split as
+    # risk.can_open: other buys may not pass Total now x (100% - market-state
+    # % - Ocean %) on their own cost, nor spend the pool Ocean has not used.
+    from trading import category_budget as _cb
+    ocean_pct = _cb.ocean_reserve_fraction(cfg)
+    ocean_pool = ocean_left = 0.0
+    if ocean_pct > 0:
+        positions = getattr(p, "positions", {}) or {}
+        ocean_cost = _cb.used(positions.values(), _cb.OCEAN)
+        ocean_pool = _cb.ocean_pool(cfg, equity)
+        ocean_left = max(0.0, ocean_pool - ocean_cost)
+        room = equity * (1.0 - hold_pct - ocean_pct) - (allocated - ocean_cost)
+        free_to_buy = max(0.0, min(cash - ocean_left, room))
     blocked = cash - free_to_buy
     hold = {
         "pct": hold_pct,
@@ -1121,6 +1134,8 @@ def fund_summary(p, cfg, prices: dict, live_count: int) -> dict:
         "free": free_to_buy,
         "short": max(0.0, -room),
         "min_ticket": float(getattr(cfg, "position_slab_value", 0.0) or 0.0),
+        # the Ocean reserve inside Reserved (0 when none is set)
+        "ocean_pct": ocean_pct, "ocean_pool": ocean_pool, "ocean_left": ocean_left,
     }
     # The owner's equation, every term on screen (2026-12-01): Total now =
     # Capital + Booked P&L (listed) + Open P&L - buy charges already paid on

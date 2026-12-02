@@ -172,6 +172,7 @@
       <div class="text-[10px] tracking-widest text-ink-faint uppercase">Reserved (blocked)</div>
       <div class="font-bold tabular-nums {% if hold.blocked > 0 %}text-amber-800{% endif %}">₹{{ hold.blocked | inr }}</div>
       <div class="text-[10px] text-ink-faint">{{ '%.0f' % (hold.pct * 100) }}% rule{% if hold.per_state %} · market state{% endif %}{% if hold.open_loss > 0 %} + open loss ₹{{ hold.open_loss | inr }}{% endif %}</div>
+      {% if hold.ocean_pct and hold.ocean_pct > 0 %}<div class="text-[10px] text-ink-faint" data-fund-ocean-reserve="1" title="Owner order 2 Dec 2026: {{ '%.0f' % (hold.ocean_pct * 100) }}% of the book is kept for Ocean's dip buys only; no other segment may spend it.">incl. ₹{{ hold.ocean_left | inr }} kept for Ocean dips (pool ₹{{ hold.ocean_pool | inr }})</div>{% endif %}
     </div>
     <div data-fund-tile="free" title="Cash new buys may still use under the limit (Reserved + Free to buy = Cash)">
       <div class="text-[10px] tracking-widest text-ink-faint uppercase">Free to buy</div>

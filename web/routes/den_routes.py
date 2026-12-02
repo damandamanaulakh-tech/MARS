@@ -718,6 +718,8 @@ def _ocean_block(cfg) -> dict:
         "enabled": bool(getattr(cfg, "ocean_enabled", False)),
         "ticket": float(getattr(cfg, "ocean_position_value", 0.0)),
         "max_positions": int(getattr(cfg, "ocean_max_positions", 0)),
+        # owner order 2026-12-02: the Ocean reserve, a fraction of the book
+        "reserve_pct": float(getattr(cfg, "ocean_reserve_pct", 0.0) or 0.0),
         "everest_ticket": float(getattr(cfg, "position_size_value", 0.0)),
         # Selection literals, read out of evaluate()/survival_check() source
         # — None prints DATA_NEEDED if the line moves.

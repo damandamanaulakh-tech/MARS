@@ -96,7 +96,7 @@ EDITABLE_FIELDS = [
     ("budget_share_short",      "Short Cash Share %",      "Capital", "number", 1,    "INACTIVE since the owner's 2026-11-30 decision — this segment has NO total-capital bar and draws on whatever the book has left, so this number changes nothing. The number is kept so a bar can be put back — that is one code setting, not a field on this form, so ask for it. Was owner pick: 24", True),
     ("budget_share_swing",      "Swing Cash Share %",      "Capital", "number", 1,    "INACTIVE since the owner's 2026-11-30 decision — this segment has NO total-capital bar and draws on whatever the book has left, so this number changes nothing. The number is kept so a bar can be put back — that is one code setting, not a field on this form, so ask for it. Was owner pick: 24", True),
     ("budget_share_positional", "Positional Cash Share %", "Capital", "number", 1,    "INACTIVE since the owner's 2026-11-30 decision — this segment has NO total-capital bar and draws on whatever the book has left, so this number changes nothing. The number is kept so a bar can be put back — that is one code setting, not a field on this form, so ask for it. Was owner pick: 10", True),
-    ("budget_share_ocean",      "Ocean Cash Share %",      "Capital", "number", 1,    "Owner pick: 2. ACTIVE — Ocean and Intraday are the only segments the owner left a total-capital bar on (2026-11-30). Ocean uses this share as well as its ticket and slot limits", True),
+    ("budget_share_ocean",      "Ocean Cash Share %",      "Capital", "number", 1,    "Owner pick: 2. ACTIVE — Ocean and Intraday are the only segments the owner left a total-capital bar on (2026-11-30). Ocean uses this share as well as its ticket and slot limits. While Ocean Reserve % (Strategy) is above 0 that reserve REPLACES this share (owner order 2026-12-02)", True),
     ("stop_loss_pct",           "Stop Loss %",             "Risk",    "number", 0.5,  "The category's stop (negative % e.g. -5). For momentum it is the FLOOR: the ATR stop below can only widen it. Applies to new trades; held positions keep the stop they were opened with", True),
     ("atr_stop_enabled",        "ATR Stop On (1/0)",       "Risk",    "number", 1,    "OWNER ORDER 2026-10-05 ('Go for A'). 1 = a new MOMENTUM buy's stop is the wider of the category stop (-5%) and 2 x its own 14-day ATR, capped at -15%. MEASURED (research/stop_cooldown_study): beat the fixed -5% in train (+2.82 vs +0.88) and in the holdout (+21.14 vs +19.33), 30% fewer stop-outs. Cost: trade size is unchanged, so a losing trade on a jumpy name can lose more than 5% (6.8% on average, 15% at most). 0 = fixed stop. Other categories always use their fixed stop", False),
     ("take_profit_pct",         "Take Profit %",           "Risk",    "number", 0.5,  "FALLBACK target only. A new trade's target is k x its own 14-day ATR, kept inside the category's band (Den section 2); this % is used only when the ATR cannot be computed. Held positions keep the target they were opened with", True),
@@ -107,6 +107,8 @@ EDITABLE_FIELDS = [
     ("daily_loss_halt_pct",     "Daily Loss Kill Switch %","Risk",    "number", 0.5,  "Negative %. If the book falls this much in one day, the engine (1) blocks new entries for the rest of the day AND (2) sells every open position that has a live quote at the next exit check in market hours; a name with no quote stays open", True),
     ("min_score_to_enter",      "Min Score to Enter",      "Strategy","number", 1,    "Entry floor for the category selected above. Momentum: applies to the momentum + quality blend. Intraday, short, swing, positional: applies to the AM07 composite on that category's own weights", False),
     ("ocean_enabled",           "Ocean Engine On (1/0)",   "Strategy","number", 1,    "1 = ON (default): Ocean dip buys run in every market regime, beside momentum, but only when all four safety rails pass (VIX knife, damage cluster, stock reclaim, danger veto). 0 = parked. Ocean picks skip the score floor, the momentum gate and the breadth gate", False),
+    ("ocean_reserve_pct",       "Ocean Reserve %",         "Strategy","number", 0.5,  "OWNER ORDER 2026-12-02 ('Kept for Ocean dips', '25 lac yes'): this % of the book is held back for Ocean's dip buys only. No other segment may spend it; Ocean may use all of it in any market state (it replaces Ocean's 2% share). The market-state reserve (correction 20%, panic 40%) still binds every other segment. 0 = no Ocean reserve. Capped at 50%", True),
+    ("ocean_max_positions",     "Ocean Max Positions",     "Strategy","number", 1,    "Most Ocean dip positions held at once, each at the fixed Ocean ticket. 14 x Rs 1,68,750 = Rs 23.6 L uses the 5% reserve in full (owner order 2026-12-02); 8 stopped at Rs 13.5 L", False),
     ("breadth_gate_enabled",    "Breadth Gate On (1/0)",   "Strategy","number", 1,    "1 = (default) block new buys in EVERY category pass (momentum, intraday, short, swing, positional) while the share of stocks above their 200DMA sits INSIDE the band below (measured 40-65%). Below the low edge (washed out) and above the high edge (healthy) buying is allowed. Ocean and VIX-crush re-entry buys are exempt. The band was measured on momentum picks only; applying it to the other four is your order, not a measurement", False),
     ("breadth_block_low",       "Breadth Band Low",        "Strategy","number", 0.01, "Low edge of the no-buy band, share of stocks above their own 200DMA (measured 0.40). BELOW this the tape is washed out and entries are allowed", False),
     ("breadth_block_high",      "Breadth Band High",       "Strategy","number", 0.01, "High edge of the no-buy band (measured 0.65). Above this breadth is healthy and entries are allowed", False),
@@ -678,6 +680,18 @@ def _settings_save_body(form):
         if _c != _v:
             setattr(cfg, _f, _c)
             overrides[_f] = _c
+    # Owner order 2026-12-02: the Ocean reserve is a fraction of the book,
+    # never negative and never more than half of it (category_budget caps
+    # it there too); Ocean's slot count is at least 0.
+    _orv = float(getattr(cfg, "ocean_reserve_pct", 0.0) or 0.0)
+    _orc = min(0.5, max(0.0, _orv)) if _orv == _orv else 0.0
+    if _orc != _orv:
+        cfg.ocean_reserve_pct = _orc
+        overrides["ocean_reserve_pct"] = _orc
+    _oms = int(getattr(cfg, "ocean_max_positions", 8) or 0)
+    if _oms < 0:
+        cfg.ocean_max_positions = 0
+        overrides["ocean_max_positions"] = 0
     if float(getattr(cfg, "kelly_fraction", 0.5)) > 1.0:
         cfg.kelly_fraction = 1.0
         overrides["kelly_fraction"] = 1.0
