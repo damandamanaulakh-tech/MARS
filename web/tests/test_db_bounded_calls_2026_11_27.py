@@ -47,6 +47,9 @@ def test_every_locked_path_call_is_inside_the_bound():
         'archive_trades': 'bulk_write',
         'archive_journal': 'append',
         'history_docs': 'find',
+        # OWNER ORDER 2026-12-02 (row S33): the two side writes of the book save
+        'archive_trade_evidence': 'update_one',
+        'save_validation_event': 'update_one',
     }
     for name, op in want.items():
         fn = next((n for n in ast.walk(tree)

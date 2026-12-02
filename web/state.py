@@ -212,12 +212,22 @@ def _patch_portfolio_save_to_mirror_mongo() -> None:
                 break
             if not ev or ev.get("archived"):
                 continue
+            if not (ev.get("exit") or {}).get("id"):
+                # archive_trade_evidence refuses a record with no exit id
+                # without asking the database; it must not stop the pass below.
+                continue
             if db.archive_trade_evidence(ev):
                 small = {"schema": 1, "trade_id": ev["trade_id"], "archived": True,
                          "entry_id": ev.get("entry", {}).get("id"),
                          "exit_id": ev.get("exit", {}).get("id")}
                 total -= len(json.dumps(ev, default=str).encode()) - len(json.dumps(small).encode())
                 trade.trade_evidence = small
+            else:
+                # OWNER ORDER 2026-12-02 (row S33): one refused or timed-out
+                # archive stops this pass (each call can wait up to 20 s while
+                # the book lock is held); the evidence stays in RAM and the
+                # next save tries again.
+                break
 
     @_checkpoint
     def _save_with_mirror(self: Portfolio) -> bool:
