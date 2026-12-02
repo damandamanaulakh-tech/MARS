@@ -14,6 +14,31 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **2 DEC EVENING (read first): OWN-OCEAN-RES-01 BUILT, on this branch (PR #244 now carries CODE, NOT
+  merged; merge only on the owner's word, outside 09:15-15:30).** Owner: "consider 5% of capital for
+  this ... infect do in the app too" + options card "Kept for Ocean dips" + "25 lac yes ... at one time
+  only one thing will happen and it can use full that time". One pool (market state is one value at a
+  time, so the owner's 9%/3%-each alternative is not needed). `Config.ocean_reserve_pct` default 0.0
+  (tests/replays unchanged); `state._migrate_ocean_reserve` stores 0.05 + `ocean_max_positions` 14 once
+  (marker ocean_reserve_2026_12_02, journal OCEAN_RESERVE_SET). can_open: others held to equity x (1 -
+  regime - 0.05) on own cost and may not spend the unspent pool; Ocean bounded by pool + cash, NOT by
+  the regime reserve (`ocean_reserve_full`). Rotation counts the pool as unspendable (it may now sell a
+  near-target winner where cash used to pay). Full suite 4,393 passed, 0 failed. Release record
+  docs/repairs/releases/2026-12-02-ocean-reserve.md.
+  **Artifacts this day:** MARS Upgrade Table FUJ2Qgv3VkG5ejPt8fLj7e (108 rows: Returns Wealth, Univest
+  course, 25 apps, Live Trades Review rows, 1 Dec exit-audit rows; ship order; owner picks rows one at
+  a time) · MARS App Review deck 4ueMqSNvQwd21oSjTdPhFf (46 slides, every process from code).
+  **Returns Wealth** (Optibase, com.optionbase.optionbase): company not SEBI-registered; 7 public F&O
+  algos; "33 trade types" not public. **Univest Drive folder "Univest"** = 47 screenshots of the
+  Markets Mentorship course (M02-M12), not algo rules; 15 had no Drive OCR yet. The owner's Univest
+  algo advert promises "minimum 3.84% daily" - told the owner it is impossible; owner: "be focused on
+  app we are building".
+  **2027 HOLIDAYS: owner said "yes add holiday list"; NSE has NOT published 2027** (holiday-master API
+  CM = 2026 only, checked 2 Dec). Daily watch trigger trig_012DppwSnA73rgf6YpRaTnfT (19:13 IST) builds
+  the change the day it appears; never guess dates. PR #244 check-in 3: trig_01U2C4gNCwqNkaLVmKDvKBuH.
+  **HARNESS: Workflow/subagents hit the WEEKLY usage limit (resets 7 Dec 06:00 UTC)** - do work directly.
+  Results-day blackout (engine.py ~1344) has NO dates since the Aug audit -> never fires (row U3; NSE
+  /api/corporate-board-meetings answers this host). Live 2 Dec: history_tickers 2,829, scan 1,012/1,200.
 - **2 DEC (read first): PR #242 MERGED 01:41 IST on the owner's "go" (main `062743a`) - AND RENDER
   NEVER DEPLOYED IT.** The owner's Render Deploys list (09:16 IST) had NO entry for 062743a (newest
   still faf32f5): not a failed deploy, a SKIPPED one. CAUSE: I squash-merged with `gh api ... /merge`
