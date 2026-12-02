@@ -139,3 +139,14 @@ One journal line `OWNER_BOOK_TRUE_UP` records every amount.
   shows "buy charges on open positions" for buys after 1 Dec until each sale.
 - More cash means more room to buy under the unchanged rules, and slab-sized
   tickets grow slightly with equity.
+
+## Deploy note (2 December 2026)
+
+Merged on the owner's "go" at 01:41 IST as `062743a`. Render did **not**
+deploy it: the squash commit's message body listed every commit on the branch,
+and one of them carried `[skip render]` (the branch began as a records-only
+pull request). Render skips any push whose commit message contains that tag,
+so no deploy was started (the owner's Render Deploys list showed none). The
+build goes live with the follow-up pull request that records this, merged in a
+quiet window; the book true-up runs on that build's first start-up. From now
+on every squash merge passes its own commit message.

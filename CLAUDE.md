@@ -14,10 +14,21 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
-- **NIGHT 1→2 DEC (read first): PR #242 now CARRIES CODE (draft, NOT merged, head 356370b+;
-  title no longer [skip render]) = DISP-005 dashboard + BOOK-001 owner book true-up. Release record
-  docs/repairs/releases/2026-12-01-dashboard-money-and-book.md. Full local suite 4,368 passed, 0 failed.
-  Awaits the owner's "go".** Owner rule given mid-build, BINDING: **"no rules for money and buying
+- **2 DEC (read first): PR #242 MERGED 01:41 IST on the owner's "go" (main `062743a`) - AND RENDER
+  NEVER DEPLOYED IT.** The owner's Render Deploys list (09:16 IST) had NO entry for 062743a (newest
+  still faf32f5): not a failed deploy, a SKIPPED one. CAUSE: I squash-merged with `gh api ... /merge`
+  passing only `commit_title`, so GitHub filled the commit BODY with every commit message on the
+  branch - one of them read "* [skip render] DISP-004 live ... records and session notes" (the branch
+  began as a records-only PR) - and Render skips any push whose commit message contains
+  `[skip render]`, body included. **RULE: every squash merge passes `commit_message` explicitly (a
+  plain summary, never the branch's commit list); grep the merged message for "skip render" when a
+  PR carries code.** A PR that starts as `[skip render]` and later gets code must also lose the tag
+  from its COMMITS, not only its title. The redeploy goes out as a follow-up PR (this note), merged
+  in a quiet window (15:40-16:30 IST); the BOOK-001 true-up runs on that build's first boot.
+- **NIGHT 1→2 DEC: PR #242 then CARRIED CODE (head 356370b+, title no longer [skip render]) =
+  DISP-005 dashboard + BOOK-001 owner book true-up. Release record
+  docs/repairs/releases/2026-12-01-dashboard-money-and-book.md. Full local suite 4,368 passed, 0 failed.**
+  Owner rule given mid-build, BINDING: **"no rules for money and buying
   selling or anything change with dashboard changes, if u did, re do"** - so the reserve-at-boot
   "fix the source" and buy-charges-at-sale-for-new-buys were BUILT AND REMOVED; never re-add them
   as part of a screen change. Owner order (verbatim) on where the ₹6.77 L went: "it should not exist
