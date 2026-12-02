@@ -14,7 +14,14 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
-- **2 DEC EVENING (read first): OWN-OCEAN-RES-01 BUILT, on this branch (PR #244 now carries CODE, NOT
+- **2 DEC NIGHT (read first): PR #244 (OWN-OCEAN-RES-01, the 5% Ocean reserve) MERGED 21:28 IST on the owner's
+  "merge and ship" = main `5e86a52`, LIVE 21:30:13 IST (`/healthz build_commit`; book save confirmed 21:29:59,
+  write_error None, intraday_buying still false). Branch restarted from main. Runtime proof still owed: journal
+  `OCEAN_RESERVE_SET` + Dashboard Reserved tile "kept for Ocean dips (pool ₹25,00,000)" + Settings Ocean Reserve % 5 /
+  Ocean Max Positions 14 (owner login). From the next 09:20 scan the other segments deploy at most 95% (bull/neutral),
+  75% (correction), 55% (panic); rotation may sell a near-target winner sooner. The records PR for this note is a
+  draft: merge only in a quiet window on the owner's word (a docs merge is a restart).
+- **2 DEC EVENING: OWN-OCEAN-RES-01 BUILT, on this branch (PR #244 then carried CODE, NOT
   merged; merge only on the owner's word, outside 09:15-15:30).** Owner: "consider 5% of capital for
   this ... infect do in the app too" + options card "Kept for Ocean dips" + "25 lac yes ... at one time
   only one thing will happen and it can use full that time". One pool (market state is one value at a
