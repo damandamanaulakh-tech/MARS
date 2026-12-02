@@ -665,6 +665,70 @@ def _migrate_intraday_buying_off(cfg, p) -> bool:
     return True
 
 
+OCEAN_RESERVE_MARKER = "ocean_reserve_2026_12_02"
+OCEAN_RESERVE_ORDER = {"ocean_reserve_pct": 0.05, "ocean_max_positions": 14}
+
+
+def _migrate_ocean_reserve(cfg, p) -> bool:
+    """OWNER ORDER 2026-12-02: "consider 5% of capital for this n spilt as
+    mentioned in the app, infect do in the app too"; then, on the options
+    card, "Kept for Ocean dips" with "25 lac yes ... at one time only one
+    thing will happen and it can use full that time".
+
+    ONE TIME, the OWN-INTRA-02 pattern: the first boot of this build that has
+    its database stores an Ocean reserve of 5% of the book (Rs 25 L on Rs 5
+    Cr) and lifts Ocean's slot ceiling from 8 to 14 so the pool can be used
+    in full at the fixed Rs 1,68,750 ticket (14 x 1,68,750 = Rs 23.6 L; 8
+    slots stopped at Rs 13.5 L). After that the stored values and the
+    owner's own Settings edits govern; no later boot touches them.
+
+    The Config defaults stay 0% and 8 (tests, committed replays and studies
+    read the defaults). Written and READ BACK before the marker is stored;
+    with the live database down or not handing the values back, the order
+    holds for THIS RUN only and is retried at the next boot. A run with no
+    database configured (dev, tests) is untouched. Returns True only when
+    this call stored the order."""
+    from datetime import datetime as _dt
+    if not db.is_connected():
+        if db.mongo_expected():
+            for k, v in OCEAN_RESERVE_ORDER.items():
+                setattr(cfg, k, v)
+            log.warning("Ocean reserve (owner order 2026-12-02) holds for "
+                        "this run only - the database is down; retried at "
+                        "the next boot")
+        return False
+    if db.load_settings(doc_id="migrations").get(OCEAN_RESERVE_MARKER):
+        return False
+    was = {k: getattr(cfg, k, None) for k in OCEAN_RESERVE_ORDER}
+    db.save_settings(dict(OCEAN_RESERVE_ORDER))
+    stored = db.load_settings()
+    if any(stored.get(k) != v for k, v in OCEAN_RESERVE_ORDER.items()):
+        for k, v in OCEAN_RESERVE_ORDER.items():
+            setattr(cfg, k, v)
+        log.warning("Ocean reserve (owner order 2026-12-02) was not confirmed "
+                    "by the database - it holds for this run and is retried "
+                    "at the next boot")
+        return False
+    for k, v in OCEAN_RESERVE_ORDER.items():
+        setattr(cfg, k, v)
+    db.save_settings({OCEAN_RESERVE_MARKER: True}, doc_id="migrations")
+    p.decision_journal.append({
+        "ts": _dt.utcnow().isoformat(),
+        "action": "OCEAN_RESERVE_SET",
+        "from": was, "to": dict(OCEAN_RESERVE_ORDER), "settings_saved": True,
+        "source": "owner order 2026-12-02, applied once at start-up",
+        "why": ("Owner order of 2 December: keep 5% of the book for Ocean's "
+                "dip buys only (Rs 25 L on Rs 5 Cr). No other segment may "
+                "spend it; Ocean may use all of it in whatever market state "
+                "is current, and its slot ceiling rises from 8 to 14 so the "
+                "pool can be used in full at the fixed Rs 1,68,750 ticket. "
+                "The market-state reserve (correction 20%, panic 40%) is "
+                "unchanged for every other segment. Both numbers can be "
+                "changed in Settings; this start-up step does not run again."),
+    })
+    return True
+
+
 BOOK_TRUE_UP_MARKER = "book_true_up_2026_12_01"
 BOOK_TRUE_UP_SELECTION = "book_true_up_2026_12_01_selection"
 BOOK_TRUE_UP_REFUSED = "book_true_up_2026_12_01_refused"
@@ -1242,6 +1306,14 @@ def _bootstrap() -> None:
             _PORTFOLIO.save()
     except Exception:
         log.exception("intraday-buying-off order not applied")
+
+    # OWNER ORDER 2026-12-02 ("Kept for Ocean dips", "25 lac yes"): 5% of
+    # the book is held for Ocean once, on the first boot with the database.
+    try:
+        if _migrate_ocean_reserve(_CFG, _PORTFOLIO):
+            _PORTFOLIO.save()
+    except Exception:
+        log.exception("Ocean reserve order not applied")
 
     # Owner order 2026-07-30: cash follows starting_capital (delta, journaled).
     if _PORTFOLIO.sync_capital(_CFG):

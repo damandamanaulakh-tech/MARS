@@ -3573,6 +3573,12 @@ class TradingEngine:
                         for p in self.portfolio.positions.values())
                     available = max(0.0, self.portfolio.cash
                                     - current_eq * reserve - reserved)
+                    pool_left = cb.ocean_unspent(
+                        cfg, self.portfolio.positions, current_eq)
+                    if pool_left > 0:          # owner order 2026-12-02
+                        available = (min(max(0.0, self.portfolio.cash - reserved), pool_left)
+                                     if category == cb.OCEAN
+                                     else max(0.0, available - pool_left))
                     share_room = cb.room(cfg, self.portfolio.positions,
                                          category, current_eq)
                     if share_room is not None:
@@ -3600,6 +3606,16 @@ class TradingEngine:
             return []
         tickets = {pk["ticker"]: _ticket(pk) for pk in fresh}
         need = sum(tickets.values())
+        # OWNER ORDER 2026-12-02 (Ocean reserve): the cash the Ocean pool has
+        # not spent is not spendable by any other segment, and Ocean's own
+        # spendable is that pool - the same split risk.can_open makes, so a
+        # sale is never made for cash the buy could not use.
+        pool_left = cb.ocean_unspent(cfg, held, eq)
+        if pool_left > 0:
+            if self._loss_halt_category(fresh[0], cfg) == cb.OCEAN:
+                spendable = min(self.portfolio.cash - _reserved_cash, pool_left)
+            else:
+                spendable -= pool_left
         shortfall = need - spendable
 
         # OWNER ORDER 2026-10-04 (category cash budgets): each pass is one
