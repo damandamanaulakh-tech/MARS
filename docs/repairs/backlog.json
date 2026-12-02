@@ -5934,5 +5934,33 @@
     "deployment_revision": "5e86a529914c06543c1cbfc972461beed20e2a9f",
     "source_sheet": "",
     "source_row": ""
+  },
+  {
+    "id": "OWN-BATCH-01",
+    "priority": "P1",
+    "area": "Owner control",
+    "finding": "A strategy batch snapshotted EVERY setting at its start and put them ALL back at its end (web/strategy_batch.py finally block: vars(cfg).clear(); update(snapshot)). The Dashboard Intraday switch changes the same config object in place without the mode lock, so an Intraday OFF tap made while a batch ran was undone in memory when the batch finished (Priority Sequence goal R17; table row S37).",
+    "impact": "OWNER CONTROL. After the fix a batch puts back only what it changes itself (mode, the eight preset-owned exit/entry fields, the owner's per-mode overrides it re-applies, and the regime cash reserve the engine sets per scan). Every other setting, including the Intraday buying switch, keeps the value it holds when the batch ends. No score, floor, stop, target, size or entry rule changes.",
+    "source_severity": "HIGH",
+    "source_status": "OWNER REQUEST 2026-12-02",
+    "updated_state": "LOCAL_TESTED",
+    "review_note": "Owner answer 2 Dec night: 'yes, right' to 'your last tap always wins, and a running batch picks up the change at once'. The running batch already read the live object; only the end-of-batch restore was wrong. Settings saves and the mode quick-switch are refused while a batch holds the rotation lock, so the Intraday switch is the one lock-free path that could change a setting mid-batch.",
+    "draft_state": "BUILT",
+    "proposed_fix": "Restore only batch-owned fields (strategy_batch._batch_owned_fields / _restore_batch_fields); journal the settings kept from during the batch.",
+    "effort": "S",
+    "source_evidence": "web/strategy_batch.py _run finally block (before: vars(engine.cfg).clear()/update(cfg_snapshot)); web/routes/settings_routes.py set_intraday_entries changes cfg in place without the mode lock.",
+    "source_origin": "Owner's uploaded Priority Sequence (goal R17) + MARS Upgrade Table row S37",
+    "owner_decision": "Owner 2 Dec night, table row S37: 'yes right' ('your last tap always wins, and a running batch picks up the change at once').",
+    "owner_note": "",
+    "current_evidence": "docs/repairs/releases/2026-12-03-batch-keeps-owner-switch.md",
+    "related_id": "OWN-INTRA-02",
+    "acceptance": "Toggle OFF/ON during a batch phase, batch failure, journal line; the next automatic pass uses the owner's setting; batch-owned fields still restored.",
+    "workflow": "LOCAL_TESTED",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": ""
   }
 ]
