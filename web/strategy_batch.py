@@ -180,6 +180,48 @@ def start(engine, requested_by, request_id, override_measured_performance=False)
     return _view(portfolio, _record_copy(portfolio, request_id))
 
 
+# OWNER ORDER 2026-12-02 (table row S37 / Priority Sequence goal R17: "your
+# last tap always wins, and a running batch picks up the change at once").
+# A batch used to snapshot EVERY setting at its start and put them ALL back at
+# its end, so an Intraday OFF tap made while it ran (the Dashboard switch
+# changes engine.cfg in place, deliberately without the mode lock) was undone
+# in memory the moment the batch finished. Now the batch puts back only what
+# the batch itself changes: the mode it rotates through, the fields
+# apply_mode_preset writes for each mode (plus the owner's per-mode overrides
+# it re-applies) and the regime cash reserve the engine sets on every scan.
+# Every other setting keeps whatever value it holds when the batch ends - the
+# owner's switch is the same object the running batch reads, so a tap takes
+# effect at once and is never reverted. Pinned against
+# settings_routes.PRESET_OWNED_FIELDS in the tests.
+PRESET_FIELDS = (
+    "stop_loss_pct", "take_profit_pct", "trailing_stop_pct", "score_decay_exit",
+    "max_hold_days", "min_score_to_enter", "breakout_threshold_pct",
+    "volume_confirm_ratio",
+)
+
+
+def _batch_owned_fields(snapshot):
+    """The settings a batch run changes itself and must therefore put back."""
+    owned = {"mode", "cash_reserve_pct", *PRESET_FIELDS}
+    overrides = snapshot.get("preset_overrides") or {}
+    for mode in (*MODES, snapshot.get("mode")):
+        owned.update((overrides.get(mode) or {}).keys())
+    return owned
+
+
+def _restore_batch_fields(cfg, snapshot):
+    """Put back only the batch-owned settings; return the other settings
+    that changed while the batch ran (kept as they are, e.g. the Intraday
+    switch), so the final journal line can name them."""
+    live = vars(cfg)
+    owned = _batch_owned_fields(snapshot)
+    for key in owned:
+        if key in snapshot:
+            live[key] = snapshot[key]
+    return sorted(k for k in live
+                  if k not in owned and (k not in snapshot or live[k] != snapshot[k]))
+
+
 def _checkpoint(portfolio):
     try:
         return portfolio.save() is True and not portfolio.entry_block_reason()
@@ -312,9 +354,9 @@ def _run(engine, request_id, rotation_lock):
                     item["status"] = "failed"
     finally:
         try:
+            kept_live = []
             if cfg_snapshot is not None:
-                vars(engine.cfg).clear()
-                vars(engine.cfg).update(cfg_snapshot)
+                kept_live = _restore_batch_fields(engine.cfg, cfg_snapshot)
             _update(portfolio, record, completed_at=_stamp())
             if acquired_mode:
                 # This immutable event describes execution, not an already
@@ -322,6 +364,7 @@ def _run(engine, request_id, rotation_lock):
                 with portfolio._lock:
                     portfolio.decision_journal.append({"ts": _stamp(), "action": "OWNER_STRATEGY_BATCH",
                         "request_id": request_id, "result": deepcopy(record), "execution": "paper",
+                        "settings_changed_during_batch_kept": kept_live,
                         "final_save_confirmation": "pending"})
                 if not _checkpoint(portfolio):
                     with portfolio._lock:

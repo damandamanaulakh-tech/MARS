@@ -78,3 +78,16 @@ serves all of them and the 9% / 3%-each alternative is not needed.
 - Runtime proof: the first boot after the merge journals `OCEAN_RESERVE_SET`
   and the Dashboard's Reserved tile names the pool. Whether Ocean ever spends
   it depends on Ocean's rails; it has been rare by design.
+
+## Deployed
+
+- PR #244 squash-merged 2 Dec 2026 21:28 IST on the owner's "merge and ship"
+  (main `5e86a52`, explicit commit message, no skip tag; outside market hours).
+- `/healthz` read 21:30:13 IST: `build_commit` 5e86a52, memory rss 212 /
+  peak 251 MiB (fresh process), book save confirmed 21:29:59 IST,
+  `write_error` None, `intraday_buying` false (the 1 Dec owner order held
+  across the restart), readiness all green.
+- The first boot ran the one-time start-up step on a connected database. Its
+  journal line `OCEAN_RESERVE_SET` and the Dashboard's Reserved tile
+  ("kept for Ocean dips (pool ₹25,00,000)") need the owner's login to read;
+  Settings should show Ocean Reserve % = 5 and Ocean Max Positions = 14.
