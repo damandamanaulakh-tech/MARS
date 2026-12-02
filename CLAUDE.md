@@ -23,8 +23,14 @@ Atlas, not in any repo — repo moves never touch money or memory.
   `[skip render]`, body included. **RULE: every squash merge passes `commit_message` explicitly (a
   plain summary, never the branch's commit list); grep the merged message for "skip render" when a
   PR carries code.** A PR that starts as `[skip render]` and later gets code must also lose the tag
-  from its COMMITS, not only its title. The redeploy goes out as a follow-up PR (this note), merged
-  in a quiet window (15:40-16:30 IST); the BOOK-001 true-up runs on that build's first boot.
+  from its COMMITS, not only its title. **LIVE: 062743a went live ~09:18 IST 2 Dec** (the owner
+  pressed Manual Deploy; book save confirmed 09:18:45 = the true-up boot); then **PR #243 (these
+  notes) merged 09:19:35 on the owner's "merge it now" -> a92f598 live 09:21:24**. That second
+  restart cut the 09:20 rotation at 1/5; the resume tick finished it **5/5 at 10:02 IST after 3
+  resume attempts**, write_error None throughout, peak rss ~612 MiB. The true-up's result (cash, the
+  removed half) is NOT readable from a session - the owner's Dashboard day-walk line shows it; an
+  amber note appears only if it was refused or is pending. A docs-only merge IS a deploy = restart:
+  merge records PRs only in a quiet window unless the owner says now.
 - **NIGHT 1→2 DEC: PR #242 then CARRIED CODE (head 356370b+, title no longer [skip render]) =
   DISP-005 dashboard + BOOK-001 owner book true-up. Release record
   docs/repairs/releases/2026-12-01-dashboard-money-and-book.md. Full local suite 4,368 passed, 0 failed.**
