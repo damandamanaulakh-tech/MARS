@@ -19,35 +19,51 @@ from web.tests.test_decision_evidence_2026_11_11 import NOW, book  # noqa: F401
 
 # ------------------------------------------------------------ the limit
 
-@pytest.mark.parametrize('call', ['archive_trade_evidence', 'save_validation_event'])
-def test_both_side_writes_carry_the_book_save_deadline(monkeypatch, call):
+# The three call shapes production sends: the evidence archive; a validation
+# event whose run manifest is not stored yet (update_one on validation_runs,
+# then on validation_events); and the usual per-event shape, whose run is
+# already stored (find_one on validation_runs, then update_one on events).
+SHAPES = {
+    'evidence': lambda: db.archive_trade_evidence({'trade_id': 't', 'exit': {'id': 'x1'}}),
+    'event_with_new_run': lambda: db.save_validation_event({
+        '_id': 'e1', 'kind': 'entry', 'observed_at': 'now',
+        'run': {'id': 'r1', 'settings': {'mode': 'swing'}}}),
+    'event_with_stored_run': lambda: db.save_validation_event({
+        '_id': 'e2', 'kind': 'equity', 'observed_at': 'now', 'run': {'id': 'r1'}}),
+}
+
+
+@pytest.mark.parametrize('shape', sorted(SHAPES))
+def test_every_database_call_of_both_side_writes_carries_the_deadline(monkeypatch, shape):
     import pymongo._csot as csot
     seen = []
 
-    def spy(*a, **k):
-        seen.append(csot.get_timeout())
-        return SimpleNamespace(acknowledged=True)
+    def spy(name):
+        def call(*a, **k):
+            seen.append((name, csot.get_timeout()))
+            return {'_id': 'r1'} if name == 'find_one' else SimpleNamespace(acknowledged=True)
+        return call
 
     class Coll:
-        update_one = staticmethod(spy)
-        find_one = staticmethod(lambda *a, **k: {'_id': 'r1'})
+        update_one = staticmethod(spy('update_one'))
+        find_one = staticmethod(spy('find_one'))
     monkeypatch.setattr(db, '_CONNECTED', True)
     monkeypatch.setattr(db, '_DB', SimpleNamespace(
         trade_evidence=Coll(), validation_runs=Coll(), validation_events=Coll()))
     assert csot.get_timeout() is None
-    if call == 'archive_trade_evidence':
-        ok = db.archive_trade_evidence({'trade_id': 't', 'exit': {'id': 'x1'}})
-    else:
-        ok = db.save_validation_event({
-            '_id': 'e1', 'kind': 'entry', 'observed_at': 'now',
-            'run': {'id': 'r1', 'settings': {'mode': 'swing'}}})
-    assert ok is True
-    assert seen and all(t == db.LOCKED_PATH_TIMEOUT_S for t in seen), (call, seen)
+    assert SHAPES[shape]() is True
+    want = {'evidence': ['update_one'], 'event_with_new_run': ['update_one', 'update_one'],
+            'event_with_stored_run': ['find_one', 'update_one']}[shape]
+    assert [n for n, _ in seen] == want, seen
+    assert all(t == db.LOCKED_PATH_TIMEOUT_S for _, t in seen), seen
     assert csot.get_timeout() is None, "the limit must not leak past the call"
 
 
-@pytest.mark.parametrize('call', ['archive_trade_evidence', 'save_validation_event'])
-def test_a_timed_out_side_write_reports_false_and_raises_nothing(monkeypatch, call):
+@pytest.mark.parametrize('shape', sorted(SHAPES))
+def test_a_timed_out_side_write_still_reports_false_and_raises_nothing(monkeypatch, shape):
+    """A regression guard, not proof of the change: each call already had its
+    own handler. It pins that the limit's timeout is caught there and never
+    escapes into the book save."""
     from pymongo.errors import NetworkTimeout
 
     def stall(*a, **k):
@@ -59,21 +75,7 @@ def test_a_timed_out_side_write_reports_false_and_raises_nothing(monkeypatch, ca
     monkeypatch.setattr(db, '_CONNECTED', True)
     monkeypatch.setattr(db, '_DB', SimpleNamespace(
         trade_evidence=Coll(), validation_runs=Coll(), validation_events=Coll()))
-    if call == 'archive_trade_evidence':
-        assert db.archive_trade_evidence({'trade_id': 't', 'exit': {'id': 'x1'}}) is False
-    else:
-        assert db.save_validation_event({
-            '_id': 'e1', 'kind': 'entry', 'observed_at': 'now',
-            'run': {'id': 'r1', 'settings': {'mode': 'swing'}}}) is False
-
-
-def test_the_locked_path_list_names_both_side_writes():
-    """The NEW-03 pin reads db.py's syntax tree; both are on its list now."""
-    import inspect
-    from web.tests import test_db_bounded_calls_2026_11_27 as pins
-    src = inspect.getsource(pins.test_every_locked_path_call_is_inside_the_bound)
-    assert "'archive_trade_evidence': 'update_one'" in src
-    assert "'save_validation_event': 'update_one'" in src
+    assert SHAPES[shape]() is False
 
 
 # ------------------------------------------------------- one failure stops

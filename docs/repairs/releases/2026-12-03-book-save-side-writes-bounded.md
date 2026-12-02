@@ -39,14 +39,19 @@ the database once per trade, so even with a limit one stalled save could cost
 
 ## Tests
 
-`web/tests/test_book_save_side_writes_bounded_2026_12_03.py`: both calls carry
-the book-save deadline (read from pymongo's own state) and it does not leak past
-the call; a timed-out call returns False and raises nothing; the NEW-03 list
-names both; one failed archive stops the pass (one call, not three) and loses
-nothing; a record with no exit id does not block the ones after it; a good save
-still archives every record it needs to; the next save retries from the same
-record and each record is sent once it lands. The NEW-03 syntax-tree pin
-(`test_db_bounded_calls_2026_11_27.py`) now lists both calls.
+`web/tests/test_book_save_side_writes_bounded_2026_12_03.py`: every database
+call of the three shapes production sends carries the book-save deadline (read
+from pymongo's own state) and it does not leak past the call - the evidence
+archive, an event whose run manifest is new, and the usual event whose run is
+already stored (`find_one` then `update_one`); a timed-out call still returns
+False and raises nothing (a regression guard: the handlers existed before); one
+failed archive stops the pass (one call, not three) and loses nothing; a record
+with no exit id does not block the ones after it; a good save still archives
+every record it needs to; the next save retries from the same record and each
+record is sent once it lands. The NEW-03 syntax-tree pin
+(`test_db_bounded_calls_2026_11_27.py`) now lists both calls. An independent
+review (three readers, three skeptics per finding) found no defect in the
+change; its notes on weak tests were applied (one call shape was unpinned).
 
 ## Limits
 

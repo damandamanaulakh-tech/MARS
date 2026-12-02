@@ -48,14 +48,6 @@ def test_one_journal_mixing_both_forms_no_longer_crashes():
     assert state._book_activity_ts(journal) == datetime(2026, 12, 1, 4, 45)
 
 
-def test_the_old_reader_really_crashed_on_this_journal():
-    """The fault being fixed, shown on the plain library: a zoned and a plain
-    time cannot be ordered."""
-    with pytest.raises(TypeError):
-        _ = (datetime.fromisoformat('2026-12-01T10:15:00+05:30')
-             > datetime.fromisoformat('2026-12-01T04:00:00'))
-
-
 # ------------------------------------------------- across the two books
 
 def _stamp(book, when):
@@ -83,7 +75,11 @@ def test_an_ist_stamp_that_looks_later_but_is_earlier_loses(tmp_path, monkeypatc
     _stamp(persisted, '2026-11-27T10:00:00+05:30')
     monkeypatch.setattr(db, 'load_portfolio', lambda **kw: deepcopy(persisted))
     state.heal_after_reconnect()
-    assert set(p.positions) == {'OUTAGE.NS'}
+    assert set(p.positions) == {'OUTAGE.NS'} and p.cash == 222_222.0
+    # kept by choice, not left behind by a refused recovery
+    assert db.recovered_pending() is False
+    assert [r['kept'] for r in p.decision_journal
+            if r.get('action') == 'MONGO_RECOVERED_CONFLICT_RESOLVED'] == ['session']
 
 
 def test_a_zoned_durable_book_that_really_is_newer_wins(tmp_path, monkeypatch, store):
@@ -104,13 +100,17 @@ def test_the_same_moment_in_two_forms_is_a_tie_and_keeps_the_durable_copy(
     monkeypatch.setattr(db, 'load_portfolio', lambda **kw: deepcopy(persisted))
     state.heal_after_reconnect()
     assert set(p.positions) == {'OLD1.NS', 'OLD2.NS'}
+    assert db.recovered_pending() is False
+    assert [r['kept'] for r in p.decision_journal
+            if r.get('action') == 'MONGO_RECOVERED_CONFLICT_RESOLVED'] == ['database']
 
 
-def test_a_second_recovery_after_the_first_changes_nothing(tmp_path, monkeypatch, store):
+def test_a_heal_call_after_a_completed_recovery_changes_nothing(tmp_path, monkeypatch, store):
     p, persisted = two_books(tmp_path, monkeypatch, store, session_newer=True)
     _stamp(persisted, '2026-11-26T10:00:00+05:30')
     monkeypatch.setattr(db, 'load_portfolio', lambda **kw: deepcopy(persisted))
     state.heal_after_reconnect()
+    assert db.recovered_pending() is False            # the first call completed it
     before = (set(p.positions), p.cash, len(store.archive))
-    state.heal_after_reconnect()                       # recovery already claimed
+    state.heal_after_reconnect()                       # nothing left to recover
     assert (set(p.positions), p.cash, len(store.archive)) == before

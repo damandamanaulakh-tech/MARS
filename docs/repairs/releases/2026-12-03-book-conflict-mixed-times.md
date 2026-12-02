@@ -35,15 +35,30 @@ the recovery never completed, the save guard kept refusing the book
 `web/tests/test_book_conflict_mixed_times_2026_12_03.py`: every readable form
 (plain, +05:30, Z, +00:00, date only, zoned and plain datetimes) becomes plain
 UTC; unreadable values are skipped; one journal mixing both forms no longer
-crashes and finds the true newest; the fault itself shown on the plain library;
-across two books - a zoned durable book against a plain session book completes
-the recovery; an IST stamp that looks later but is earlier loses; a zoned book
-that really is newer wins; the same moment in two forms is a tie and keeps the
-durable copy; a second recovery after the first changes nothing. The XR-070
-tests (`test_book_conflict_2026_11_27.py`) are unchanged and still pass.
+crashes and finds the true newest; across two books - a zoned durable book
+against a plain session book completes the recovery; an IST stamp that looks
+later but is earlier loses (and the journal says the session copy was kept by
+choice, not left behind by a refused recovery); a zoned book that really is
+newer wins; the same moment in two forms is a tie and keeps the durable copy; a
+heal call after a completed recovery changes nothing. The XR-070 tests
+(`test_book_conflict_2026_11_27.py`) are unchanged and still pass.
+
+An independent review (three readers, three skeptics per finding) found no
+defect in the change and confirmed the fault is live, not theoretical: real
+journals already mix plain `utcnow()` stamps with `+00:00` stamps (exit and scan
+decision rows), so before this change the two-book recovery would have raised
+on every real book.
 
 ## Limits
 
-No money rule changes. Runtime proof needs a real outage with two books; the
+- Older than this change and not altered by it: when the first recovery attempt
+  is refused (an archive write fails), the journal line it writes
+  (`MONGO_RECOVERED_CONFLICT`) is stamped with the current time and counts as the
+  session book's newest action on the retry, so the retry keeps the session
+  copy. Both copies are filed in `portfolio_archive` before either is chosen,
+  so nothing is lost; listed here so it is not mistaken for part of this fix.
+- A zoned stamp at the very edge of the calendar (year 1 or 9999) would still
+  raise; no writer in the app produces one.
+- No money rule changes. Runtime proof needs a real outage with two books; the
 journal line `MONGO_RECOVERED_CONFLICT_RESOLVED` shows which was kept and both
 "last action" times in UTC.
