@@ -107,7 +107,6 @@ def _note_values() -> dict:
     put("universe_file", universe_file)
     put("scan_source", scan_source)
     put("scan_target", lambda: f"{int(cfg.universe_target_size):,}")
-    put("max_positions", lambda: int(cfg.max_positions))
     put("floor_cr", floor_cr)
     put("real_volume_days", real_days)
     put("momentum_floor", momentum_floor)

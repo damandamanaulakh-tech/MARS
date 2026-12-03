@@ -68,11 +68,11 @@ def test_lens_never_opens_a_position_or_changes_config():
     p = state.portfolio()
     cfg = state.cfg()
     before = (len(p.positions), p.cash, cfg.position_size_value,
-              cfg.max_positions, cfg.mode)
+              cfg.max_sector_positions, cfg.mode)
     with patch("web.db.is_connected", return_value=False):
         assert _owner().get("/lens?ticker=RELIANCE").status_code == 200
     assert (len(p.positions), p.cash, cfg.position_size_value,
-            cfg.max_positions, cfg.mode) == before
+            cfg.max_sector_positions, cfg.mode) == before
 
 
 def test_lens_is_reached_through_mars_den():

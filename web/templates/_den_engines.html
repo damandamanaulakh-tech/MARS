@@ -106,7 +106,7 @@
       <div class="p-4 text-sm space-y-3">
         <div>
           <div class="text-[10px] tracking-widest text-ink-faint uppercase">Ticket</div>
-          <div class="text-xs mt-1">₹<strong>{{ eng.ocean.ticket | inr }}</strong> per dip trade (fixed, "ocean_fixed"), max <strong>{{ eng.ocean.max_positions }}</strong> concurrent slots. Ocean also uses its own cash share within the six-segment allocation; the Risk page shows its current percentage, limit and remaining funds. Its ticket × slots ceiling is ₹{{ (eng.ocean.ticket * eng.ocean.max_positions) | inr }}, and the cash-share limit may bind earlier. The can_open gates apply (cash, regime reserve, category share, sector cap, heat, ceiling, minimum size); the measured-Kelly cap is not applied to it.</div>
+          <div class="text-xs mt-1">₹<strong>{{ eng.ocean.ticket | inr }}</strong> per dip trade (fixed, "ocean_fixed"), max <strong>{{ eng.ocean.max_positions }}</strong> concurrent slots. Ocean also uses its own cash share within the six-segment allocation; the Risk page shows its current percentage, limit and remaining funds. Its ticket × slots ceiling is ₹{{ (eng.ocean.ticket * eng.ocean.max_positions) | inr }}, and the cash-share limit may bind earlier. The can_open gates apply (cash, regime reserve, category share, sector cap, heat, minimum size); the measured-Kelly cap is not applied to it.</div>
           {% if eng.ocean.reserve_pct and eng.ocean.reserve_pct > 0 %}<div class="text-xs mt-1" data-den-ocean-reserve="1"><strong>Ocean reserve {{ '%.1f' % (eng.ocean.reserve_pct * 100) }}% of the book</strong> (owner order 2 Dec 2026): held back from every other segment and spent by Ocean alone, in any market state. While it is set it replaces Ocean's cash share and the market-state reserve does not shrink it; the other segments are held to Total × (100% − market-state % − {{ '%.1f' % (eng.ocean.reserve_pct * 100) }}%).</div>{% endif %}
         </div>
         <div>
@@ -196,7 +196,7 @@
           <div>z = (score − {{ eng.sizing.floor }}) / {{ eng.sizing.z_div if eng.sizing.z_div else 'DATA_NEEDED' }} · μ = IC × σ × z · f = min( {{ (eng.sizing.cap_pct) }}% , m × μ / σ² )</div>
           <div>size = max( ₹{{ eng.sizing.slab | inr }} , f × equity ) · score ≤ that category's own floor → 0 (skipped, never opened at the slab; momentum {{ eng.sizing.floor }}, the other floors are in the five-category table)</div>
           <div>m = <strong>{{ eng.sizing.m }}</strong> · IC = {{ eng.sizing.ic }} (ASSUMED) · cap {{ eng.sizing.cap_pct }}% of equity = ₹{{ eng.sizing.cap_rupees | inr }} on ₹{{ eng.sizing.equity | inr }}</div>
-          <div>minimum any scan trade opens at: ₹{{ eng.sizing.min_position_value | inr }} (rounded UP when the money limits have room, else refused) · ceiling {{ eng.sizing.max_positions }} positions</div>
+          <div>minimum any scan trade opens at: ₹{{ eng.sizing.min_position_value | inr }} (rounded UP when the money limits have room, else refused) · no limit on the number of positions (owner order 2026-12-02): buying stops only when the money runs out</div>
         </div>
         <div class="overflow-x-auto mt-3">
         <table class="w-full text-xs">

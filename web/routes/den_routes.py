@@ -666,7 +666,6 @@ def _sizing_block(cfg) -> dict:
         "min_position_value": float(getattr(cfg, "min_position_value", 0.0)),
         "position_size_value": float(getattr(cfg, "position_size_value", 0.0)),
         "sigma_pct": _pct(sigma, 0), "ladder": ladder,
-        "max_positions": int(getattr(cfg, "max_positions", 0)),
         "vix": _vix_sizing_block(cfg),
     }
 
@@ -771,7 +770,6 @@ def _risk_block(cfg) -> dict:
         "reserve": [{"regime": k, "pct": _pct(v, 0)}
                     for k, v in risk_v2.DYNAMIC_CASH_RESERVE.items()],
         "cash_reserve_pct": _pct(getattr(cfg, "cash_reserve_pct", 0.0)),
-        "max_positions": int(getattr(cfg, "max_positions", 0)),
         "max_sector_positions": int(getattr(cfg, "max_sector_positions", 0)),
         "max_sector_exposure_pct": _pct(getattr(cfg, "max_sector_exposure_pct", 0.0), 0),
         "max_heat_pct": _pct(getattr(cfg, "max_portfolio_heat_pct", 0.0), 0),

@@ -19,7 +19,7 @@ ENTRY_GATES = (
     "ticker_event", "benchmark_trend", "drawdown_halt", "loss_halt",
     "already_held", "data_age", "liquidity_history", "turnover", "market_cap",
     "spread", "circuit", "correlation", "candle", "quote", "kill_switch",
-    "slots", "reserve", "estimated_edge", "category_budget", "cash",
+    "reserve", "estimated_edge", "category_budget", "cash",
     "quantity", "sector_count", "sector_cap", "portfolio_heat", "minimum_value",
     "size_throttle", "entry_deadline_final", "intraday_data", "intraday_data_final", "quote_final",
     "ocean_slots", "ocean_discount", "ocean_weekly_rsi", "ocean_climax",

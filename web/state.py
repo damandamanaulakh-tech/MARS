@@ -633,6 +633,29 @@ def _migrate_slab_restore(cfg) -> bool:
     return restored
 
 
+POSITION_CEILING_MARKER = "position_ceiling_removed_2026_12_03"
+
+
+def _migrate_remove_position_ceiling(cfg) -> bool:
+    """OWNER ORDER 2026-12-02 (MARS Upgrade Table row Z14): "kindly remove 222
+    bar forever". The Config field and its gate are gone; this clears a saved
+    Settings value once, so a stored 222 (or 80) is not carried on the running
+    config or written back by a later save. Marker in the migrations doc.
+    Returns True when it ran."""
+    if hasattr(cfg, "max_positions"):
+        try:
+            delattr(cfg, "max_positions")      # set only by a stored override
+        except AttributeError:
+            pass
+    if not db.is_connected():
+        return False
+    if db.load_settings(doc_id="migrations").get(POSITION_CEILING_MARKER):
+        return False
+    db.unset_settings_keys(["max_positions"])
+    db.save_settings({POSITION_CEILING_MARKER: True}, doc_id="migrations")
+    return True
+
+
 INTRADAY_OFF_MARKER = "intraday_buying_off_2026_12_01"
 
 
@@ -1124,11 +1147,10 @@ def _bootstrap() -> None:
     # size as 1.25%). Future Settings edits stay fully free.
     if not db.load_settings(doc_id="migrations").get("capital_order_2026_07_30_v2"):
         _CFG.starting_capital = 50_00_000.0
-        _CFG.max_positions = 80
         _CFG.position_size_value = 125_000.0
         _CFG.max_position_pct = 0.025
         db.save_settings({**overrides, "starting_capital": 50_00_000.0,
-                          "max_positions": 80, "position_size_value": 125_000.0,
+                          "position_size_value": 125_000.0,
                           "max_position_pct": 0.025})
         db.save_settings({"capital_order_2026_07_30": True,
                           "capital_order_2026_07_30_v2": True},
@@ -1211,7 +1233,6 @@ def _bootstrap() -> None:
             "intraday_refresh_minutes", "rotation_cash_trigger_pct",
         ])
         _CFG.starting_capital = 5_00_00_000.0
-        _CFG.max_positions = 222
         _CFG.sizing_mode = "slab"
         _CFG.position_slab_value = 150_000.0
         _CFG.kelly_fraction = 0.29
@@ -1234,6 +1255,9 @@ def _bootstrap() -> None:
     # Explicit owner instruction applies to the running app, including
     # persisted overrides from the old five-share allocation.
     _migrate_segment_allocation(_CFG, overrides)
+
+    # OWNER ORDER 2026-12-02 (row Z14): the 222 open-positions ceiling is gone.
+    _migrate_remove_position_ceiling(_CFG)
 
     # Apply mode preset (sets stops, target, etc. per chosen horizon)
     _CFG.apply_mode_preset()

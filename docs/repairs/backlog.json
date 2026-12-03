@@ -6018,5 +6018,33 @@
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""
+  },
+  {
+    "id": "OWN-CEILING-01",
+    "priority": "P1",
+    "area": "Money path",
+    "finding": "The open-positions ceiling (Config.max_positions, 222 since 2026-09-10) refused buys once the book held 222 names (risk.can_open 'max_positions_reached'); on 3 Dec 03:27 IST the owner's Buy Desk screenshot showed most momentum picks refused for it.",
+    "impact": "MONEY PATH (owner-ordered). After the change there is no limit on the number of positions: buying stops only when the money runs out (cash, the market-state reserve, the Ocean pool, a segment's bar, the Rs 1.5 L minimum, the 5% per-name cap, the heat cap). 12 per sector, 10 Intraday and 14 Ocean stay. More positions can open on the same cash.",
+    "source_severity": "HIGH",
+    "source_status": "OWNER REQUEST 2026-12-02",
+    "updated_state": "LOCAL_TESTED",
+    "review_note": "Owner answers 2 Dec night, row Z14: 'kindly remove 222 bar forever ... it will stop only with fund insufficient rule' and 'just remove the 222 bar, if anything get impacted, ask me for that change' / 'Three other number limits - keep them as it is'.",
+    "draft_state": "BUILT",
+    "proposed_fix": "Remove the field, the gate, the slot-card ceiling, the Settings row and the labels; clear a stored override once at start-up.",
+    "effort": "S",
+    "source_evidence": "trading/risk.py can_open max_positions_reached; trading/config.py max_positions = 222; trading/slots.py slots_by_ceiling.",
+    "source_origin": "MARS Upgrade Table row Z14",
+    "owner_decision": "Owner 2 Dec night, table row Z14 (verbatim in review_note).",
+    "owner_note": "",
+    "current_evidence": "docs/repairs/releases/2026-12-03-no-position-ceiling.md",
+    "related_id": "",
+    "acceptance": "A book of more than 222 positions still buys when cash allows; a segment with less than Rs 1.5 L left after the reserves buys nothing; the Ocean pool and the market-state reserve are never spent by other segments; full test suite green.",
+    "workflow": "LOCAL_TESTED",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": ""
   }
 ]

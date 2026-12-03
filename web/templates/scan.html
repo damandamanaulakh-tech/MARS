@@ -757,8 +757,8 @@
     — ₹{{ slots.cash | inr(0) }} free cash ÷ ₹{{ slots.per_trade | inr(0) }} per trade
     {% if slots.reserve_pct > 0 %} after the {{ (slots.reserve_pct * 100) | round(0) | int }}% regime reserve{% endif %}
     {% endif %}
-    = {{ slots.slots_by_cash }} by cash · {{ slots.slots_by_ceiling }} open under the {{ slots.max_positions }}-position cap
-    ({{ slots.open_count }} held) · binding limit: <strong>{{ slots.limiting }}</strong>.
+    = {{ slots.slots_by_cash }} by cash ({{ slots.open_count }} held; no limit on the number of positions — only money)
+    · binding limit: <strong>{{ slots.limiting }}</strong>.
   </span>
   {% if slots.category_left is not none %}
   <div class="text-xs mt-1 {% if slots.budget_binds %}text-amber-800{% else %}text-ink-soft{% endif %}" data-category-budget="category_budget_slot_marker">

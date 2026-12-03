@@ -191,8 +191,9 @@
     {{ "%.0f%%"|format(budget_total * 100) }}
     ({{ capped_labels | join(' + ') }}) is the only per-segment ceiling left.
     Per-trade rules are unchanged: the ₹{{ cfg.position_slab_value|inr }} minimum, the
-    {{ "%.0f%%"|format(cfg.max_position_pct * 100) }} per-position cap, the
-    {{ cfg.max_positions }} ceiling and the regime cash reserve all still apply.
+    {{ "%.0f%%"|format(cfg.max_position_pct * 100) }} per-position cap and
+    the regime cash reserve all still apply. There is no limit on the number of
+    positions (your order 2026-12-02): buying stops only when the money runs out.
   </div>
   {% elif budget_total is not none and (budget_total - 1.0)|abs > 0.001 %}
   <div class="mt-2 text-sm text-amber-800">The six shares add up to {{ "%.0f%%"|format(budget_total * 100) }}, not 100% — {% if budget_total < 1 %}the rest stays as cash no category can spend{% else %}the deploy cap still stops the book at 100%, so the last category in the 09:20 order can be squeezed{% endif %}.</div>
