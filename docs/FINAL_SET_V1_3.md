@@ -1,5 +1,7 @@
 # FINAL SET V1.3 — the live recipe as of 2026-10-05
 
+> **Pointer, 2026-12-02 (MARS Upgrade Table row Z14, your order "kindly remove 222 bar forever"):** there is no limit on the number of open positions any more; buying stops only when the money runs out. The 12-per-sector, 10-Intraday and 14-Ocean position limits stay as they were.
+
 > **Pointer, 2026-10-21 (item 19, your order "Wire A3" + "Exit as tested"):** the Target column in section 3 is now replaced by the stock's judged VALUATION base where one exists (not intraday), re-marked monthly — the record is `docs/VALUATION_EXIT_2026-10-21.md`; everything else on this page is unchanged.
 
 *Owner order 2026-10-04: "also make these things as finale set V 1.1";
@@ -33,7 +35,7 @@ Paper money only. Nothing here can place a real order.
 | Trade size | **Slab rule**: the larger of ₹1,50,000 and 0.29 × Kelly × equity. Kelly is worked out from how far the score sits above 62 and how much the stock swings | 2026-09-10 ("150000 slab as minimum and rest on the score basis", m = 0.29) |
 | Biggest single trade | 5% of the book (₹25 lakh) | 2026-09-10 |
 | Smallest trade | **₹1,50,000**. A short trade is rounded up to ₹1.5L if there is room, otherwise skipped | 2026-10-04 ("no 25 k is needed") |
-| Most positions at once | 222. This is a ceiling, not a target | 2026-09-10 |
+| Most positions at once | No limit. Buying stops only when the money runs out (cash, the market-state reserve, the Ocean pool, a segment's bar, the Rs 1.5 L minimum). The 222 ceiling of 2026-09-10 is removed | 2026-12-02 (row Z14) |
 | Total-capital bar per category | Only **Intraday 10%** and **Ocean 2%** of deployable equity after reserve still cap a segment. **Momentum, Short, Swing and Positional have NO total-capital bar**: they draw on whatever cash the book has left, first come first served, and Momentum is scanned first so it gets first call. Their stored shares — **Momentum 30%**, **Swing 24%**, **Short 24%**, **Positional 10%** — are kept but inactive, so a bar can be restored by one setting. An unused Intraday or Ocean share stays cash; owner entries use their stored strategy. Per-trade rules are unchanged. | 2026-11-30 owner order ("apart from the Intraday & Ocean there will be no bar for fixed capital use in total"); supersedes the 2026-11-21 six-share split for four segments |
 | Ocean (dip-buying engine) trade | ₹1,68,750, up to 8 at once, also bounded by its 2% share | 2026-08-30 ticket; 2026-11-21 budget |
 | Measured-Kelly check | On, **momentum only**. If momentum's own closed trades show no edge after costs, the momentum scan opens nothing new; if they show an edge, each momentum trade is capped at the size that record supports. Intraday, short, swing, positional and Ocean are neither counted in the reading nor blocked by it | 2026-10-02 ("F9- write it"); 2026-10-05 ("make it momentum only") |

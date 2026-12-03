@@ -44,7 +44,6 @@ REASON_WORDS = {
     "sector_capital_cap": "sector capital cap",
     "correlation_gate": "too correlated with a held name",
     "timing_not_ok": "entry timing not met",
-    "max_positions": "position ceiling",
     "insufficient_cash": "not enough cash",
     "blocklisted": "blocklisted",
 }

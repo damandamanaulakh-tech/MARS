@@ -146,7 +146,7 @@ def test_the_per_trade_rules_are_untouched():
     # the code rather than quoted from memory
     assert c.kelly_max_pct == 0.05
     assert c.max_position_pct == 0.025
-    assert c.max_positions == 222
+    assert not hasattr(c, "max_positions")      # removed 2026-12-02 (row Z14)
     assert c.min_position_value == 1_50_000.0
     # and the crash reserve the owner chose to keep
     from trading.risk_v2 import dynamic_cash_reserve_pct

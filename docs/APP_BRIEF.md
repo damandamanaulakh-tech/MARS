@@ -40,7 +40,9 @@ one-page record, every number checked against the code, is
    "150000 slab as minimum and rest on the score basis", m = 0.29):**
    size = the larger of **₹1,50,000** and 0.29 × Kelly × equity, where Kelly
    comes from the score above 62 and the stock's own swing; a score AT 62
-   is skipped; no trade above 5% of the book (₹25 lakh). Up to 222 slots.
+   is skipped; no trade above 5% of the book (₹25 lakh). No limit on the
+   number of positions (your order 2026-12-02): buying stops only when the
+   money runs out.
    On ₹5 crore at a typical swing: 63 → ₹1.5L · 65 → ₹3.9L · 68 → ₹7.8L ·
    72 → ₹13.1L · 80 → ₹23.5L. (This is NOT ½-Kelly — ½-Kelly ran only
    2026-07-30 → 08-04; the old fixed ₹1,25,000 ran 08-04 → 09-10.)

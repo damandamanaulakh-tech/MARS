@@ -350,7 +350,6 @@ def positions_view(
             "legend": legend,
             "totals": totals,
             "quotes_live": quotes_live,
-            "max_positions": cfg.max_positions,
             "error": error,
             "seeded": seeded,
             "removed": removed,

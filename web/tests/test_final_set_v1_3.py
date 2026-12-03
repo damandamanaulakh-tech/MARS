@@ -50,7 +50,8 @@ def test_money_lines_match_the_config():
     assert c.position_slab_value == 150_000 == c.min_position_value
     assert "**₹1,50,000**" in d
     assert c.kelly_max_pct == 0.05 and "5% of the book (₹25 lakh)" in d
-    assert c.max_positions == 222 and "| 222." in d
+    # 2026-12-02 (row Z14): no open-positions ceiling; the page says so.
+    assert not hasattr(c, "max_positions") and "| No limit. Buying stops only" in d
     assert c.ocean_position_value == 168_750 and c.ocean_max_positions == 8
     assert "₹1,68,750, up to 8" in d
     assert c.measured_kelly_enabled is True

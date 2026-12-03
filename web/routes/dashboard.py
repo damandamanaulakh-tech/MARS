@@ -175,7 +175,7 @@ def dashboard(request: Request):
     } for r in picks_raw]
     # F5: why a watchlist pick was NOT bought (join with the scan's skips)
     _SKIP_LABELS = {
-        "reserve": "cash reserve", "cash": "no cash", "max_positions": "slots full",
+        "reserve": "cash reserve", "cash": "no cash",
         "sector_exposure_cap": "sector cap", "below_min_value": "too small",
         "correlated": "correlated", "liquidity": "illiquid", "stale": "stale data",
         "throttle_zero": "throttled", "already_held": "held",
@@ -238,7 +238,7 @@ def dashboard(request: Request):
 
     # Engine tweaks: surface anything the engine is overriding vs config baseline
     tweaks = []
-    if deployed_pct < 60 and len(p.positions) < cfg.max_positions:
+    if deployed_pct < 60:
         # The old line promised a "target 60-70%" — that deployment target
         # left the code on 2026-10-04 (category shares replaced it). Say
         # what is true: the rotations buy what clears the gates.

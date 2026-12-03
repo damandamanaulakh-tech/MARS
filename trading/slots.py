@@ -8,7 +8,7 @@ wasted motion.
 
 The arithmetic is the same one `risk.can_open` applies when a trade actually
 opens (deployed at ENTRY prices, the regime reserve, the per-trade size
-from `sizing.position_notional_for`, and the max-positions ceiling) so the
+from `sizing.position_notional_for`) so the
 number shown is the number the gate will enforce — not a second formula
 that can disagree with it.
 
@@ -32,10 +32,10 @@ class SlotView:
     reserve_pct: float        # regime reserve in force (0 / 0.20 / 0.40)
     deploy_cap: float         # base_capital * (1 - reserve_pct)
     open_count: int
-    max_positions: int
     slots_by_cash: int        # what headroom (cash AND reserve) can fund
-    slots_by_ceiling: int     # what the max-positions ceiling still allows
-    free: int                 # min of the two, floored at 0
+    free: int                 # = slots_by_cash, floored at 0. OWNER ORDER
+                              # 2026-12-02 (row Z14): no open-positions
+                              # ceiling any more - only money limits a slot.
     # Audit F-14 (2026-10-02): when the ranked picks are passed in, each one
     # is sized on the live ladder and `cut` is the ROW where cash runs out
     # (held names and no-edge rows cost nothing, so they do not move it).
@@ -56,14 +56,7 @@ class SlotView:
     @property
     def limiting(self) -> str:
         """Which constraint binds — shown so the owner knows what to change."""
-        money = "category_budget" if self.budget_binds else "cash"
-        if self.free <= 0:
-            if self.slots_by_ceiling <= 0:
-                return "max_positions"
-            return money
-        if self.slots_by_cash <= self.slots_by_ceiling:
-            return money
-        return "max_positions"
+        return "category_budget" if self.budget_binds else "cash"
 
 
 def slot_view(portfolio, cfg, picks=None, close_of=None,
@@ -116,18 +109,15 @@ def slot_view(portfolio, cfg, picks=None, close_of=None,
         if headroom < cb.min_open(cfg):
             headroom = 0.0
     open_count = len(portfolio.positions)
-    slots_by_ceiling = int(cfg.max_positions) - open_count
 
     if not picks:
         slots_by_cash = int(headroom // per_trade) if per_trade > 0 else 0
-        free = max(0, min(slots_by_cash, slots_by_ceiling))
+        free = max(0, slots_by_cash)
         return SlotView(
             per_trade=per_trade, cash=cash, deployed=deployed,
             base_capital=base_capital, reserve_pct=reserve_pct,
             deploy_cap=deploy_cap, open_count=open_count,
-            max_positions=int(cfg.max_positions),
-            slots_by_cash=max(0, slots_by_cash),
-            slots_by_ceiling=max(0, slots_by_ceiling), free=free,
+            slots_by_cash=max(0, slots_by_cash), free=free,
             category=category or "", category_left=cat_left,
             budget_binds=budget_binds)
 
@@ -156,16 +146,15 @@ def slot_view(portfolio, cfg, picks=None, close_of=None,
         remaining -= n
         trades.append((i, n))
     slots_by_cash = len(trades)
-    free = max(0, min(slots_by_cash, slots_by_ceiling))
+    free = max(0, slots_by_cash)
     cut = trades[free][0] if free < len(trades) else stop_row
     sizes = tuple(round(n, 0) for _, n in trades[:free])
     return SlotView(
         per_trade=per_trade, cash=cash,
         deployed=deployed, base_capital=base_capital,
         reserve_pct=reserve_pct, deploy_cap=deploy_cap,
-        open_count=open_count, max_positions=int(cfg.max_positions),
-        slots_by_cash=max(0, slots_by_cash),
-        slots_by_ceiling=max(0, slots_by_ceiling), free=free,
+        open_count=open_count,
+        slots_by_cash=max(0, slots_by_cash), free=free,
         cut=cut, sizes=sizes, ladder=True,
         category=category or "", category_left=cat_left,
         budget_binds=budget_binds)

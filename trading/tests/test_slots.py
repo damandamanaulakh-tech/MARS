@@ -65,16 +65,15 @@ def test_regime_reserve_shrinks_the_slots_like_the_gate_does():
     assert s.deploy_cap == 3_000_000.0
 
 
-def test_position_ceiling_binds_when_cash_does_not():
-    # Ceiling raised 80 -> 222 on the owner's order 2026-09-10, so the book
-    # has to be that much fuller before the ceiling is what binds. Derived
-    # from cfg, not hardcoded: a future ceiling change is a config decision,
-    # not a test failure.
-    from trading.config import Config
-    n = Config(state_dir="/tmp/sb_slots_test").max_positions - 2
-    p, cfg = _book(cash=50_000_000.0, n_positions=n)
+def test_no_position_ceiling_only_money_limits_a_slot():
+    """OWNER ORDER 2026-12-02 (row Z14): "kindly remove 222 bar forever ...
+    it will stop only with fund insufficient rule". Before, a book of 220
+    names showed 2 free slots whatever the cash; now cash alone decides."""
+    p, cfg = _book(cash=50_000_000.0, n_positions=220)
     s = slot_view(p, cfg)
-    assert s.free == 2 and s.limiting == "max_positions"
+    assert s.free == s.slots_by_cash > 2
+    assert s.limiting == "cash"
+    assert not hasattr(s, "max_positions") and not hasattr(s, "slots_by_ceiling")
 
 
 def test_full_book_reads_zero_and_names_the_binding_limit():

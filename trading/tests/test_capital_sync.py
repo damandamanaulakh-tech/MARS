@@ -22,13 +22,12 @@ def test_new_book_spec_is_5cr_222_on_the_slab_model():
     """
     cfg = Config()
     assert cfg.starting_capital == 5_00_00_000.0         # Rs 5 crore
-    assert cfg.max_positions == 222                      # a CEILING, not a target
+    # OWNER ORDER 2026-12-02 (row Z14): the 222 ceiling is removed for good;
+    # buying stops only when the money runs out. The 12-per-sector cap stays.
+    assert not hasattr(cfg, "max_positions")
+    assert cfg.max_sector_positions == 12
     assert cfg.position_slab_value == 150_000.0          # the minimum a trade opens at
     assert cfg.sizing_mode == "slab"
-    # 222 fits UNDER the sector cap without loosening it: 20 sectors x 12.
-    from collections import Counter
-    sectors = len(set(cfg.sector_map.values()))
-    assert cfg.max_positions <= sectors * cfg.max_sector_positions
     # The old fixed value survives as the fallback when the slab is off.
     assert cfg.position_size_value == 125_000.0
     assert cfg.position_notional() == 125_000.0
