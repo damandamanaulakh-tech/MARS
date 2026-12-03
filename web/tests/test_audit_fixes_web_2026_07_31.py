@@ -55,12 +55,19 @@ def test_the_parameter_page_still_works_once_logged_in():
 
 # --------------------------------------------- 2. honest Settings page warnings
 
-def test_settings_warns_that_the_trailing_stop_cannot_fire():
-    """Live bracket is stop -5% / target +12% / trail -15%: the trail needs a
+# 2026-12-07: both tests below now set the shared live config through
+# monkeypatch, which puts the real values back afterwards. They used to leave
+# (or "restore" to) a +12% target, and a later owner-BUY test inherited it; the
+# Buy Desk tests that ran in between happened to reset it until the desk was
+# removed (row S1).
+
+def test_settings_warns_that_the_trailing_stop_cannot_fire(monkeypatch):
+    """A bracket of stop -5% / target +12% / trail -15%: the trail needs a
     peak above +11.76% but +12% closes first. The page must say so."""
     cfg = state.cfg()
-    cfg.stop_loss_pct, cfg.take_profit_pct = -0.05, 0.12
-    cfg.trailing_stop_pct = -0.15
+    monkeypatch.setattr(cfg, "stop_loss_pct", -0.05)
+    monkeypatch.setattr(cfg, "take_profit_pct", 0.12)
+    monkeypatch.setattr(cfg, "trailing_stop_pct", -0.15)
     # Owner order 2026-10-12 ("setting will only have the APP SETTINGS, NOT
     # THE ALGO, that will move to MARS Den"): the algo form and its warnings
     # render on /den#algo-settings now.
@@ -70,19 +77,17 @@ def test_settings_warns_that_the_trailing_stop_cannot_fire():
     assert "Nothing was changed" in html   # exits are the owner's decision
 
 
-def test_no_trail_warning_when_the_trail_can_actually_fire():
+def test_no_trail_warning_when_the_trail_can_actually_fire(monkeypatch):
     cfg = state.cfg()
-    cfg.stop_loss_pct, cfg.take_profit_pct = -0.12, 0.12
-    cfg.trailing_stop_pct = -0.15
-    try:
-        # Owner order 2026-10-12: the warning's home is /den; the algo form
-        # must have rendered for the absence to mean anything.
-        r = _client().get("/den")
-        assert r.status_code == 200 and "settings_algo_form_marker" in r.text
-        html = r.text
-        assert "trailing stop cannot fire" not in html
-    finally:
-        cfg.stop_loss_pct, cfg.take_profit_pct = -0.05, 0.12
+    monkeypatch.setattr(cfg, "stop_loss_pct", -0.12)
+    monkeypatch.setattr(cfg, "take_profit_pct", 0.12)
+    monkeypatch.setattr(cfg, "trailing_stop_pct", -0.15)
+    # Owner order 2026-10-12: the warning's home is /den; the algo form
+    # must have rendered for the absence to mean anything.
+    r = _client().get("/den")
+    assert r.status_code == 200 and "settings_algo_form_marker" in r.text
+    html = r.text
+    assert "trailing stop cannot fire" not in html
 
 
 def test_settings_names_the_preset_fields_and_explains_overrides():

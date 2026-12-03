@@ -9,7 +9,7 @@ from trading.config import Config
 from trading.engine import TradingEngine
 from trading.paper import PaperPosition, Portfolio
 from trading.portfolio_marks import remember
-from web import auth, buy_desk, state
+from web import auth, state
 from web.main import app
 
 
@@ -115,19 +115,8 @@ def test_pending_final_refusal_does_not_prevent_protective_close(book):
     assert order["status"] == "open"
 
 
-def test_buy_desk_retains_successes_and_continues_after_final_refusal(book):
-    _, eng, p, cfg = book
-    _retained_loss(p)
-    rows = [{"ticker": ticker, "score": 80.0, "price": 100.0,
-             "qty": qty, "recommended": True}
-            for ticker, qty in [("FIRST.NS", 100), ("LARGE.NS", 2800), ("LAST.NS", 100)]]
-    result = buy_desk.execute(eng, p, cfg, rows, NOW, budget_rs=500_000.0,
-                              market_hours_bypassed=False)
-    assert [row["ticker"] for row in result["opened"]] == ["FIRST.NS", "LAST.NS"]
-    assert result["skipped"] == [{"ticker": "LARGE.NS", "reason": "category_budget_full"}]
-    assert "LARGE.NS" not in p.positions
-    assert _final_refusal(p, "LARGE.NS")["outcome"] == "blocked"
-    assert result["spent"] == pytest.approx(500_000.0 - p.cash, abs=0.01)
+# 2026-12-03 (owner order, row S1): the Buy Desk was removed entirely, so
+# the test test_buy_desk_retains_successes_and_continues_after_final_refusal went with it. Positions it bought stay, with their 'buy_desk' tag.
 
 
 def test_owner_selected_segment_overrides_copied_ocean_signal(book):

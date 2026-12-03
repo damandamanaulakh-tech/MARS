@@ -129,8 +129,8 @@ def _fill_locked(engine, o: dict, price: float, now: datetime) -> None:
        put it back afterwards; it now works on a segment COPY
        (`engine.mode_cfg`) and hands that copy to `engine._open`, so the
        live config is never touched.
-    2. SAME SLIPPAGE AS EVERY ENGINE FILL, never above the limit. Engine and
-       Buy Desk fills pay `slippage_price` (5 bps); limit fills paid
+    2. SAME SLIPPAGE AS EVERY ENGINE FILL, never above the limit. Engine fills
+       pay `slippage_price` (5 bps); limit fills paid
        nothing, so they looked slightly better than any other trade. A limit
        order still can never fill above its own limit — the slipped price is
        capped there.

@@ -94,7 +94,7 @@ def category_of(pos) -> str:
 
 
 def is_owner(pos) -> bool:
-    """Entry provenance only: an owner BUY, limit fill or Buy Desk entry."""
+    """Entry provenance only: an owner BUY, limit fill or (before 3 Dec 2026) Buy Desk entry."""
     return any(t in (getattr(pos, "tags", None) or []) for t in OWNER_TAGS)
 
 

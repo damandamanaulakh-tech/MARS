@@ -146,16 +146,5 @@ def test_the_scan_bucket_breadth_does_not_count_a_held_fund_unit():
     assert sample == 3 and abs(pct - 1 / 3) < 1e-9
 
 
-def test_the_buy_desk_never_offers_a_fund_unit_from_an_older_stored_list():
-    from web.buy_desk import shortlist
-    cfg = Config(mode="nifty200_momentum")
-    cfg.apply_mode_preset()
-    p = Portfolio.fresh(cfg)
-    row = {"score": 95.0, "abs_mom": True, "liq": True, "timing": True,
-           "outcome": "", "c": {}}
-    p.momentum_shortlist = {"ts": "2026-10-16T03:50:00",
-                            "mode": "nifty200_momentum", "score_floor": 62.0,
-                            "rows": {"LIQUIDCASE.NS": dict(row),
-                                     "TCS.NS": dict(row)}}
-    names = [r["ticker"] for r in shortlist(p, cfg)["rows"]]
-    assert "TCS.NS" in names and "LIQUIDCASE.NS" not in names
+# 2026-12-03 (owner order, row S1): the Buy Desk was removed entirely, so
+# the test test_the_buy_desk_never_offers_a_fund_unit_from_an_older_stored_list went with it. Positions it bought stay, with their 'buy_desk' tag.

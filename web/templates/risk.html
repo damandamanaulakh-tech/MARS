@@ -145,7 +145,7 @@
   <div class="mt-2 text-xs text-ink-faint">
     Counts strategy exits only (stop, target, trail, max-hold, decay, rotation, danger) — never your own sells, square-offs, the kill switch or the drawdown ladder.
     {% if mk_modes %}Since 2026-10-05 ("make it momentum only") it reads momentum exits only and gates momentum buys only; the other four categories and Ocean are neither counted nor blocked by it. A trade closed before that date carries no category tag, so it is placed by its own entry record (momentum / owner buy / Ocean); one that cannot be placed is left out.{% endif %}
-    The cap never goes below the ₹{{ cfg.position_slab_value|inr }} slab and never raises a size. Your own BUY button and the Buy Desk are not blocked by it.
+    The cap never goes below the ₹{{ cfg.position_slab_value|inr }} slab and never raises a size. Your own BUY button is not blocked by it.
     {% if not mk_vetoes %}<strong>Owner decision 2026-11-27 — "cap only, never block":</strong> a reading with no measured edge now caps every new scan entry at the minimum ticket instead of refusing it, so the book can go on recording exits. Switch "Measured Kelly Veto On" back to 1 in MARS Den → 9 · Algo settings to restore the refusal.{% endif %}
   </div>
 </div>
@@ -201,7 +201,7 @@
   <div class="mt-2 text-xs text-ink-faint">
     Shares are of the deployable capital: equity (using the valuation evidence above) minus the regime reserve{% if cfg.cash_reserve_pct > 0 %} — {{ "%.0f%%"|format(cfg.cash_reserve_pct * 100) }} right now{% endif %}.
     Spent counts each position at its entry cost. {% if uncapped_labels %}A share a BARRED segment does not use stays as cash and is never lent out; the segments marked NO BAR draw on the book's remaining cash instead of a share of their own.{% else %}A share a category does not use stays as cash; it is never lent to another category.{% endif %}
-    Owner-added positions and automatic positions count under their stored strategy segment. New owner BUY orders and limit fills use the selected segment’s cash share; the Buy Desk uses Momentum. Existing holdings stay open if their segment is over limit. Imports of existing real holdings are accounted under the chosen segment. Ocean uses its own share within the same total and retains its {{ cfg.ocean_max_positions }}-slot limit and per-trade ticket. Every holding still counts in the book-wide deploy cap and heat used for automatic entries.
+    Owner-added positions and automatic positions count under their stored strategy segment. New owner BUY orders and limit fills use the selected segment’s cash share; positions the Buy Desk bought before its removal (3 Dec 2026) count under Momentum. Existing holdings stay open if their segment is over limit. Imports of existing real holdings are accounted under the chosen segment. Ocean uses its own share within the same total and retains its {{ cfg.ocean_max_positions }}-slot limit and per-trade ticket. Every holding still counts in the book-wide deploy cap and heat used for automatic entries.
     For automatic scan sizing, a remainder smaller than the ₹{{ cfg.position_slab_value|inr }} slab counts as full. A typed owner quantity is checked against the actual remaining share.
   </div>
 </div>

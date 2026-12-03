@@ -58,8 +58,10 @@ def test_the_risk_page_counts_owner_entries_under_their_segments():
     assert "stored strategy segment" in card
 
 
-def test_the_buy_desk_card_and_the_ticket_describe_strategy_allocation():
+def test_the_ticket_describes_strategy_allocation():
+    # 2026-12-03 (row S1): the Buy Desk card was removed; the ticket remains.
     html = _client().get("/scan").text
+    assert "buy_desk_marker" not in html
     assert "counts under owner, outside the five shares" not in html
     assert 'name="mode"' in html
     assert "Momentum" in html

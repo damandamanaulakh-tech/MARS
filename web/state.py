@@ -729,7 +729,7 @@ def _migrate_intraday_buying_off(cfg, p) -> bool:
                 "segment still scans, scores and shows its picks; it opens "
                 "no position. Held intraday positions keep their stops, "
                 "targets and the 15:25 square-off; the owner's own BUY "
-                "button and the Buy Desk are not gated. One tap on the "
+                "button is not gated. One tap on the "
                 "Dashboard switches buying back on; this start-up step does "
                 "not run again."),
     })

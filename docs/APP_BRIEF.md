@@ -56,8 +56,7 @@ one-page record, every number checked against the code, is
    new momentum trade is capped at the size that record supports (never
    below ₹1,50,000, never raised). Intraday, short, swing, positional and
    Ocean are neither counted nor blocked. The reading is on the Risk page;
-   Settings switches it off. Your own BUY button and the Buy Desk are never
-   blocked by it.
+   Settings switches it off. Your own BUY button is never blocked by it.
    **Total-capital bar (your order 2026-11-30):** only **Intraday 10%** and
    **Ocean 2%** still have a ceiling — on a ₹5 crore book with no reserve,
    ₹50 lakh and ₹10 lakh. **Momentum, Short, Swing and Positional have no
@@ -77,7 +76,8 @@ one-page record, every number checked against the code, is
    order 2026-11-30): switched off, the intraday scan still lists every
    pick but opens no position; anything already held keeps its stop, target
    and the 15:25 square-off, and your own BUY button still works.
-   Owner BUY, limit fills and Buy Desk positions count under their stored
+   Owner BUY, limit fills and positions the Buy Desk bought before its
+   removal (3 Dec 2026, your order) count under their stored
    strategy, with owner provenance shown separately (order 2026-11-03).
    Existing holdings are not sold merely because a share is smaller; an
    overfull Intraday or Ocean segment has no room for new buys or adds until

@@ -155,7 +155,7 @@ def test_ocean_and_the_owners_own_buys_are_never_scaled():
     engine_uses = sum(1 for x in ast.walk(tree) if isinstance(x, ast.Name) and x.id == "apply_vix_multiplier")
     assert engine_uses == 1, "one call site only: the automatic scan"
     for path in ("trading/orders.py", "trading/risk.py", "trading/danger.py", "trading/exits.py",
-                 "trading/backtest.py", "web/buy_desk.py", "web/routes/positions.py", "web/routes/scan_routes.py"):
+                 "trading/backtest.py", "web/routes/positions.py", "web/routes/scan_routes.py"):
         text = (ROOT / path).read_text()
         names = {n.id for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Name)} | {
             n.attr for n in ast.walk(ast.parse(text)) if isinstance(n, ast.Attribute)}
