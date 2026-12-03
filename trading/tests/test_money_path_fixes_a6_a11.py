@@ -145,7 +145,11 @@ def test_scan_fetches_live_quotes_for_fills_and_journals_the_source():
     scan_body = src.split("def scan(")[1].split("def square_off_intraday")[0]
     assert "live_fill_px" in scan_body
     assert '"fill_source"' in src
-    assert 'slippage_price(raw_fill, "BUY", cfg)' in scan_body
+    # 2026-12-03 (row S11): the opening loop's sizing and checking moved,
+    # unchanged, into _plan_entry, which the loop calls with its live quotes.
+    plan_body = src.split("def _plan_entry(")[1].split("def _book_equity")[0]
+    assert "self._plan_entry(" in scan_body and "quotes=live_fill_px" in scan_body
+    assert 'slippage_price(raw_fill, "BUY", cfg)' in plan_body
     # the prior-close-only fill is gone
     assert 'slippage_price(pick["last_close"], "BUY", cfg)' not in src
 

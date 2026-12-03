@@ -3226,8 +3226,9 @@ class TradingEngine:
             "check the buy first") - otherwise the target handles the
             near-target name, and selling early just gives up its last stretch;
           * only as many rotations as the picks need, highest progress first,
-            each one judged on top of the sales before it — three near-target
-            names must never be sold to fund one;
+            each one judged on top of the sales before it; when no single sale
+            is enough, the fewest holdings that TOGETHER let a pick buy are
+            sold as one group (never a holding the others do not need);
           * owner_pick positions are exempt, the same rule the score-decay
             exit follows: the owner's own picks are theirs to sell;
           * a LIVE quote is fetched for every candidate, and a name with none
@@ -3346,7 +3347,22 @@ class TradingEngine:
         # ticket cannot. Nothing to fund at all = no quotes fetched, no sale.
         min_gain = float(getattr(cfg, "min_position_value", 0.0) or 0.0)
         underfunded = sum(base_short.values()) >= max(min_gain, 1.0)
-        if not waiting and not underfunded and not cash_low:
+        # A pick refused for a reason no sale can change (the kill switch, no
+        # estimated edge, no usable quote, a bad stop, the entry deadline) is
+        # not waiting for money: no holding's quote is fetched for it and the
+        # rotation stands down with the reason (review of 3 Dec).
+        fixable = [pk for pk in waiting
+                   if not self._sale_cannot_fix(base_refused.get(pk["ticker"]))]
+        if not fixable and not underfunded and not cash_low:
+            if waiting:
+                self._journal_once_a_day("ROTATION_STOOD_DOWN", now, {
+                    "waiting": {pk["ticker"]: base_refused.get(pk["ticker"])
+                                for pk in waiting[:20]},
+                    "why": ("This scan has picks that cannot be bought now, for "
+                            "reasons no sale can change (each one's reason is "
+                            "listed), so no holding was sold (owner order "
+                            "2026-12-02, row S11: check the buy first)."),
+                })
             return []
 
         candidates = [t for t, p in held.items()
@@ -3366,8 +3382,8 @@ class TradingEngine:
                 "ts": now.isoformat(), "action": "ROTATION_HELD_NO_QUOTE",
                 "tickers": unquoted,
                 "why": (f"Rotation could not assess {', '.join(unquoted)}: no "
-                        f"live quote, so no invented fill. {len(waiting)} "
-                        f"pick(s) of this scan cannot be bought from cash."),
+                        f"live quote, so no invented fill. {len(fixable)} "
+                        f"pick(s) of this scan wait for money."),
             })
 
         from .rotation import rotation_suggestions
@@ -3377,63 +3393,116 @@ class TradingEngine:
             min_progress=min_prog)
         if not suggestions:
             return []
-        # Each candidate sale is credited at its live price, so the book is
-        # valued at those same prices for the rehearsal - otherwise a sale
-        # above a stale mark would look like it raised the book's value.
-        fresh_marks = {t: float(px) for t, px in live.items()
-                       if px and float(px) > 0}
-        if fresh_marks:
-            ctx = {**ctx, "marks": {**(ctx.get("marks") or {}), **fresh_marks}}
-            try:
-                base_open, base_refused, base_invested, base_short = self._simulate_opens(
-                    fresh, cash=self.portfolio.cash, positions=dict(held),
-                    ctx=ctx, mk=mk, history=history, now=now)
-            except Exception as exc:
-                log.exception("rotation rehearsal failed - nothing sold: %s", exc)
-                return []
-            waiting = [pk for pk in fresh if pk["ticker"] not in base_open]
-
-        # Plan the sales on the copy, one holding at a time.
-        # A sale must let today's picks BUY MORE: one more pick opens, or the
-        # picks invest at least one minimum ticket more (a pick held to a
-        # small size by cash or its segment share is topped up towards its
-        # own ticket - what rotation has done since 2026-09-04). The minimum
-        # ticket is the app's own smallest trade (cfg.min_position_value,
-        # Rs 1.5 L): a sale that adds less buying than one trade is not made.
-        plan_cash, plan_pos = float(self.portfolio.cash), dict(held)
-        opened, sizes = list(base_open), dict(base_invested)
-        chosen: list = []
+        # The rest of the book stays valued at the scan's own marks (ctx
+        # ["marks"]) - exactly what the opening loop sizes with after the sale.
+        # Only the holding being sold is credited at its live price, less
+        # selling costs, as _close credits it. Valuing the book at fresher
+        # prices than the loop uses would let the rehearsal approve a sale the
+        # loop then refuses (review of 3 Dec, finding 1).
+        min_gain_x = max(min_gain, 1.0)
+        offers: list = []          # (suggestion, live price, cash credit), progress order
         for s in suggestions:
             t = s["ticker"]
             px = float(live.get(t) or 0)
-            if px <= 0 or t not in plan_pos:
-                continue
-            if not qe.executable(live, t, datetime.utcnow()):
+            if px <= 0 or t not in held or not qe.executable(live, t, datetime.utcnow()):
                 continue
             try:
                 cost_ev, _basis, _dp = fees.prepare_exit(
                     self.portfolio, held[t], int(held[t].qty),
                     slippage_price(px, "SELL", cfg), now, cfg)
-                credit = float(cost_ev["cash_credit"])
-                trial_pos = {k: v for k, v in plan_pos.items() if k != t}
-                got, _, got_invested, _short = self._simulate_opens(
-                    fresh, cash=plan_cash + credit, positions=trial_pos,
+            except Exception as exc:
+                log.warning("rotation: selling costs for %s unavailable - not sold: %s", t, exc)
+                continue
+            offers.append((s, px, float(cost_ev["cash_credit"])))
+
+        def _trial(sold: list):
+            """The rehearsed loop with these holdings sold (on the real book's
+            copy, from the current plan). None when it cannot run."""
+            gone = {o[0]["ticker"] for o in sold}
+            try:
+                return self._simulate_opens(
+                    fresh, cash=plan_cash + sum(o[2] for o in sold),
+                    positions={k: v for k, v in plan_pos.items() if k not in gone},
                     ctx=ctx, mk=mk, history=history, now=now)
             except Exception as exc:
-                log.warning("rotation rehearsal for %s failed - not sold: %s", t, exc)
-                continue
+                log.warning("rotation rehearsal for %s failed - not sold: %s",
+                            sorted(gone), exc)
+                return None
+
+        def _helps(r) -> bool:
+            # A sale must let today's picks BUY MORE: one more pick opens, or
+            # the picks invest at least one minimum ticket more (a pick held to
+            # a small size by cash or its segment share is topped up towards
+            # its own ticket - what rotation has done since 2026-09-04). The
+            # minimum ticket is the app's own smallest trade
+            # (cfg.min_position_value, Rs 1.5 L).
+            if r is None:
+                return False
+            got, _ref, got_invested, _short = r
             gain = sum(got_invested.values()) - sum(sizes.values())
-            if len(got) <= len(opened) and gain < max(min_gain, 1.0):
-                continue          # selling it lets the picks buy no more
+            return len(got) > len(opened) or gain >= min_gain_x
+
+        # Plan the sales on the copy. One at a time first, highest progress
+        # first, each judged on top of the sales already planned. When no
+        # single sale helps, the fewest holdings, in progress order, that
+        # TOGETHER let a pick buy are planned as one group (review of 3 Dec,
+        # finding 2: on a fully deployed book with the Ocean pool held back,
+        # often no one sale is enough). Nothing is sold when even all of them
+        # together would not let a pick buy.
+        plan_cash, plan_pos = float(self.portfolio.cash), dict(held)
+        opened, sizes = list(base_open), dict(base_invested)
+        refused_now = dict(base_refused)
+        chosen: list = []
+        remaining = list(offers)
+        while remaining:
+            group, result = None, None
+            for o in remaining:
+                r = _trial([o])
+                if _helps(r):
+                    group, result = [o], r
+                    break
+            if group is None and len(remaining) > 1:
+                acc: list = []
+                for o in remaining:
+                    acc.append(o)
+                    r = _trial(acc)
+                    if _helps(r):
+                        group, result = list(acc), r
+                        break
+                if group is not None:
+                    # Drop any member the others do not need - never sell more
+                    # holdings than the buy requires.
+                    for o in list(group):
+                        if len(group) == 1:
+                            break
+                        rest = [x for x in group if x is not o]
+                        r = _trial(rest)
+                        if _helps(r):
+                            group, result = rest, r
+            if group is None:
+                break
+            got, got_refused, got_invested, _short = result
+            gain = sum(got_invested.values()) - sum(sizes.values())
             enables = [x for x in got if x not in opened]
             grown = sorted(((got_invested.get(x, 0.0) - sizes.get(x, 0.0), x)
                             for x in got if x in opened), reverse=True)
             fund = enables[0] if enables else (grown[0][1] if grown else None)
-            chosen.append({"s": s, "px": px, "credit": credit, "enables": enables,
-                           "fund": fund, "gain": round(gain, 2),
-                           "refused_before": {x: base_refused.get(x) for x in enables}})
-            plan_cash, plan_pos = plan_cash + credit, trial_pos
-            opened, sizes = got, dict(got_invested)
+            # Why each newly opened pick was refused just BEFORE this plan
+            # step - not before any sale (review of 3 Dec, finding 3).
+            before = {x: refused_now.get(x) for x in enables}
+            names = [o[0]["ticker"] for o in group]
+            gid = len({c.get("group") for c in chosen})
+            for o in group:
+                chosen.append({"s": o[0], "px": o[1], "credit": o[2], "enables": enables,
+                               "group": gid,
+                               "fund": fund, "gain": round(gain, 2),
+                               "refused_before": before,
+                               "together_with": [n for n in names if n != o[0]["ticker"]]})
+            gone = set(names)
+            plan_cash += sum(o[2] for o in group)
+            plan_pos = {k: v for k, v in plan_pos.items() if k not in gone}
+            opened, sizes, refused_now = got, dict(got_invested), dict(got_refused)
+            remaining = [o for o in remaining if o[0]["ticker"] not in gone]
 
         # OWNER ORDER 2026-09-10, rule (b): "for b there is simple trigger
         # point when cash is below 5%". Kept, and gated by row S11: it frees a
@@ -3444,32 +3513,26 @@ class TradingEngine:
         if not chosen and cash_low and base_open:
             want_cash = sum(base_invested.values())
             freed_plan = 0.0
-            for s in suggestions:
+            for o in offers:
                 if freed_plan >= want_cash:
                     break
+                s, px, credit = o
                 t = s["ticker"]
-                px = float(live.get(t) or 0)
-                if px <= 0 or t not in plan_pos or not qe.executable(live, t, datetime.utcnow()):
+                if t not in plan_pos:
                     continue
-                try:
-                    cost_ev, _basis, _dp = fees.prepare_exit(
-                        self.portfolio, held[t], int(held[t].qty),
-                        slippage_price(px, "SELL", cfg), now, cfg)
-                    credit = float(cost_ev["cash_credit"])
-                    trial_pos = {k: v for k, v in plan_pos.items() if k != t}
-                    got, _, got_invested, _short = self._simulate_opens(
-                        fresh, cash=plan_cash + credit, positions=trial_pos,
-                        ctx=ctx, mk=mk, history=history, now=now)
-                except Exception as exc:
-                    log.warning("rotation rehearsal for %s failed - not sold: %s", t, exc)
+                r = _trial([o])
+                if r is None:
                     continue
+                got, got_refused, got_invested, _short = r
                 if len(got) < len(opened):
                     continue
                 chosen.append({"s": s, "px": px, "credit": credit, "enables": [],
+                               "group": len({c.get("group") for c in chosen}),
                                "fund": base_open[0], "gain": 0.0, "cash_floor": True,
-                               "refused_before": {}})
-                plan_cash, plan_pos = plan_cash + credit, trial_pos
-                opened, sizes = got, dict(got_invested)
+                               "refused_before": {}, "together_with": []})
+                plan_cash += credit
+                plan_pos = {k: v for k, v in plan_pos.items() if k != t}
+                opened, sizes, refused_now = got, dict(got_invested), dict(got_refused)
                 freed_plan += credit
             if chosen:
                 self._journal_once_a_day("ROTATION_CASH_TRIGGER", now, {
@@ -3513,6 +3576,15 @@ class TradingEngine:
             })
             return []
 
+        # A group of sales was rehearsed as one: if any member can no longer be
+        # sold as rehearsed (gone, or its quote expired), none of that group
+        # or the plan after it is sold.
+        for i, c in enumerate(chosen):
+            t = c["s"]["ticker"]
+            if t not in self.portfolio.positions or not qe.executable(live, t, datetime.utcnow()):
+                first = next(j for j, x in enumerate(chosen) if x["group"] == c["group"])
+                chosen = chosen[:first]
+                break
         rotated: list = []
         for c in chosen:
             s, px = c["s"], c["px"]
@@ -3530,9 +3602,19 @@ class TradingEngine:
             if not self._trading_allowed(datetime.utcnow()):
                 break
             pos = self.portfolio.positions[t]
+            fund = c["fund"]
+            short_of = ("category_share"
+                        if any(r == "category_budget_full" for r in c["refused_before"].values())
+                        else "cash_floor" if c.get("cash_floor") else "cash")
             decision = de.exit_decision(pos, live, now)
+            # The trade's own record carries what the rehearsal showed, so the
+            # owner's trade check (/trades?check=1) can say it plainly for each
+            # kind of sale (review of 3 Dec).
             de.put(decision, "rotation", {"progress_pct": s["progress_pct"], "target": s["target"],
-                   "enables": c["enables"], "refused_before": c["refused_before"]},
+                   "enables": c["enables"], "refused_before": c["refused_before"],
+                   "fund_ticker": fund, "short_of": short_of, "buys_more": c["gain"],
+                   "together_with": c.get("together_with") or [],
+                   "cash_floor_pct": (round(cash_floor * 100, 2) if c.get("cash_floor") else None)},
                    {"min_progress": min_prog, "rule": "sell only when the rehearsed buy opens"},
                    passed=True, role="exit_trigger")
             cash_before = self.portfolio.cash
@@ -3540,17 +3622,15 @@ class TradingEngine:
                 self._close(t, px, "ROTATION_EXIT", now)
             rotated.append(t)
             freed = self.portfolio.cash - cash_before
-            fund = c["fund"]
             fund_score = next((pk.get("score") for pk in fresh if pk["ticker"] == fund), None)
-            short_of = ("category_share"
-                        if any(r == "category_budget_full" for r in c["refused_before"].values())
-                        else "cash_floor" if c.get("cash_floor") else "cash")
             if c.get("cash_floor"):
                 because = (f"cash is under the {cash_floor * 100:.0f}% floor and "
                            f"today's pick {fund} passes every check, so this frees "
                            f"its ticket (owner rule 2026-09-10 (b))")
             elif c["enables"]:
-                because = (f"without this sale {', '.join(c['enables'])} could "
+                with_ = (f" together with the sale of {', '.join(c['together_with'])}"
+                         if c.get("together_with") else "")
+                because = (f"without this sale{with_} {', '.join(c['enables'])} could "
                            f"not be bought ("
                            + ", ".join(f"{x}: {c['refused_before'].get(x) or 'refused'}"
                                        for x in c["enables"])
@@ -3566,6 +3646,7 @@ class TradingEngine:
                 "fund_ticker": fund, "fund_score": fund_score,
                 "enables": c["enables"], "refused_before": c["refused_before"],
                 "buys_more": c["gain"], "short_of": short_of,
+                "together_with": c.get("together_with") or [],
                 "why": (f"Rotated out {t} at ₹{px:,.2f} — {s['progress_pct']}% "
                         f"of the way to its ₹{s['target']:,.2f} target — freeing "
                         f"₹{freed:,.0f} after costs. Rehearsed first: {because}. "
@@ -3574,6 +3655,17 @@ class TradingEngine:
                 "cash_after": round(self.portfolio.cash, 2),
             })
         return rotated
+
+    @staticmethod
+    def _sale_cannot_fix(reason) -> bool:
+        """True for an entry refusal no rotation sale can change. (Not
+        throttle_zero_qty: a ticket held tiny by cash can be throttled to
+        nothing, and more cash fixes that.)"""
+        r = str(reason or "")
+        return (r in ("kill_switch_active", "no_estimated_edge",
+                      "invalid_proposed_stop", "invalid_fill_price",
+                      "intraday_entry_deadline")
+                or r.startswith(("quote_", "rehearsal_failed")))
 
     def _rotation_context(self, picks: list, history: Optional[dict]) -> dict:
         """What the opening loop prices and sizes with, for a rotation called
@@ -3660,7 +3752,11 @@ class TradingEngine:
             invested[t] = qty * fill
             wanted = (float(plan["notional_arg"]) if plan.get("notional_arg") is not None
                       else float(cfg.position_notional()))
-            short[t] = max(0.0, wanted - qty * fill - fill)   # within one share = full
+            # Short of its own ticket by what cash or its share allowed (the
+            # size before the throttle); within one share = full. A throttled
+            # pick is not 'short' - no sale lifts a throttle (review of 3 Dec).
+            gate_qty = int(plan.get("gate_qty") or qty)
+            short[t] = max(0.0, wanted - gate_qty * fill - fill)
             shadow[t] = PaperPosition(
                 ticker=t, qty=qty, entry_price=fill, entry_date=now,
                 sector=cfg.sector_map.get(t, "Unknown"), peak_price=fill,
@@ -3693,7 +3789,9 @@ class TradingEngine:
         skipped in a dry run (it is a network call that writes evidence); the
         scan's own quote stands in for it, and the live loop still re-fetches.
 
-        Returns {"ok": True, "qty", "fill", "initial_stop", "notional_arg"} or
+        Returns {"ok": True, "qty", "fill", "gate_qty", "initial_stop",
+        "notional_arg"} (gate_qty = the size the money gates allowed, before
+        the throttle) or
         {"ok": False, "skip": <the loop's skipped row, unchanged>}.
         """
         if cash is None:
@@ -3812,6 +3910,10 @@ class TradingEngine:
             when=now, proposed_stop_price=initial_stop,
             category=self._loss_halt_category(pick, cfg),
         )
+        # The size the money gates allowed, before the IFR/drawdown throttle:
+        # rotation asks whether a pick is held small by CASH or its share,
+        # which a sale can fix - never by the throttle, which it cannot.
+        gate_qty = qty if ok else 0
         pick["size_diag"] = size_diag
         # v7: size throttle = MIN of (strength, IFR) instead of product.
         # Previously we multiplied them, which compounded to 0.25-0.35x
@@ -3867,7 +3969,7 @@ class TradingEngine:
         if not ok:
             return _refused({"ticker": pick["ticker"], "reason": reason,
                             "category": self._loss_halt_category(pick, cfg)})
-        return {"ok": True, "qty": qty, "fill": fill,
+        return {"ok": True, "qty": qty, "fill": fill, "gate_qty": gate_qty,
                 "initial_stop": initial_stop, "notional_arg": notional_arg}
 
     def _book_equity(self, cash: float, positions: dict, marks: dict) -> float:

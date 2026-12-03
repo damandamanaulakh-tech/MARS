@@ -233,6 +233,34 @@ def test_a_rehearsed_rotation_sale_says_what_it_let_through(eng):
     assert "not rehearsed" in erc.check_trade(legacy)["why"]
 
 
+@pytest.mark.parametrize("kind", ["cash_floor", "enables", "group"])
+def test_the_rotation_records_the_engine_writes_read_true(tmp_path, monkeypatch, kind):
+    """Review of 3 Dec: the wording was checked only on hand-built values, and
+    a sale under the owner's 5% cash rule read 'the sale let today's picks buy
+    more' when it bought nothing more. Each record here is written by the real
+    rotation (the scenarios of trading/tests/test_rotation_stands_down)."""
+    from trading.tests import test_rotation_stands_down_2026_11_27 as R
+    if kind == "group":
+        e = R._fully_deployed(tmp_path, monkeypatch, cash=20_00_000.0)
+    else:
+        e = R._book(tmp_path, monkeypatch,
+                    cash=20_00_000.0 if kind == "cash_floor" else 50_000.0)
+    sold = e._rotation_exits([R._pick()], R.NOW)
+    assert sold and len(e.portfolio.trades) == len(sold)
+    # (The verdict reads CHECK here only because the fixture's prices carry no
+    # live-quote proof; the wording of the rule is what this test is about.)
+    whys = [erc.check_trade(t)["why"] for t in e.portfolio.trades]
+    assert all(w.startswith("The rotation (near-target sale to fund a pick) fired")
+               for w in whys)
+    if kind == "cash_floor":
+        assert "floor" in whys[0] and "NEW.NS" in whys[0]
+        assert "buy more" not in whys[0]
+    elif kind == "enables":
+        assert "let NEW.NS (refused before: " in whys[0]
+    else:
+        assert all("together with the sale of" in w and "NEW.NS" in w for w in whys)
+
+
 def test_a_stale_or_unproven_exit_quote_reads_check(eng):
     old = _sell_by_rule(eng, _open(eng, "OLDQ.NS"), 94., age_s=erc.STALE_QUOTE_S + 60)
     r = erc.check_trade(old)

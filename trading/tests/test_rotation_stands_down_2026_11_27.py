@@ -232,3 +232,240 @@ def test_the_old_pre_check_is_gone():
     """A control that cannot fire must not stay in the code looking live (the
     R-10 / F-009 precedent)."""
     assert not hasattr(R, "blocked_regardless_of_cash")
+
+
+# ------------------------------- review of 3 Dec: three defects, each pinned
+
+def test_the_rest_of_the_book_is_valued_at_the_scans_marks(tmp_path, monkeypatch):
+    """REVIEW FINDING 1 (3 Dec). The rehearsal valued the whole book at the
+    rotation's fresher quotes while the opening loop sizes with the scan's own
+    marks. Here a large holding B is up 2% since the scan marked it: at the
+    fresh price the deploy cap had room and A was sold; at the scan's marks
+    (what the loop uses) the pick is refused. Nothing may be sold."""
+    from trading import decision_evidence as de
+    cfg = Config(state_dir=str(tmp_path), mode=MOM)
+    cfg.apply_mode_preset()
+    cfg.category_budgets_enabled = False
+    cfg.cash_reserve_pct = 0.20                     # correction reserve
+    cfg.sector_map = {**cfg.sector_map, "NEW.NS": "IT", "A.NS": "Pharma",
+                      "B.NS": "Energy", "FILL.NS": "Auto"}
+    p = Portfolio.fresh(cfg)
+    p.positions["FILL.NS"] = _pos("FILL.NS", 1_00_000, 100.0, sector="Auto", target=200.0,
+                                  tags=("owner_pick",))
+    p.positions["A.NS"] = _pos("A.NS", 3000, 100.0, sector="Pharma", target=120.0)
+    p.positions["B.NS"] = _pos("B.NS", 3_00_000, 100.0, sector="Energy", target=200.0)
+    p.cash = 95_18_000.0
+    e = TradingEngine(cfg, p)
+    live = {"A.NS": 119.0, "B.NS": 102.0, "NEW.NS": 1000.0}
+    monkeypatch.setattr("trading.engine.routed_fetch_quotes",
+                        lambda tickers, upstox_client=None:
+                        {t: live[t] for t in tickers if t in live})
+    marks = {"A.NS": 119.0, "B.NS": 100.0, "FILL.NS": 100.0}     # the scan's marks
+    ctx = {"quotes": {"NEW.NS": 1000.0}, "marks": dict(marks), "ifr_snapshot": None,
+           "regime": None}
+    pick = _pick()
+    pick["decision"] = de.new("NEW.NS", MOM, "scan", NOW, None)
+    before = (dict(e.portfolio.positions), e.portfolio.cash)
+    assert e._rotation_exits([pick], NOW, ctx=ctx) == []
+    _nothing_sold(e, *before)
+    # and the loop itself, after selling A at its live price, would refuse:
+    old = e.portfolio.positions["A.NS"]
+    credit = fees.prepare_exit(e.portfolio, old, old.qty,
+                               slippage_price(119.0, "SELL", cfg), NOW, cfg)[0]["cash_credit"]
+    without_a = {t: x for t, x in e.portfolio.positions.items() if t != "A.NS"}
+    pk = _pick()
+    pk["decision"] = de.new("NEW.NS", MOM, "scan", NOW, None)
+    with de.capture(pk["decision"]):
+        plan = e._plan_entry(pk, cfg=cfg, quotes=ctx["quotes"], marks=marks, mk=None,
+                             ifr_snapshot=None, regime=None, now=NOW, history={},
+                             cash=e.portfolio.cash + credit, positions=without_a,
+                             dry_run=True)
+    assert not plan["ok"]
+
+
+def _fully_deployed(tmp_path, monkeypatch, *, cash, n=4):
+    """Rs 5 Cr book with the 5% Ocean pool held back, a Rs 4.5 Cr owner
+    holding and n near-target holdings of Rs 3 L each."""
+    cfg = Config(state_dir=str(tmp_path), mode=MOM)
+    cfg.apply_mode_preset()
+    cfg.category_budgets_enabled = False
+    cfg.ocean_reserve_pct = 0.05
+    cfg.sector_map = {**cfg.sector_map, "NEW.NS": "IT", "FILL.NS": "Energy"}
+    p = Portfolio.fresh(cfg)
+    p.cash = cash
+    p.positions["FILL.NS"] = _pos("FILL.NS", 4_50_000, 100.0, sector="Energy", target=200.0,
+                                  tags=("owner_pick",))
+    table = {"NEW.NS": 1000.0, "FILL.NS": 100.0}
+    names = ["A.NS", "B.NS", "C.NS", "D.NS"][:n]
+    for t in names:
+        cfg.sector_map[t] = "Pharma"
+        p.positions[t] = _pos(t, 3000, 100.0, sector="Pharma", target=120.0)
+        table[t] = 119.0
+    e = TradingEngine(cfg, p)
+    monkeypatch.setattr("trading.engine.routed_fetch_quotes",
+                        lambda tickers, upstox_client=None:
+                        {t: table[t] for t in tickers if t in table})
+    return e
+
+
+def test_two_sales_are_made_together_when_one_is_not_enough(tmp_path, monkeypatch):
+    """REVIEW FINDING 2 (3 Dec). Cash under the unspent Ocean pool: no single
+    sale lets the pick open, two together do. The old one-at-a-time plan sold
+    nothing and journaled that no sale would help. Now the fewest holdings
+    that together let the pick buy are sold - and no more."""
+    e = _fully_deployed(tmp_path, monkeypatch, cash=20_00_000.0)
+    sold = e._rotation_exits([_pick()], NOW)
+    assert len(sold) == 2 and set(sold) <= {"A.NS", "B.NS", "C.NS", "D.NS"}
+    lines = _rows(e, "ROTATION_EXIT")[-2:]
+    assert all(r["enables"] == ["NEW.NS"] for r in lines)
+    assert lines[0]["together_with"] == [lines[1]["ticker"]]
+    assert lines[1]["together_with"] == [lines[0]["ticker"]]
+    assert "together with the sale of" in lines[0]["why"]
+    # the pick really opens on the book the sales left
+    from trading import decision_evidence as de
+    pk = _pick()
+    pk["decision"] = de.new("NEW.NS", MOM, "scan", NOW, None)
+    with de.capture(pk["decision"]):
+        plan = e._plan_entry(pk, cfg=e.cfg, quotes={"NEW.NS": 1000.0}, marks={}, mk=None,
+                             ifr_snapshot=None, regime=None, now=NOW, history={},
+                             dry_run=True)
+    assert plan["ok"]
+
+
+def test_a_group_is_not_started_when_one_of_its_sales_cannot_be_made(tmp_path, monkeypatch):
+    """The two sales were rehearsed as one: if the second one's quote is no
+    longer executable when selling begins, the first is not sold either."""
+    e = _fully_deployed(tmp_path, monkeypatch, cash=20_00_000.0)
+    from trading import engine as E
+    real = E.qe.executable
+    seen: dict = {}
+
+    def executable(batch, t, when):
+        seen[t] = seen.get(t, 0) + 1
+        # B's quote is read by the quote filter, then by the planner; from the
+        # third read on (the check just before selling) it has expired.
+        if t == "B.NS" and seen[t] > 2:
+            return False
+        return real(batch, t, when)
+    monkeypatch.setattr(E.qe, "executable", executable)
+    before = (dict(e.portfolio.positions), e.portfolio.cash)
+    assert e._rotation_exits([_pick()], NOW) == []
+    _nothing_sold(e, *before)
+
+
+def test_a_sale_line_gives_the_reason_just_before_that_sale(tmp_path, monkeypatch):
+    """REVIEW FINDING 3 (3 Dec). Sector cap 1: Y (IT) was first refused for the
+    full IT sector, which A's sale cleared; B's later sale only paid for Y.
+    B's line used to blame the sector cap (the reason before ANY sale)."""
+    cfg = Config(state_dir=str(tmp_path), mode=MOM)
+    cfg.apply_mode_preset()
+    cfg.category_budgets_enabled = False
+    cfg.max_sector_positions = 1
+    cfg.sector_map = {**cfg.sector_map, "X.NS": "Pharma", "Y.NS": "IT", "A.NS": "IT",
+                      "B.NS": "Auto", "FILL.NS": "Energy"}
+    p = Portfolio.fresh(cfg)
+    p.cash = 50_000.0
+    p.positions["FILL.NS"] = _pos("FILL.NS", 4_90_000, 100.0, sector="Energy", target=200.0,
+                                  tags=("owner_pick",))
+    p.positions["A.NS"] = _pos("A.NS", 1500, 100.0, sector="IT", target=120.0)
+    p.positions["B.NS"] = _pos("B.NS", 1500, 100.0, sector="Auto", target=120.0)
+    e = TradingEngine(cfg, p)
+    live = {"A.NS": 119.5, "B.NS": 119.0, "X.NS": 1000.0, "Y.NS": 1000.0}
+    monkeypatch.setattr("trading.engine.routed_fetch_quotes",
+                        lambda tickers, upstox_client=None:
+                        {t: live[t] for t in tickers if t in live})
+    picks = [_pick(ticker="X.NS"), _pick(score=84.0, ticker="Y.NS")]
+    assert e._rotation_exits(picks, NOW) == ["A.NS", "B.NS"]
+    by = {r["ticker"]: r for r in _rows(e, "ROTATION_EXIT")}
+    assert by["A.NS"]["enables"] == ["X.NS"]
+    assert by["B.NS"]["enables"] == ["Y.NS"]
+    assert by["B.NS"]["refused_before"]["Y.NS"] != "sector_cap_reached"
+    assert by["B.NS"]["short_of"] == "cash"
+
+
+def _spy_quotes(e, monkeypatch, table):
+    calls: list = []
+
+    def fetch(tickers, upstox_client=None):
+        calls.append(sorted(tickers))
+        return {t: table[t] for t in tickers if t in table}
+    monkeypatch.setattr("trading.engine.routed_fetch_quotes", fetch)
+    return calls
+
+
+def test_a_pick_no_sale_can_help_costs_no_holding_quote(tmp_path, monkeypatch):
+    """Review of 3 Dec: on a kill-switch day with plenty of cash the rotation
+    used to fetch every holding's quote, write ROTATION_HELD_NO_QUOTE ('cannot
+    be bought from cash' - false) and rehearse every sale. A refusal no sale
+    can change now stands the rotation down at once, with the reason."""
+    e = _book(tmp_path, monkeypatch, cash=2_00_00_000.0)
+    calls = _spy_quotes(e, monkeypatch, {"OLD.NS": 119.0, "NEW.NS": 1000.0})
+    e.risk.kill_switch = True
+    assert e._rotation_exits([_pick()], NOW) == []
+    assert not any("OLD.NS" in c for c in calls)       # no holding quote fetched
+    assert not _rows(e, "ROTATION_HELD_NO_QUOTE")
+    assert _rows(e, "ROTATION_STOOD_DOWN")[-1]["waiting"] == {"NEW.NS": "kill_switch_active"}
+
+
+def test_a_throttled_pick_is_not_short_of_money(tmp_path, monkeypatch):
+    """Review of 3 Dec: the IFR/drawdown throttle halves a ticket on most
+    days, and the rehearsal read that half as 'short of money', so rotation
+    fetched every holding's quote and re-ran the rehearsal for nothing. The
+    rehearsal now books the throttled size (as the loop does) and calls a pick
+    short only by what cash or its share held back."""
+    from types import SimpleNamespace
+    e = _book(tmp_path, monkeypatch, cash=2_00_00_000.0)
+    monkeypatch.setattr("trading.sizing.position_notional_for",
+                        lambda cfg, eq, score=None, close=None: (6_00_000.0, {"mode": "slab"}))
+    ctx = {"quotes": {"NEW.NS": 1000.0}, "marks": {}, "regime": None,
+           "ifr_snapshot": SimpleNamespace(sizing_multiplier=0.5)}
+    opened, refused, invested, short = e._simulate_opens(
+        [_pick()], cash=e.portfolio.cash, positions=dict(e.portfolio.positions),
+        ctx=ctx, mk=None, history={}, now=NOW)
+    assert opened == ["NEW.NS"] and invested["NEW.NS"] < 3_10_000      # throttled ~Rs 3 L
+    assert short["NEW.NS"] == 0.0
+    calls = _spy_quotes(e, monkeypatch, {"OLD.NS": 119.0, "NEW.NS": 1000.0})
+    assert e._rotation_exits([_pick()], NOW, ctx=ctx) == []
+    assert not any("OLD.NS" in c for c in calls)
+
+
+def test_the_rehearsal_counts_the_intraday_cap_on_its_copy(tmp_path, monkeypatch):
+    """The 10-position Intraday cap is counted on the rehearsal's copy of the
+    book: a pick the rehearsal opens takes a slot for the next one."""
+    from trading import engine as E
+    e = _book(tmp_path, monkeypatch, cash=2_00_00_000.0)
+    e.cfg.mode = "intraday"
+    e.cfg.apply_mode_preset()
+    e.cfg.category_budgets_enabled = False
+    e.cfg.intraday_max_positions = 2
+    monkeypatch.setattr(E.ir, "auto_entry_allowed", lambda *a, **k: True)
+    held = dict(e.portfolio.positions)
+    held["IDAY.NS"] = PaperPosition(ticker="IDAY.NS", qty=100, entry_price=1000.0,
+                                    entry_date=NOW, sector="IT", peak_price=1000.0,
+                                    entry_score=80.0, reasoning="fixture", mode="intraday")
+    picks = [_pick(score=90.0, ticker="X.NS"), _pick(score=89.0, ticker="Y.NS")]
+    ctx = {"quotes": {"X.NS": 1000.0, "Y.NS": 1000.0}, "marks": {}, "regime": None,
+           "ifr_snapshot": None}
+    opened, refused, _inv, _short = e._simulate_opens(
+        picks, cash=e.portfolio.cash, positions=held, ctx=ctx, mk=None,
+        history={}, now=NOW)
+    assert opened == ["X.NS"]
+    assert refused == {"Y.NS": "intraday_position_cap"}
+    assert "X.NS" not in e.portfolio.positions          # the real book is untouched
+
+
+@pytest.mark.parametrize("reason,unfixable", [
+    ("kill_switch_active", True), ("no_estimated_edge", True),
+    ("invalid_proposed_stop", True), ("intraday_entry_deadline", True),
+    ("quote_unavailable_or_non_executable", True), ("rehearsal_failed:KeyError", True),
+    # a sale can change each of these:
+    ("below_min_value_150000", False), ("reserve_breached", False),
+    ("ocean_reserve_full", False), ("category_budget_full", False),
+    ("sector_cap_reached", False), ("sector_exposure_cap", False),
+    ("portfolio_heat_cap", False), ("costs_cash_short", False), ("no_headroom", False),
+    ("qty_zero", False), ("intraday_position_cap", False),
+    ("throttle_zero_qty (ifr=0.5)", False),   # a ticket held tiny by cash
+    (None, False),
+])
+def test_which_refusals_no_sale_can_change(reason, unfixable):
+    assert TradingEngine._sale_cannot_fix(reason) is unfixable

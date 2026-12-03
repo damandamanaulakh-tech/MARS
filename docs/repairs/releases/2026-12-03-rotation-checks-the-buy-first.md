@@ -46,21 +46,33 @@ with no price and books too small to buy anything.
   marks), booking each pick that would open into the copy. Nothing on the real
   book, picks or decision records changes (pinned).
 - `TradingEngine._rotation_exits` — rehearses the picks first as the book
-  stands, then with each near-target holding sold in turn (highest progress
-  first; credited at its live price less selling costs via
-  `fees.prepare_exit`; the copy is valued at the same live prices). A holding
-  is sold only when that lets one more pick open, or lets the picks buy at
-  least one minimum ticket (Rs 1.5 L, `min_position_value`) more - the top-up a
-  pick held small by cash or its segment share has always had. Nothing is sold
-  when no sale changes the outcome, or when the rehearsal itself cannot run (a
-  check that cannot run is not a check that passed).
+  stands, then with near-target holdings sold (highest progress first; each
+  credited at its live price less selling costs via `fees.prepare_exit`, as
+  `_close` credits it; the rest of the book stays at the scan's own marks,
+  exactly what the opening loop sizes with). A holding is sold only when that
+  lets one more pick open, or lets the picks buy at least one minimum ticket
+  (Rs 1.5 L, `min_position_value`) more - the top-up a pick held small by cash
+  or its segment share has always had. One sale at a time first; when no single
+  sale is enough, the fewest holdings, in progress order, that TOGETHER let a
+  pick buy are planned as one group (any member the others do not need is
+  dropped), and if any member of a group can no longer be sold as rehearsed
+  when selling starts, none of that group is sold. Nothing is sold when no sale
+  changes the outcome, when every waiting pick is refused for a reason no sale
+  can change (kill switch, no estimated edge, no usable quote, a bad stop, the
+  entry deadline - then no holding quote is even fetched), or when the
+  rehearsal itself cannot run (a check that cannot run is not a check that
+  passed). A pick counts as short of money only by what cash or its share held
+  back, not by the IFR/drawdown throttle, which no sale can lift.
 - The owner's 2026-09-10 rule (b), "cash below 5% of the book", is kept and now
   gated: it frees a ticket only on a day a pick of today's scan passes the full
   rehearsal (journal `ROTATION_CASH_TRIGGER`, exit line `short_of: cash_floor`).
 - Journal: `ROTATION_EXIT` keeps its fields and adds `enables` (the picks the
-  sale let open), `refused_before` (why each could not open before) and
-  `buys_more`; `ROTATION_STOOD_DOWN` lists each waiting pick's reason;
-  `ROTATION_BUDGET_FULL` is kept for a full segment share.
+  sale let open), `refused_before` (why each could not open just before THIS
+  sale), `buys_more` and `together_with` (the other sales of its group);
+  `ROTATION_STOOD_DOWN` lists each waiting pick's reason;
+  `ROTATION_BUDGET_FULL` is kept for a full segment share. The trade's own
+  record carries the same fields, so the trade check words each kind of sale
+  (a pick let open, a top-up, a group, the 5% cash rule).
 - `risk.blocked_regardless_of_cash` removed (a control that cannot fire must not
   stay looking live - R-10 / F-009). The per-group cash-reservation recursion
   in `_rotation_exits` is gone: one rehearsal of the whole loop decides.
@@ -70,10 +82,35 @@ with no price and books too small to buy anything.
 - No score, floor, stop, target, size or entry rule changes. Buys are booked
   exactly as before.
 
+## Independent review (3 Dec), and what it changed
+
+Four reviewers (equivalence, decision, purity, tests) and three skeptics per
+finding read the first cut. The equivalence reviewer found no difference in
+the opening loop. The decision reviewer's finding that the rehearsal valued the
+book at fresher prices than the loop was upheld by all three skeptics
+(reproduced: a holding sold for a buy the loop then refused on
+`reserve_breached`). The other findings were reproduced by their reviewers;
+their skeptic pass was cut short by the account's usage limit, so each was
+re-checked by hand and fixed:
+1. book valued at the scan's marks, not the rotation's fresher quotes;
+2. sales planned as a group when no single sale is enough (a fully deployed
+   book with the Ocean pool held back sold nothing and journaled that no sale
+   would help);
+3. `refused_before` is the reason just before that sale, not before any sale;
+4. a pick no sale can help costs no holding quote and no false
+   `ROTATION_HELD_NO_QUOTE` line;
+5. the throttle no longer reads as a cash shortfall;
+6. the trade check words a 5%-rule sale truthfully (it said "let today's picks
+   buy more" when it bought nothing more);
+7. four older tests that had stopped testing their subject were repaired (an
+   Ocean-full test whose picks had no price, the shared-cash test at Rs 31 L,
+   the expired-batch guard, a moved source pin).
+
 ## Tests
 
 `trading/tests/test_rotation_stands_down_2026_11_27.py` (rewritten; every
-scenario of the 27 Nov file kept, driven through the real rotation with picks
+scenario of the 27 Nov file kept except "ceiling reached" - the ceiling itself
+was removed the same day, row Z14 - driven through the real rotation with picks
 shaped as `scan()` builds them on a Rs 5 Cr book): a sale is made when it lets
 the pick open and the line names it; nothing is sold when the pick opens
 without a sale; a kill-switch day and a pick with no estimated edge sell
@@ -95,7 +132,15 @@ tests size the Ocean holding so its share is genuinely full at MARKED equity
 estimate now checks `enables` / `refused_before`; two measured-Kelly pins follow
 the cap into `_plan_entry` (one call site now, stricter than two); the scan
 order pin reads `self._plan_entry(`. `web/tests/test_trade_check_2026_12_01.py`
-gains a rehearsed-sale case.
+gains a rehearsed-sale case and a test that reads the records the real
+rotation writes for each kind of sale.
+
+Added after the review, each failing on the first cut (or, for the two that
+pin new behaviour, under a mutation that removes it): the book at the scan's
+marks; two sales made together; a group not started when one member cannot be
+sold; the reason just before each sale; no holding quote for a pick no sale
+can help; a throttled pick is not short of money; the Intraday cap counted on
+the rehearsal's copy; the engine-written records read true on the trade check.
 
 ## Limits
 

@@ -126,17 +126,31 @@ def test_ocean_rotation_can_free_its_own_share(tmp_path, monkeypatch):
 def test_mixed_scan_cannot_use_a_blocked_ocean_pick_to_sell_an_extra_name(tmp_path, monkeypatch, ocean_first):
     # Momentum has room for its 1.5L ticket; Ocean is full. Cash covers the
     # Momentum ticket already. The extra Ocean ticket must not create a sale.
+    # 2026-12-03 (review of row S11): the picks carry their last close, as
+    # scan() builds them - without it the rehearsal could not price them and
+    # the test passed for that reason, not because Ocean is full - and the
+    # Ocean holding is OCEAN_FULL, full at MARKED equity (see above).
     e = _engine(tmp_path, monkeypatch, [
-        _position("OCEAN.NS", 1_000_000., tags=("ocean", "owner_pick")),
-        _position("SWING.NS", 48_840_000., mode="swing")], 160_000.)
+        _position("OCEAN.NS", OCEAN_FULL, tags=("ocean", "owner_pick")),
+        _position("SWING.NS", 48_640_000., mode="swing")], 160_000.)
     e.cfg.rotation_cash_trigger_pct = 0.
     _quotes(monkeypatch, {"SWING.NS": 119.5, "OCEAN.NS": 119.})
-    picks = [{"ticker": "MOMNEW.NS", "score": 63.},
-             {"ticker": "OCNEW.NS", "score": 80., "ocean": True}]
+    picks = [{"ticker": "MOMNEW.NS", "score": 63., "last_close": 100.},
+             {"ticker": "OCNEW.NS", "score": 80., "ocean": True, "last_close": 100.}]
     if ocean_first:
         picks.reverse()
+    seen = []
+    real = e._simulate_opens
+    def spy(*a, **k):
+        out = real(*a, **k)
+        seen.append(out)
+        return out
+    monkeypatch.setattr(e, "_simulate_opens", spy)
     assert e._rotation_exits(picks, NOW) == []
     assert not e.portfolio.trades
+    opened, refused = seen[0][0], seen[0][1]
+    assert opened == ["MOMNEW.NS"]                       # cash already covers Momentum
+    assert refused == {"OCNEW.NS": "category_budget_full"}   # Ocean is full, not unpriced
 
 
 def test_locked_booking_rechecks_room_consumed_after_eligibility(tmp_path, monkeypatch):
@@ -234,11 +248,15 @@ def test_pyramid_room_is_checked_at_booking_and_allows_a_fitting_tranche(
 
 
 @pytest.mark.parametrize("ocean_first", [False, True])
-@pytest.mark.parametrize("cash,expect_rotation", [(3_000_000., True), (3_200_000., False)])
+@pytest.mark.parametrize("cash,expect_rotation", [(3_100_000., True), (3_200_000., False)])
 def test_mixed_rotation_cannot_spend_the_same_cash_for_both_groups(
         tmp_path, monkeypatch, ocean_first, cash, expect_rotation):
     # Both shares have room; each group's need separately fits cash. The
-    # combined 20*1.5L + 1.6875L needs one rotation only on the 30L book.
+    # combined 20*1.5L + 1.6875L needs one rotation only on the 31L book.
+    # 2026-12-03 (review of row S11): the rehearsal counts slippage and buy
+    # charges, so 20 regular picks alone no longer fit Rs 30 L; Rs 31 L is
+    # where each group fits alone and only both together need the sale
+    # (pinned by the test below).
     e = _engine(tmp_path, monkeypatch, [
         _position("HOLD.NS", BOOK-cash-200_000., mode="swing", tags=("owner_pick",)),
         _position("ROT.NS", 200_000., mode="swing")], cash)
@@ -265,3 +283,18 @@ def test_mixed_rotation_cannot_spend_the_same_cash_for_both_groups(
     else:
         assert e.portfolio.cash == cash
         assert not e.portfolio.trades
+
+
+@pytest.mark.parametrize("group", ["regular", "ocean"])
+def test_at_31_lakh_each_group_alone_needs_no_sale(tmp_path, monkeypatch, group):
+    """2026-12-03 (review of row S11): the shared-cash case above is only a
+    test of shared cash if either group alone fits the same Rs 31 L."""
+    cash = 3_100_000.
+    e = _engine(tmp_path, monkeypatch, [
+        _position("HOLD.NS", BOOK-cash-200_000., mode="swing", tags=("owner_pick",)),
+        _position("ROT.NS", 200_000., mode="swing")], cash)
+    _quotes(monkeypatch, {"ROT.NS": 119.})
+    regular = [{"ticker": f"NEW{i}.NS", "score": 63., "last_close": 100.} for i in range(20)]
+    ocean = [{"ticker": "OCNEW.NS", "score": 80., "ocean": True, "last_close": 100.}]
+    assert e._rotation_exits(regular if group == "regular" else ocean, NOW) == []
+    assert e.portfolio.cash == cash and not e.portfolio.trades
