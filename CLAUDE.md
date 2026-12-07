@@ -14,6 +14,50 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **7 DEC NIGHT (read first; supersedes the 3 Dec bullet below for "what is live"). FOUR PRs MERGED ON THE OWNER'S
+  WORDS, each only after ALL 12 CI checks passed:** #246 (S33 + S34 + Z14, the 222 ceiling removed) 18:34 IST ->
+  live `07031b8` 18:36 · #247 S11 (rotation rehearses the buy before it sells, EXR-10) 19:45 -> live `c009740` 19:46 ·
+  #248 S51 (book record size, BOOK-002) 21:15 -> live `3af9a84` 21:17 · #249 S1 (Buy Desk removed, OWN-DESK-01;
+  the strategy-batch box KEPT, owner 7 Dec "keep strategy batch, remove only buy desk") 22:46 -> `dcb90a6`.
+  Owner words: "merge 246 after 15:30 and ship S11 next", "merge S11 this evening once checks pass", "yes ship S51
+  tonight once all 12 checks pass". Every squash merge passed an explicit commit_message (no "[skip render]").
+- **LIVE INCIDENT 7 Dec (RUN-20261207-01, fixed by S51): from 14:31 IST every book save was refused
+  "DocumentTooLarge"** - the whole book is ONE Mongo document and the server refuses one over 16 MiB (saved copy
+  14.0 MB). Buys paused (`entry_block_reason portfolio_save_failed`). **My #246 merge at 18:34 restarted the app and
+  the restart reloaded the 14:31 copy: sales made after 14:31 came back as open positions.** I had checked the 12 CI
+  checks but NOT the live save status. **RULE: before ANY merge (= Render deploy = restart) read /healthz:
+  `db.write_error` None, `db.portfolio_save_confirmed_at` recent, `forward_validation.pending_exports` 0, outside
+  09:15-15:30; a restart loses everything since the last acknowledged save.** What was big (two readers + two
+  skeptics, real engine, float32 store frames - float64 fixtures UNDER-count by ~40%): an open momentum position
+  ~45 KB, of which `validation.data_zlib_base64` (price frames, the daily frame stored TWICE) ~26 KB; a closed trade
+  83-100 KB, of which `exit.validation_run` (settings manifest) 32-50 KB; both are copies the database already keeps
+  (validation_events `input_zlib_base64`, validation_runs). **S51 (`web/book_doc.py`): the SAVED doc drops those two
+  copies once the event key is in `validation_state["seen"]`; RAM unchanged; `forward_validation.stage` never
+  re-exports a slimmed record but still exports a slimmed position's exit; `/healthz` `db.book_doc` = saved size per
+  part; a refused save over the limit names its largest parts.** Live 21:17: **8.4 MiB of 16** (201 positions + 34
+  trades slimmed; positions 3.82, journal 1.85, trades 1.13). Each NEW buy costs ~45 KB + ~28 KB pending entry event
+  on its save, then ~17 KB. **Watch `db.book_doc.mib` after the 8 Dec 09:20 rotation (first one with no ceiling).**
+  Levers NOT built (each its own row if needed): closed-evidence archive is one write per trade under the book lock
+  (a mass exit leans on it); the doubled float32 frame (-12.8 KB/momentum position); every SELL journal line carries
+  the 54 KB manifest; `TRADES_DOC_CAP` comment says 400 B a row, real 1.4 KB (5,000 rows = ~7 MB); validation_pending
+  only grows while saves are refused; an XR-070 book snapshot can itself exceed 16 MiB.
+- **S11 live details:** `ROTATION_MAX_REHEARSALS` 40; journal `ROTATION_PLAN_CAPPED` names `planned_before_limit` vs
+  `planned_by_cash_floor_rule` and both rehearsal counts (fourth review, 7 Dec). Four independent reviews.
+- **TABLE (artifact FUJ2Qgv3VkG5ejPt8fLj7e, v14):** Returns Wealth out; all 47 Univest screenshots read (U13-U31);
+  NEW section "How the other apps pick, size and exit" = 597 published rules of 24 apps with sources (Kelly, ATR
+  stops/targets, trails, regime filters...), side-by-side numbers table, search box; 28 new rows P1-P28 (13 screens,
+  1 decision P14 "cut last", 14 money rules test-first); row S51. Builder: scratchpad appreview/final (page.py +
+  page_params.py + compare.json + add_apps_params.py; research JSON in scratchpad research_apps) - NOT in the repo.
+- **STILL WAITING FOR THE OWNER:** S10 (two questions), X2 part 3 (money impact), S7 (rule right?), A20. NSE 2027
+  holiday list still absent (checked 7 Dec; daily trigger trig_012DppwSnA73rgf6YpRaTnfT). **Queue next (one at a
+  time, shown first, 12 checks, outside market hours):** X2 parts 1-2, X8, S5, S12, S13, S35, S36, S6, S20, S21-S29,
+  S30, S31, S44, S46, S40, S41, S39, D37, S47, D7, D10, D27, A19/A22.
+- **HARNESS 7 Dec:** a container restart kills background suites (check `uptime`; re-run) · `check_suite.completed`
+  events often name an OLD head - always re-read the PR head's check-runs · repair-records: a record whose
+  `workflow` contains "DEPLOYED" needs its full SHA inside a release .md (use SHIPPED_RUNTIME_PROOF_PENDING, as
+  OWN-BATCH-01) · after a squash merge the stop hook calls the pre-squash commits "unpushed": reset the local branch
+  to the remote, never push them · the size-audit workflow (2 readers + 2 skeptics) and the S51 review (3 lenses x 3
+  skeptics) ran clean on the session model; Workflow agents are capped at 2 at a time here.
 - **3 DEC 03:13 IST (read first): PR #245 = OWN-BATCH-01 (row S37, a strategy batch keeps the owner's Intraday
   switch) MERGED 03:12 IST on the owner's "ship S37 once all 12 checks pass" = main `c14d169`, LIVE 03:13 IST
   (`/healthz build_commit`, book save 03:13:28, write_error None, intraday_buying false). Branch restarted from main.
