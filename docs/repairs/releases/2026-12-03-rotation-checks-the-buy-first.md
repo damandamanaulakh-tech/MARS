@@ -227,3 +227,11 @@ says what it freed.
 - Older than this change, not altered: a pass that fails after a rotation sale
   is re-run and can sell again; a rotated-out name can be bought back the same
   day; a rotation sale counts in the measured-Kelly record as a strategy exit.
+
+## Deployment
+
+PR #247 squash-merged 7 Dec 2026 19:45 IST on the owner's "merge S11 this evening once checks
+pass", after all twelve CI checks were green on 4cebb86. Main and deployed revision
+c0097403c66bb090e50138fc1a8ebd5feeb87823. `/healthz` at 19:46 IST: `build_commit` c009740,
+book save confirmed 19:46:37 IST, `write_error` None, `pending_exports` 0. Runtime proof still
+owed: the first live rotation that wants to sell, with its reason on `/trades?check=1`.

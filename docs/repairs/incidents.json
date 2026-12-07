@@ -147,7 +147,7 @@
   {
     "id": "RUN-20261207-01",
     "finding": "Every book save was refused \"DocumentTooLarge\" from 14:31 IST on 7 Dec: the one document holding the book had grown past the database's 16 MiB limit.",
-    "workflow": "DEPLOYED_HEALTH_VERIFIED_RUNTIME_PENDING",
+    "workflow": "SHIPPED_RUNTIME_PROOF_PENDING",
     "evidence": "docs/repairs/releases/2026-12-07-book-record-size.md",
     "runtime_observation": "7 December, /healthz at 18:35 IST on build c14d169: write_error DocumentTooLarge (latest 13:06:19 UTC), portfolio_save_confirmed_at 09:01:02 UTC, entry_block_reason portfolio_save_failed, portfolio collection 14.0 MB. The PR #246 deploy restarted the app at 18:36 IST; build 07031b8 reloaded the 14:31 copy and its first save was confirmed 18:36:10 IST (write_error None). Sales made between 14:31 IST and the close came back as open positions. No production state was changed from this session. BOOK-002 live 21:17 IST (3af9a84): first save confirmed 21:17:04 IST; the saved book measured 8.4 MiB (201 positions and 34 trades slimmed), write_error None.",
     "acceptance": "BOOK-002 deployed; /healthz db.book_doc under 12 MiB with the live book and every save acknowledged through a full trading day.",
