@@ -276,10 +276,16 @@ def _patch_portfolio_save_to_mirror_mongo() -> None:
             # Local-only operation is valid; a configured but unavailable
             # Mongo store is not a durable checkpoint on an ephemeral host.
             return not db.mongo_expected()
+        # OWNER ORDER 2026-12-07 (row S51): the saved document carries the
+        # price frames and the exit settings manifest only until their export
+        # is acknowledged; memory is unchanged (web/book_doc.py).
+        from . import book_doc
+        seen = set((self.validation_state or {}).get("seen", []))
+        tally: dict = {}
         doc = {
             "cash": self.cash,
-            "positions": {k: v.to_dict() for k, v in self.positions.items()},
-            "trades": [t.to_dict() for t in self.trades],
+            "positions": book_doc.doc_positions(self.positions, seen, tally),
+            "trades": book_doc.doc_trades(self.trades, seen, tally),
             "equity_history": self.equity_history,
             "last_scan": self.last_scan,
             "last_scan_live": getattr(self, "last_scan_live", None),
@@ -334,7 +340,13 @@ def _patch_portfolio_save_to_mirror_mongo() -> None:
             "danger_acted": self.danger_acted,
             "last_save": self.last_save,
         }
+        info = book_doc.summary(book_doc.measure(doc), tally)
+        db.note_book_doc(info)
         saved = db.save_portfolio(doc) is True
+        if not saved:
+            reason = book_doc.too_large_reason(info)
+            if reason:
+                db.portfolio_write_failed(reason)
         if saved:
             try:
                 fv.flush(self, db.save_validation_event)

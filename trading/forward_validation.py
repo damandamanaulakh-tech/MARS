@@ -103,6 +103,7 @@ def stage(portfolio, now=None):
     pending = portfolio.validation_pending
     seen = set(state.get("seen", []))
     run = v.identity(portfolio.cfg)
+    offloaded_skips = 0
     def add(key, payload):
         if key not in seen and key not in pending:
             # Manifest once per run, not once per position or equity mark.
@@ -132,6 +133,12 @@ def stage(portfolio, now=None):
             key = v.digest(["entry", evidence["trade_id"]])
             if key in seen or key in pending:
                 continue
+            if record.get("data_offloaded"):
+                # Row S51: the saved book leaves out the price frames once this
+                # event is exported, so a record reloaded without them has
+                # been exported already; never export a slimmed copy.
+                offloaded_skips += 1
+                continue
             add(key, {"kind": "entry", **_entry_authority(record), "trade_id": evidence["trade_id"],
                       "run": record["run"], "input": deepcopy(record),
                       "position": {**{k: str(getattr(pos, k)) if k == "entry_date" else getattr(pos, k)
@@ -153,6 +160,11 @@ def stage(portfolio, now=None):
         key = v.digest(["exit", evidence["trade_id"], exit_id])
         if key in seen or key in pending:
             continue
+        if ((evidence.get("exit") or {}).get("validation_run") or {}).get("offloaded"):
+            # Row S51: the manifest is left out of the saved book only after
+            # this exit event was exported.
+            offloaded_skips += 1
+            continue
         row = trade.to_dict()
         row.pop("trade_evidence", None)
         row.pop("reasoning", None)
@@ -165,6 +177,10 @@ def stage(portfolio, now=None):
                   "exit_settings_sha256": ((evidence.get("exit") or {}).get("validation_run") or {}).get("settings_sha256"),
                   "trade": row})
         # A position may have opened and closed before the first mirror save.
+        # Row S51: a record without its price frames was exported before
+        # they were left out of the saved book; never export it slimmed.
+        if record.get("data_offloaded"):
+            continue
         add(v.digest(["entry", evidence["trade_id"]]), {
             "kind": "entry", **_entry_authority(record), "trade_id": evidence["trade_id"], "run": record["run"],
             "input": deepcopy(record), "position": {"ticker": trade.ticker, "mode": trade.mode,
@@ -184,6 +200,7 @@ def stage(portfolio, now=None):
                   "open_trade_ids": [(p.trade_evidence or {}).get("trade_id") for p in portfolio.positions.values()],
                   "open_legacy_positions": sum(not (p.trade_evidence or {}).get("validation") for p in portfolio.positions.values())})
     state["pending"] = len(pending)
+    state["offloaded_not_staged"] = offloaded_skips
     state["last_attempt"] = now.isoformat()
 
 
