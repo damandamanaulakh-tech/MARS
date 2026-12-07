@@ -323,3 +323,33 @@ def test_trail_level_is_check_exit_s_trailing_stop(mode, ocean, score):
             if level is not None and abs(price - level) < 1e-9:
                 continue                           # on the line: float rounding either way
             assert (reason == "TRAILING_STOP") is expect, (mode, ocean, score, peak, price, level)
+
+
+# ---------------------------------------------------- second review, 7 Dec
+
+def test_the_trade_itself_carries_the_context_read_after_the_sale(eng):
+    _hold(eng, "DOWN.NS", below_stop=True)
+    eng.refresh()
+    ex = eng.portfolio.trades[-1].trade_evidence["exit"]
+    assert ex["market_context"]["reason"] == "stop_sold_before_context_load"   # as at the sale
+    after = ex["market_context_after_sale"]
+    assert after["read_after_sale"] is True and after["ticker"] == "DOWN.NS"
+    line = next(r for r in eng.portfolio.decision_journal if r.get("action") == "EXIT_CONTEXT")
+    assert line["evidence"]["market_context"] == after
+    sell = [r for r in eng.portfolio.decision_journal if r.get("action") == "SELL"][-1]
+    assert sell["evidence"]["market_context"]["reason"] == "stop_sold_before_context_load"
+    assert "market_context_after_sale" not in sell["evidence"]        # the sale row is not rewritten
+
+
+def test_an_intraday_name_sold_early_adds_no_five_minute_read(eng, monkeypatch):
+    _hold(eng, "DOWN.NS", below_stop=True, mode="intraday")
+    monkeypatch.setattr("trading.engine.ir.is_due", lambda pos, now: False)
+    monkeypatch.setattr(eng, "square_off_intraday", lambda *a, **k: [])
+    fetched = []
+    monkeypatch.setattr("trading.engine.idata.fetch",
+                        lambda names, *a, **k: fetched.append(list(names)) or ({}, {}))
+    eng.refresh()
+    assert [t.reason for t in eng.portfolio.trades] == ["STOP_LOSS"]
+    assert not fetched                                     # no 5-minute read for a sold name
+    after = eng.portfolio.trades[-1].trade_evidence["exit"]["market_context_after_sale"]
+    assert "daily context" in after["interval_note"]

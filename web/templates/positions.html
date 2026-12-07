@@ -233,15 +233,15 @@
 
 {% if at_risk and (at_risk.rows or at_risk.not_judged) %}
 <div class="mb-6 bg-white border-2 border-rose-300 p-4 lg:p-5" data-at-risk="1"><!-- at_risk_marker -->
-  <div class="font-black text-lg">🔻 At risk — open trades below their buy price or near their stop</div>
+  <div class="font-black text-lg">🔻 At risk — open trades below their buy price, near their stop or trailing stop, or with a sale rule met</div>
   <div class="text-xs text-ink-soft mt-1">
-    {% if at_risk.rows %}{{ at_risk.rows | length }} holding{{ '' if at_risk.rows | length == 1 else 's' }}, closest to the next sale level (stop or trailing stop) first.{% else %}No holding with a price to judge is below its buy price or near its stop.{% endif %}
+    {% if at_risk.rows %}{{ at_risk.rows | length }} holding{{ '' if at_risk.rows | length == 1 else 's' }}: a rule already met first, then closest to the next sale level (stop or trailing stop).{% else %}No holding with a price to judge is below its buy price or near its stop.{% endif %}{% if at_risk.market_open is false %} <strong>Markets are closed:</strong> nothing is sold before the next in-session check (from 09:15 IST).{% endif %}
     "Near" = within {{ '%.0f' % at_risk.near_stop_pct }}% above the stop or trailing stop (a display setting, not a rule — tell me another number if you prefer).
     <strong>Nothing here sells by itself:</strong> each line says what the app's own rules will do next.
   </div>
   <div class="mt-3 space-y-2">
     {% for a in at_risk.rows %}
-    <div class="border border-line p-3 {% if a.due %}bg-rose-50 border-rose-400{% elif a.near_stop or a.advice_key == 'near_trail' %}bg-amber-50{% endif %}" data-at-risk-row="{{ a.ticker }}" data-advice="{{ a.advice_key }}">
+    <div class="border border-line p-3 {% if a.due %}bg-rose-50 border-rose-400{% elif a.near_stop or a.near_trail %}bg-amber-50{% endif %}" data-at-risk-row="{{ a.ticker }}" data-advice="{{ a.advice_key }}">
       <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <a href="/chart/{{ a.ticker }}" class="font-bold">{{ a.ticker }}</a>
         <span class="text-xs text-ink-faint">{{ a.category }}{% if a.sector %} · {{ a.sector }}{% endif %}</span>

@@ -120,6 +120,23 @@ def decisions(request: Request, ticker: str = "", mode: str = ""):
         "ticker_filter": ticker, "mode_filter": mode, "time_text": _time})
 
 
+def _with_after_sale_context(p, d, decision_id):
+    """Row X2: an early stop sale records that its market context was read
+    just after the sale. Show that context on the sale's page (display only;
+    the saved decision is not changed and the JSON download stays as saved)."""
+    if (d.get("market_context") or {}).get("reason") != "stop_sold_before_context_load":
+        return d
+    after = next(((r.get("evidence") or {}).get("market_context") for r in reversed(p.decision_journal)
+                  if r.get("action") == "EXIT_CONTEXT" and r.get("for_decision_id") == decision_id), None)
+    if after is None:
+        for t in reversed(p.trades):
+            ex = (getattr(t, "trade_evidence", None) or {}).get("exit") or {}
+            if ex.get("id") == decision_id:
+                after = ex.get("market_context_after_sale")
+                break
+    return {**d, "market_context_after_sale": after} if after else d
+
+
 @router.get("/decisions/{decision_id}")
 def decision_view(request: Request, decision_id: str):
     denied = _owner(request)
@@ -140,6 +157,7 @@ def decision_view(request: Request, decision_id: str):
             "amendments": [], "missing": "This saved decision is unavailable. No values have been reconstructed."}, status_code=404)
     if request.query_params.get("format") == "json":
         return JSONResponse(d)
+    d = _with_after_sale_context(p, d, decision_id)
     return templates.TemplateResponse(request, "decision_evidence.html", {
         "user": auth.current_user(request), "active": "scan", "cards": [_card(d, "Decision")],
         "amendments": [], "missing": None, "download": str(request.url.path) + "?format=json", "text_value": _text})

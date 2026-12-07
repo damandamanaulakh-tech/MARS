@@ -2037,10 +2037,6 @@ class TradingEngine:
         history = fetch_daily(tickers, period="2y")
         bench = fetch_daily([cfg.benchmark], period="6mo").get(cfg.benchmark)
         intraday_names = [t for t, p in self.portfolio.positions.items() if p.mode == "intraday"]
-        # Row X2: an intraday name the early stop check just sold still gets
-        # its same-window context (read now, after the sale).
-        intraday_names += [r["ticker"] for r in early_sold
-                           if r["pos"].mode == "intraday" and r["ticker"] not in intraday_names]
         intraday_history, refresh_data = ({}, {})
         if intraday_names:
             intraday_history, refresh_data = idata.fetch(
@@ -2048,8 +2044,7 @@ class TradingEngine:
         refresh_context = ci.prepare(tickers, cfg, datetime.utcnow(), interval='1d')
         intraday_context = (ci.prepare(intraday_names, cfg, datetime.utcnow(), client=self.broker, interval='5m')
                             if intraday_names else None)
-        self._journal_early_stop_context(early_sold, history, bench, intraday_history,
-                                         refresh_context, intraday_context)
+        self._journal_early_stop_context(early_sold, history, bench, refresh_context)
         # Recover deadlines crossed during history retrieval with a new quote
         # lookup; never turn an old pre-fetch clock into an after-hours fill.
         deadline_exits.extend(self.square_off_intraday())
@@ -5170,8 +5165,9 @@ class TradingEngine:
         this check removes. So the sale records that the context was not yet
         loaded (ci.unavailable, reason stop_sold_before_context_load) and the
         refresh appends one EXIT_CONTEXT journal line per sale, linked by
-        trade and decision id, once the context is read in the same pass
-        (_journal_early_stop_context). Append-only; the sale row is never
+        trade and decision id, and adds `market_context_after_sale` to the
+        trade's exit evidence, once the context is read in the same pass
+        (_journal_early_stop_context). The sale's journal row is never
         rewritten. Returns (sold tickers, sale records for that line)."""
         from .exits import stop_hit
         sold: list[str] = []
@@ -5211,22 +5207,39 @@ class TradingEngine:
             log.exception("early stop check failed; the full exit loop still runs")
         return sold, records
 
-    def _journal_early_stop_context(self, records, history, bench, intraday_history,
-                                    refresh_context, intraday_context) -> None:
-        """Row X2: one EXIT_CONTEXT line per early stop sale, carrying the
-        same-window market context the full loop would have recorded on the
-        sale, read in this same pass just after it. Append-only; never raises."""
+    def _journal_early_stop_context(self, records, history, bench, refresh_context) -> None:
+        """Row X2: the same-window market context for each early stop sale,
+        read in this same pass just after it, from the DAILY inputs the pass
+        has already loaded for every name held at its start (history, the
+        benchmark, the 1-day context). No extra read: an intraday name sold
+        early is not added to the 5-minute fetch (that would delay the rest of
+        the book's exits by up to the fetch budgets), so its context is the
+        daily one and says so.
+
+        Two records, both written once and never rewritten: an EXIT_CONTEXT
+        journal line (what the market-context page reads), and the trade's own
+        exit evidence gains `market_context_after_sale` beside the honest
+        `market_context` marker, so the trade screens and the trade evidence
+        archive carry it (review of 7 Dec). Never raises."""
         for r in records or []:
             try:
                 ticker, pos, xcfg = r["ticker"], r["pos"], r["xcfg"]
                 intraday = getattr(pos, "mode", "") == "intraday"
-                frame = (intraday_history or {}).get(ticker) if intraday else (history or {}).get(ticker)
-                market = (intraday_history or {}).get(self.cfg.benchmark) if intraday else bench
-                inputs = intraday_context if intraday else refresh_context
+                frame = (history or {}).get(ticker)
                 now = datetime.utcnow()
-                context = (ci.observation(inputs, ticker, frame, market, xcfg, now)
-                           if inputs is not None
+                context = (ci.observation(refresh_context, ticker, frame, bench, xcfg, now)
+                           if refresh_context is not None
                            else ci.unavailable(ticker, now, "context_inputs_unavailable"))
+                context = de.clean(context)
+                context["read_after_sale"] = True
+                if intraday:
+                    context["interval_note"] = ("daily context: the 5-minute context is not "
+                                                "read for a name already sold")
+                for t in reversed(self.portfolio.trades):
+                    ev = getattr(t, "trade_evidence", None) or {}
+                    if ev.get("trade_id") == r.get("trade_id") and (ev.get("exit") or {}).get("id") == r.get("decision_id"):
+                        ev["exit"].setdefault("market_context_after_sale", context)
+                        break
                 self.portfolio.decision_journal.append({
                     "ts": now.isoformat(), "action": "EXIT_CONTEXT", "ticker": ticker,
                     # linked, not "decision_id": /decisions/<id> must keep
@@ -5237,9 +5250,8 @@ class TradingEngine:
                                  "for_decision_id": r.get("decision_id"),
                                  "for_trade_id": r.get("trade_id"),
                                  "at": de.stamp(now), "market_context": context,
-                                 "bar": de.bar_context(frame, "5m" if intraday else "1d"),
-                                 "benchmark": {"ticker": self.cfg.benchmark,
-                                               **de.bar_context(market, "5m" if intraday else "1d")},
+                                 "bar": de.bar_context(frame),
+                                 "benchmark": {"ticker": self.cfg.benchmark, **de.bar_context(bench)},
                                  "context_for": "STOP_LOSS sold before the context read"}),
                     "why": ("Same-window market context for the stop sale above, read just "
                             "after the sale so the stop never waited for it."),

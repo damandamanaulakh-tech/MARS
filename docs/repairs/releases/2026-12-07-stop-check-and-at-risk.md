@@ -114,3 +114,40 @@ test; the two that pass are duplicates whose twin still blocks the sale (the `ST
 behind `stop_hit`, and the call-site session check behind the pre-sale one) - same outcome either way.
 Six display mutations (live time limit, card moved to the page end, not-judged hidden, no trail-due,
 no time-due, no trail on the row) each fail a test.
+
+
+## Second review, 8 Dec 00:00 IST
+
+A fresh review of the fix-up (two lenses, two skeptics per finding; every finding upheld) found:
+
+1. **Card skipped the target and the valuation exit**: "no other sale rule is close" while check_exit
+   would sell at TAKE_PROFIT or the engine at VAL_TARGET_DOWN. Fixed at the root: the Positions page
+   now runs `check_exit` itself on a copy of each position at the shown price (the copy keeps the real
+   peak untouched), then the valuation target as the engine applies it, and puts the result on the row
+   (`rule_due`). The card names whichever rule that is (stop, trailing stop, target, score floor, time
+   limit, valuation target); its own computation remains only as a fallback for rows without the key.
+2. **A winner near or under its armed trailing stop never appeared** while the card said "near"
+   includes the trailing stop: the list now takes any holding below its buy price, within 2% of its
+   stop or trailing stop, with a rule met, or with an overdue square-off. Rows with a rule met sort first.
+3. **Overdue intraday square-off named the wrong rule and was not marked due**: now `square_off_due`,
+   first, because the exit pass retries the square-off before any other rule.
+4. **"Reached ... you can also sell it now" outside market hours, and for an expired 1-minute candle**:
+   the card says markets are closed and the next in-session check (from 09:15 IST) sells it if a live
+   price still meets the rule; an expired candle is labelled and treated like a daily close.
+5. **The trailing-stop price and "score sale due" used the latest journaled score for the ticker, which
+   can belong to an earlier holding of the same name**: a score journaled before the position's entry is
+   not used (this also corrects the existing decay marker, which read the same number).
+6. **The early sale's context could not be reached from a trade screen, and not at all once the journal
+   is trimmed**: the trade's own exit evidence now gains `market_context_after_sale` beside the honest
+   marker (so the trade evidence page and the trade evidence archive carry it), and the sale's decision
+   page shows it (display only; the saved decision and its JSON download are unchanged).
+7. **An intraday name sold early was added back to the 5-minute reads (up to the fetch budgets ahead of
+   the rest of the book's exits), and that context could include bars finished after the sale**: no
+   longer. The post-sale context is the daily one the pass has already loaded, labelled
+   "daily context: the 5-minute context is not read for a name already sold".
+
+Tests: `trading/tests/test_stop_before_rescoring_2026_12_07.py` 42; `web/tests/test_at_risk_list_2026_12_07.py`
+32. Mutation runs: removing `rule_due`, using the real position instead of a copy, dropping the valuation
+exit, "sell it now" with markets closed, a winner near its trailing stop left out, an expired candle
+treated as tradable, the earlier-holding score accepted, the sale-page lookup removed, the trade
+evidence not updated, the 5-minute re-read restored - each fails a test.

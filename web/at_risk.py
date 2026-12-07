@@ -12,13 +12,14 @@ what the app's existing rules will do next and when; it is not a new rule.
 "Near the stop" is a display threshold the owner did not set: NEAR_STOP_PCT
 (2%, ASSUMED) and printed on the card so the owner can name another number.
 
-Review of 7 Dec (three readers, each finding upheld by three skeptics): the
-advice now follows check_exit's own order - stop, trailing stop
-(exits.trail_level, pinned against check_exit), score below its floor, a time
-limit already reached - and names the 15:25 square-off for intraday holdings;
-a yfinance daily close is labelled as such and never called "reached" as if it
-were tradable; holdings with no price are named even when nothing else is at
-risk.
+Reviews of 7 Dec (each finding upheld by independent skeptics): which sale
+rule is met now comes from check_exit itself (run by the Positions page on a
+copy of the position at the shown price) plus the valuation target; the list
+also takes a holding near its trailing stop or with any rule met, winner or
+not; an overdue 15:25 square-off comes first; the wording says when markets
+are closed or the price is one the engine would not trade on; a score
+journaled before the position was bought is not used; holdings with no price
+are named even when nothing else is listed.
 """
 from __future__ import annotations
 
@@ -52,18 +53,34 @@ def _gap_pct(ltp: float, level) -> Optional[float]:
 
 
 _PRICE_NOTE = {"live": "", "delayed": " (1-minute delayed)",
+               "delayed_expired": " (an expired 1-minute candle, not tradable now)",
                "daily_close": " (last daily close, not a live price)",
                "unknown": " (not a live price)"}
 
+# check_exit's reasons (plus the valuation exit the engine applies after it)
+# -> the card's key and how the rule is named.
+_DUE = {"STOP_LOSS": ("stop_due", "stop"),
+        "TRAILING_STOP": ("trail_due", "trailing stop"),
+        "TAKE_PROFIT": ("target_due", "target"),
+        "SCORE_DECAY": ("score_decay_due", "score floor"),
+        "MAX_HOLD": ("time_exit_due", "time limit"),
+        "VAL_TARGET_DOWN": ("valuation_due", "valuation target")}
 
-def assess(row: dict, near_stop_pct: float = NEAR_STOP_PCT) -> Optional[dict]:
-    """One Positions row -> an At-risk entry, or None when it is neither below
-    its buy price nor near its stop (or has no live price to judge by).
 
-    The advice follows check_exit's own order (stop, trailing stop, score,
-    time limit) and the 15:25 square-off for intraday holdings, so the card
-    never says "no sale rule is close" while one is already due (review of
-    7 Dec: the trailing stop and a passed time limit were missed)."""
+def assess(row: dict, near_stop_pct: float = NEAR_STOP_PCT,
+           market_open: bool = True) -> Optional[dict]:
+    """One Positions row -> an At-risk entry, or None when it is not below its
+    buy price, not near its stop or trailing stop and has no sale rule met (or
+    has no price to judge by).
+
+    WHICH RULE IS MET comes from the row's `rule_due` - check_exit itself, run
+    by the Positions page on a copy of the position at the shown price, plus
+    the valuation target as the engine applies it (review of 7 Dec: an earlier
+    cut re-implemented parts of check_exit and missed the target and the
+    valuation exit). A row without that key (older callers, unit tests) falls
+    back to the stop, the trailing stop, a score below its floor and a reached
+    time limit computed here. The wording says when the rule can act: markets
+    closed, or a price the engine would not trade on, are stated."""
     if not row.get("ltp_available"):
         return None
     ltp = float(row.get("ltp") or 0.0)
@@ -72,25 +89,43 @@ def assess(row: dict, near_stop_pct: float = NEAR_STOP_PCT) -> Optional[dict]:
     if ltp <= 0 or entry <= 0:
         return None
     gap = _gap_to_stop_pct(ltp, stop)
-    below_buy = ltp < entry
-    near_stop = gap is not None and gap <= near_stop_pct
-    if not (below_buy or near_stop):
-        return None
-
     trail = row.get("trail_level")
     trail = float(trail) if isinstance(trail, (int, float)) and trail > 0 else None
     trail_gap = _gap_pct(ltp, trail)
-    kind = row.get("price_kind") or ("live" if row.get("ltp_live") else "unknown")
-    tradable = kind in ("live", "delayed")
-    price_note = _PRICE_NOTE.get(kind, _PRICE_NOTE["unknown"])
-    pnl_pct = (ltp / entry - 1) * 100.0
+    below_buy = ltp < entry
+    near_stop = gap is not None and gap <= near_stop_pct
+    near_trail = trail_gap is not None and trail_gap <= near_stop_pct
     days, max_days = row.get("days_held"), row.get("max_hold_days")
     days_left = (max_days - days) if isinstance(days, int) and isinstance(max_days, int) else None
     score, floor = row.get("current_score"), row.get("decay_floor")
     score_exempt = bool(row.get("decay_exempt"))
     intraday = row.get("mode") == "intraday"
     close = row.get("intraday_close") or {}
+
+    if "rule_due" in row:
+        due_reason = row.get("rule_due")
+    elif gap is not None and gap <= 0:
+        due_reason = "STOP_LOSS"
+    elif trail_gap is not None and trail_gap <= 0:
+        due_reason = "TRAILING_STOP"
+    elif score is not None and floor is not None and not score_exempt and score < floor:
+        due_reason = "SCORE_DECAY"
+    elif days_left is not None and days_left <= 0:
+        due_reason = "MAX_HOLD"
+    else:
+        due_reason = None
+    if due_reason not in _DUE:
+        due_reason = None
+    square_off_due = intraday and bool(close.get("overdue"))
+    if not (below_buy or near_stop or near_trail or due_reason or square_off_due):
+        return None
+
+    kind = row.get("price_kind") or ("live" if row.get("ltp_live") else "unknown")
+    tradable = kind in ("live", "delayed")
+    price_note = _PRICE_NOTE.get(kind, _PRICE_NOTE["unknown"])
+    pnl_pct = (ltp / entry - 1) * 100.0
     peak = row.get("peak_price")
+    target = row.get("target_price")
 
     facts = []
     if below_buy:
@@ -110,41 +145,50 @@ def assess(row: dict, near_stop_pct: float = NEAR_STOP_PCT) -> Optional[dict]:
     if intraday and close.get("label"):
         facts.append(close["label"])
 
-    # The next sale level above the price: the higher of the stop and the
-    # trailing stop (check_exit sells on whichever the price reaches first).
     levels = [(lvl, name) for lvl, name in ((stop if stop > 0 else None, "stop"),
                                              (trail, "trailing stop")) if lvl]
     level, level_name = max(levels) if levels else (None, None)
     level_gap = _gap_pct(ltp, level)
 
-    def due(what: str, price: float) -> str:
-        if tradable:
-            return (f"Its {what} ({_money(price)}) is already reached. The {what} sells it on "
-                    f"the next in-session check that has a live price; you can also sell it now.")
-        return (f"Its last price{price_note} is at or under its {what} ({_money(price)}). The "
-                f"{what} sells it on the next in-session check if a live price is also at or "
-                f"under it.")
+    def rule_text(reason: str) -> str:
+        if reason == "STOP_LOSS":
+            return f"stop ({_money(stop)})"
+        if reason == "TRAILING_STOP":
+            return f"trailing stop ({_money(trail)})" if trail else "trailing stop"
+        if reason == "TAKE_PROFIT":
+            return f"target ({_money(float(target))})" if isinstance(target, (int, float)) and target else "target"
+        if reason == "SCORE_DECAY":
+            return (f"score floor (score {score:.0f} under {floor:.0f})"
+                    if score is not None and floor is not None else "score floor")
+        if reason == "MAX_HOLD":
+            return f"time limit ({max_days} days)" if max_days else "time limit"
+        return "valuation target (its monthly re-mark is at or below the price)"
 
-    # What the existing rules will do next, in check_exit's order.
-    if gap is not None and gap <= 0:
-        key, advice = "stop_due", due("stop", stop)
-    elif trail_gap is not None and trail_gap <= 0:
-        key, advice = "trail_due", due("trailing stop", trail)
-    elif (score is not None and floor is not None and not score_exempt and score < floor):
-        key = "score_decay_due"
-        advice = (f"Its score ({score:.0f}) is below its floor ({floor:.0f}): a score sale is "
-                  f"due on the next in-session check.")
-    elif days_left is not None and days_left <= 0:
-        key = "time_exit_due"
-        advice = (f"Its time limit ({max_days} days) is reached: it is sold on the next "
-                  f"in-session check if no other rule sells it first.")
+    def due(reason: str) -> str:
+        what = rule_text(reason)
+        if not market_open:
+            return (f"Its {what} is met at its last price{price_note}. Markets are closed: the "
+                    f"next in-session check (from 09:15 IST) sells it if a live price still "
+                    f"meets the rule.")
+        if not tradable:
+            return (f"Its {what} is met at its last price{price_note}. The next in-session "
+                    f"check sells it only if a live price also meets the rule.")
+        return (f"Its {what} is already met. The next in-session check (every 30 minutes) "
+                f"sells it; you can also sell it now.")
+
+    # What the existing rules will do next, in the order the exit pass runs.
+    if square_off_due:
+        key = "square_off_due"
+        advice = ("Its 15:25 IST square-off is overdue; it is retried on the next check that "
+                  "has a live price, before any other rule.")
+    elif due_reason:
+        key, _ = _DUE[due_reason]
+        advice = due(due_reason)
     elif intraday and close:
         key = "intraday_square_off"
-        advice = (("Its 15:25 IST square-off is overdue; it is retried on the next check "
-                   "that has a live price.") if close.get("overdue") else
-                  ("It is squared off by 15:25 IST today if its "
-                   + (f"{level_name} ({_money(level)}, {level_gap:.1f}% away)" if level else "stop")
-                   + " does not sell it first."))
+        advice = ("It is squared off by 15:25 IST today if its "
+                  + (f"{level_name} ({_money(level)}, {level_gap:.1f}% away)" if level else "stop")
+                  + " does not sell it first.")
     elif level_gap is not None and level_gap <= near_stop_pct:
         key = "near_stop" if level_name == "stop" else "near_trail"
         advice = (f"Only {level_gap:.1f}% above its {level_name}. If the price falls that far, "
@@ -153,12 +197,12 @@ def assess(row: dict, near_stop_pct: float = NEAR_STOP_PCT) -> Optional[dict]:
     elif (score is not None and floor is not None and not score_exempt
           and score <= floor + 5):
         key = "score_decay_soon"
-        advice = (f"Losing, and its score ({score:.0f}) is within 5 points of its floor "
-                  f"({floor:.0f}); a score sale is likely on a coming check.")
+        advice = (f"Its score ({score:.0f}) is within 5 points of its floor ({floor:.0f}); a "
+                  f"score sale is likely on a coming check.")
     elif days_left is not None and 0 < days_left <= TIME_EXIT_SOON_DAYS:
         key = "time_exit_soon"
-        advice = (f"Losing, and its time limit ends in {days_left} day(s); it is sold then "
-                  f"if no other rule fires first.")
+        advice = (f"Its time limit ends in {days_left} day(s); it is sold then if no other "
+                  f"rule fires first.")
     else:
         key = "protected"
         advice = (f"Losing, but {level_gap:.1f}% above its {level_name} ({_money(level)}): "
@@ -175,22 +219,24 @@ def assess(row: dict, near_stop_pct: float = NEAR_STOP_PCT) -> Optional[dict]:
         "stop_price": stop, "gap_to_stop_pct": gap,
         "trail_level": trail, "gap_to_trail_pct": trail_gap,
         "sale_level": level, "sale_level_name": level_name, "gap_to_sale_pct": level_gap,
-        "target_price": row.get("target_price"), "to_target_pct": row.get("to_target_pct"),
+        "target_price": target, "to_target_pct": row.get("to_target_pct"),
         "days_held": days, "max_hold_days": max_days, "days_left": days_left,
         "current_score": score, "decay_floor": floor,
         "markers": [m.get("label") for m in (row.get("markers") or [])],
-        "below_buy": below_buy, "near_stop": near_stop,
-        "due": key.endswith("_due"),
+        "below_buy": below_buy, "near_stop": near_stop, "near_trail": near_trail,
+        "rule_due": due_reason, "due": key.endswith("_due"),
         "facts": facts, "advice": advice, "advice_key": key,
     }
 
 
-def at_risk(rows: list, near_stop_pct: float = NEAR_STOP_PCT) -> dict:
-    """{rows: worst first (closest to the next sale level: the stop or the
-    trailing stop), not_judged: tickers with no live price, near_stop_pct}."""
-    out = [a for a in (assess(r, near_stop_pct) for r in rows) if a]
-    out.sort(key=lambda a: (a["gap_to_sale_pct"] if a["gap_to_sale_pct"] is not None else 1e9,
+def at_risk(rows: list, near_stop_pct: float = NEAR_STOP_PCT, market_open: bool = True) -> dict:
+    """{rows: a sale rule already met first, then closest to the next sale
+    level (the stop or the trailing stop), not_judged: tickers with no live
+    price, near_stop_pct, market_open}."""
+    out = [a for a in (assess(r, near_stop_pct, market_open) for r in rows) if a]
+    out.sort(key=lambda a: (0 if a["due"] else 1,
+                            a["gap_to_sale_pct"] if a["gap_to_sale_pct"] is not None else 1e9,
                             a["pnl_pct"]))
     not_judged = sorted(r.get("ticker") for r in rows if not r.get("ltp_available"))
     return {"rows": out, "not_judged": not_judged, "near_stop_pct": near_stop_pct,
-            "time_exit_soon_days": TIME_EXIT_SOON_DAYS}
+            "time_exit_soon_days": TIME_EXIT_SOON_DAYS, "market_open": market_open}
