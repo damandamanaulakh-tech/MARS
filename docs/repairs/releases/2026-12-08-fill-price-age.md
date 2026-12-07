@@ -86,3 +86,42 @@ price cannot be refreshed is skipped. A sale whose price cannot be refreshed wai
   handling, the owner buttons' 30 s read, the square-off re-fetch, the early check's per-name
   handling, the danger re-fetch or its not-acted rule, the rotation group re-fetch and the pyramid
   re-fetch each fail at least one test.
+
+## Review, 8 Dec 01:00 IST
+
+Full suite on the first cut: 4,552 passed, 30 failed, 3 errors. The fixes:
+- Every failure came from test stubs of the price cache that did not accept the new `max_age`
+  argument (now `**_k`), and from fixtures that dated quotes weeks in the past without freezing the
+  engine clock. The trade-check fixture now freezes the engine at its own date. Its stale-quote case
+  ages the record after a fresh sale, since the engine no longer books on such a quote. The owner-path
+  expiry test now receives its quote at the current time.
+- An owner strategy batch already fetches each pick again before sizing. The opening loop's batched
+  re-fetch is skipped while one is active (it was fetching twice), and the batch's own refusal is
+  checked first at booking.
+
+An independent review (two lenses, two skeptics per finding) found the following; each is fixed and
+pinned by a test:
+1. **Rotation could sell at a re-fetched price below the one its buy was rehearsed on** (high): the
+   group now waits for the next check (`ROTATION_PRICE_FELL`) when a fresh price is lower. A higher
+   one sells at the fresh price, and the evidence records both prices.
+2. **A danger half exit was refused when the re-fetched price equalled the old one** (the old receipt
+   stayed on the decision): the decision now always takes the fresh quote.
+3. **A failed re-fetch was repeated for every later name of the pass** (one full-book call per name
+   during a provider outage): a name a re-fetch could not freshen in the last 30 s is not fetched again.
+4. **A partial re-fetch overwrote a kept old price's evidence with 'unavailable'**: only names that
+   come back priced replace their quote and evidence together.
+5. **Owner BUY refused at booking without a re-fetch, and the Scan page then said "Scan failed"**: the
+   button fetches the price again once the book is free, before sizing. With no fresh price it says
+   "the price was more than 60 seconds old ... tap BUY again".
+6. **A pyramid add had no age check inside the book lock**: added.
+7. **Close-all and sector exit called an age-refused name "no live quote"**: the message now says no
+   live price at most 60 seconds old.
+
+Accepted as the owner's rule, not changed:
+- **A price that crosses 60 s between the pre-sale check and the booking** (a wait for the book lock
+  behind a save) is refused, and the sale waits for the next check. Re-fetching there would need the
+  rule re-run at the new price inside the booking.
+- **A failed re-fetch in the exit loop skips that name's check this pass**, so its peak is not moved by
+  the old price. It moves on the next check with a fresh one.
+- **The drawdown ladder's eligible names are those with a fresh price**, as they already were those
+  with an executable one. A name without one is passed over this check.
