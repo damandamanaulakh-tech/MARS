@@ -79,3 +79,46 @@ def test_close_all_leaves_a_name_whose_price_is_too_old(monkeypatch):
     finally:
         p.positions = {k: v for k, v in saved.items()}
         _cleanup(p)
+
+
+# ------------------------------------------------- the owner's BUY button
+
+def _buy_fixture(monkeypatch, tmp_path, second):
+    from trading.config import Config
+    from trading.engine import TradingEngine
+    from trading.paper import Portfolio
+    from web import auth
+    cfg = Config(state_dir=str(tmp_path), mode="swing", starting_capital=1_000_000)
+    cfg.apply_mode_preset()
+    cfg.cash_reserve_pct = 0
+    p = Portfolio(cfg=cfg, cash=1_000_000)
+    monkeypatch.setattr(p, "save", lambda: None)
+    eng = TradingEngine(cfg, portfolio=p)
+    monkeypatch.setattr(state, "cfg", lambda: cfg)
+    monkeypatch.setattr(state, "portfolio", lambda: p)
+    monkeypatch.setattr(state, "engine", lambda: eng)
+    monkeypatch.setattr(auth, "current_user", lambda request: {"role": "owner"})
+    calls = []
+
+    def quotes(tickers, upstox_client=None):
+        calls.append(list(tickers))
+        if len(calls) == 1:
+            return _batch(tickers[0], 100.0, 90)        # aged by the time the book is free
+        return second(tickers[0])
+    monkeypatch.setattr("trading.quote_router.fetch_quotes", quotes)
+    return TestClient(app), p, calls
+
+
+def test_owner_buy_re_prices_a_price_that_aged_and_books_on_the_fresh_one(monkeypatch, tmp_path):
+    c, p, calls = _buy_fixture(monkeypatch, tmp_path, lambda t: _batch(t, 101.0, 0))
+    r = c.post("/scan/buy", data={"ticker": "TEST", "qty": "10", "mode": "swing"}, follow_redirects=False)
+    assert r.headers["location"] == "/positions" and len(calls) == 2
+    assert p.positions["TEST.NS"].trade_evidence["entry"]["quote"]["price"] == 101.0
+
+
+def test_owner_buy_with_no_fresh_price_says_so_and_buys_nothing(monkeypatch, tmp_path):
+    c, p, calls = _buy_fixture(monkeypatch, tmp_path, lambda t: qe.QuoteBatch())
+    r = c.post("/scan/buy", data={"ticker": "TEST", "qty": "10", "mode": "swing"}, follow_redirects=False)
+    assert "error=quote_older_than_60s" in r.headers["location"] and "TEST.NS" not in p.positions
+    html = c.get(r.headers["location"]).text
+    assert 'data-buy-price-too-old="1"' in html and "Scan failed" not in html

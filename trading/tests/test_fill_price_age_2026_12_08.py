@@ -403,8 +403,10 @@ def test_a_pyramid_add_needs_a_fresh_price(eng, monkeypatch):
     assert not [r for r in eng.portfolio.decision_journal if r.get("action") == "PYRAMID_ADD"]
 
 
-@pytest.mark.parametrize("refetch", [True, False])
+@pytest.mark.parametrize("refetch", [119.2, 118.5, None])
 def test_a_rotation_sale_needs_a_fresh_price(tmp_path, monkeypatch, refetch):
+    # refetch: the fresh price (None = none came back). Rehearsed at 119.0: a
+    # higher fresh price sells at it; a lower one waits (review of 8 Dec).
     """The S11 rotation case of test_audit_s4_s9 (a near-target OLD.NS sold to
     fund UPP.NS), with OLD.NS's price 90 s old when the group is sold."""
     from trading.tests.test_audit_s4_s9_2026_10_02 import _scan_engine
@@ -428,8 +430,8 @@ def test_a_rotation_sale_needs_a_fresh_price(tmp_path, monkeypatch, refetch):
             regroup.append(tickers)
         if tickers == ["OLD.NS"] and len(regroup) >= 2:   # the group re-fetch before the sale
             if refetch:
-                out["OLD.NS"] = 118.9
-                out.evidence["OLD.NS"] = _ev(118.9, 0)
+                out["OLD.NS"] = refetch
+                out.evidence["OLD.NS"] = _ev(refetch, 0)
             return out
         for t in tickers:
             if t == "UPP.NS":
@@ -443,13 +445,57 @@ def test_a_rotation_sale_needs_a_fresh_price(tmp_path, monkeypatch, refetch):
     e.scan()
     rot = [t for t in e.portfolio.trades if t.reason == "ROTATION_EXIT"]
     assert len(regroup) == 2, "rotation reads OLD.NS, then fetches the group again before it sells"
-    if refetch:
+    if refetch == 119.2:
         assert [t.ticker for t in rot] == ["OLD.NS"]
-        assert rot[0].trade_evidence["exit"]["quote"]["price"] == 118.9
+        ev = rot[0].trade_evidence["exit"]
+        assert ev["quote"]["price"] == 119.2
+        assert ev["gates"]["rotation"]["value"]["rehearsed_price"] == 119.0
     else:
         assert not rot and "OLD.NS" in e.portfolio.positions
+        if refetch == 118.5:
+            assert any(r.get("action") == "ROTATION_PRICE_FELL" for r in e.portfolio.decision_journal)
 
 
 def _scan_frames(e):
     import trading.engine as eng_mod
     return eng_mod.fetch_daily(["UPP.NS"])
+
+
+
+def test_a_failed_re_fetch_is_not_repeated_for_every_later_name(eng):
+    for t in ("A.NS", "B.NS"):
+        _hold(eng, t)
+    eng._st["px"] = {"A.NS": 112.0, "B.NS": 112.0}
+    eng._st["refetch"] = False
+    eng.refresh()
+    refetches = eng._st["calls"][1:]
+    assert len(refetches) == 1, refetches           # one book re-fetch, not one per name
+    assert set(eng.portfolio.positions) == {"A.NS", "B.NS"}
+
+
+def test_a_re_fetch_that_misses_a_name_keeps_its_old_price_and_evidence_together(eng, monkeypatch):
+    batch = _batch({"A.NS": 100.0, "B.NS": 100.0}, 90)
+
+    def partial(tickers, upstox_client=None):
+        out = qe.QuoteBatch({"A.NS": 101.0}, evidence={"A.NS": _ev(101.0, 0),
+                            "B.NS": qe.make(None, "unavailable")})
+        return out
+    monkeypatch.setattr("trading.engine.routed_fetch_quotes", partial)
+    eng._refetch_quotes(["A.NS", "B.NS"], batch)
+    assert batch["A.NS"] == 101.0 and batch.evidence["A.NS"]["price"] == 101.0
+    assert batch["B.NS"] == 100.0 and batch.evidence["B.NS"]["source"] == "upstox"
+
+
+def test_a_danger_half_exit_fills_when_the_fresh_price_equals_the_old(eng, monkeypatch):
+    from trading import danger
+    _hold(eng, "A.NS", target=200.0, stop=50.0)
+    eng._st["px"] = {"A.NS": 99.0}
+    eng._st["fresh_px"] = {"A.NS": 99.0}                # same price, fresh receipt
+    eng._st["calls"].append(["primed"])
+    two = list(danger.VERIFIED)[:2]
+    monkeypatch.setattr(danger, "evaluate_stock", lambda *a, **k: list(two))
+    monkeypatch.setattr(danger, "auto_mode_active", lambda *a, **k: True)
+    monkeypatch.setattr(danger, "externals_for", lambda *a, **k: {})
+    eng._danger_pass(qe.select(_batch({"A.NS": 99.0}, 90), lambda t, v: True),
+                     {"A.NS": _frame(seed=2)}, datetime.utcnow())
+    assert eng.portfolio.positions["A.NS"].qty == 50

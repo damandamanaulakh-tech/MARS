@@ -143,8 +143,9 @@
 <div class="bg-emerald-50 border border-emerald-300 text-emerald-900 p-3 mb-4 text-sm">
   ✅ Closed <strong>{{ closed_all }}</strong> position(s) at live prices — they are now in
   <a href="/trades" class="underline font-semibold">Closed Trades</a> with real P&amp;L.
-  {% if no_price %}<br>⚠ <strong>{{ no_price }}</strong> left OPEN because no live quote was
-  available — they were not closed at a stale price. Reconnect Upstox and run it again.{% endif %}
+  {% if no_price %}<br>⚠ <strong>{{ no_price }}</strong> left OPEN because no live price (one at most
+  60 seconds old) was available — they were not closed at a stale price. Run it again; if it repeats,
+  reconnect Upstox.{% endif %}
 </div>
 {% endif %}
 

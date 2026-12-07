@@ -2339,6 +2339,8 @@ class TradingEngine:
                     if add_qty * fill + buy_cost > self.portfolio.cash + 1e-8:
                         continue
                     with self.portfolio._lock:
+                        if not qe.fill_fresh(prices, ticker, datetime.utcnow()):
+                            continue    # row X8: aged past 60 s waiting for the book
                         if self.portfolio.entry_block_reason():
                             self._journal_once_a_day("PORTFOLIO_SAVE_ENTRY_HALT", now, {
                                 "why": "Pyramid buys paused until the current book save is acknowledged; exits remain active.",
@@ -3284,8 +3286,7 @@ class TradingEngine:
                     entry["action"] = "DANGER_EXIT_HALF_WAITING"
                     entry["why"] += " (no price within 60 s: the half exit waits for the next check)"
                 else:
-                    if fresh_px != price:
-                        decision["quote"] = qe.observation(prices, ticker, datetime.utcnow())
+                    decision["quote"] = qe.observation(prices, ticker, datetime.utcnow())
                     try:
                         with de.capture(decision):
                             self._exit_half(ticker, fresh_px,
@@ -3778,8 +3779,20 @@ class TradingEngine:
             if any(c["s"]["ticker"] not in self.portfolio.positions
                    or not qe.fill_fresh(live, c["s"]["ticker"], clock) for c in members):
                 break
+            # The rehearsal proved the buy opens on THESE proceeds; a lower
+            # fresh price could leave it short, so the group then waits for
+            # the next check (review of 8 Dec). A higher one only adds cash.
+            lower = [c["s"]["ticker"] for c in members if float(live[c["s"]["ticker"]]) < c["px"]]
+            if lower:
+                self.portfolio.decision_journal.append({
+                    "ts": datetime.utcnow().isoformat(), "action": "ROTATION_PRICE_FELL",
+                    "tickers": lower,
+                    "why": ("The fresh price is below the price the buy was rehearsed on, so "
+                            "the sale waits for the next check (row X8)."),
+                })
+                break
             for c in members:
-                c["px"] = float(live[c["s"]["ticker"]])
+                c["rehearsed_px"], c["px"] = c["px"], float(live[c["s"]["ticker"]])
             try:
                 for c in members:
                     self._rotation_sell(c, live, datetime.utcnow(), fresh, min_prog, cash_floor, rotated)
@@ -3828,6 +3841,7 @@ class TradingEngine:
                "enables": c["enables"], "refused_before": c["refused_before"],
                "fund_ticker": fund, "short_of": short_of, "buys_more": c["gain"],
                "together_with": partners,
+               "rehearsed_price": c.get("rehearsed_px"), "sale_price": c["px"],
                "cash_floor_pct": (round(cash_floor * 100, 2) if c.get("cash_floor") else None)},
                {"min_progress": min_prog, "rule": "sell only when the rehearsed buy opens"},
                passed=True, role="exit_trigger")
@@ -4234,17 +4248,36 @@ class TradingEngine:
             return prices
         fresh = qe.select(fresh or {}, lambda t, v: pm.positive_price(v) is not None)
         if isinstance(prices, qe.QuoteBatch) and isinstance(fresh, qe.QuoteBatch):
-            qe.merge(prices, fresh)
+            # Only names that came back priced replace their quote AND its
+            # evidence together (review of 8 Dec: an unpriced name's
+            # 'unavailable' evidence used to overwrite a kept old price's).
+            qe.merge(prices, qe.QuoteBatch(dict(fresh), evidence={
+                t: fresh.evidence[t] for t in fresh if t in fresh.evidence}))
         else:
             prices.update(fresh)
+        clock = time.monotonic()
+        tried = self.__dict__.setdefault("_x8_unrefreshed", {})
+        for t in names:
+            if qe.fill_fresh(prices, t, datetime.utcnow()):
+                tried.pop(t, None)
+            else:
+                tried[t] = clock
         return prices
+
+    def _refetch_recently_failed(self, ticker) -> bool:
+        """Row X8 (review of 8 Dec): a name a re-fetch could not freshen in
+        the last 30 s is not fetched again on every later name of the same
+        pass (a provider outage used to cost one full-book call per name)."""
+        when = (self.__dict__.get("_x8_unrefreshed") or {}).get(ticker)
+        return when is not None and time.monotonic() - when < qe.FILL_MAX_AGE_SECONDS / 2
 
     def _freshen_for_fill(self, prices, tickers) -> None:
         """Row X8: when any of `tickers` has an executable real-time price
         older than 60 s, fetch all of them again in one call."""
         clock = datetime.utcnow()
-        if any(qe.executable(prices, t, clock) and not qe.fill_fresh(prices, t, clock)
-               for t in tickers):
+        stale = [t for t in tickers
+                 if qe.executable(prices, t, clock) and not qe.fill_fresh(prices, t, clock)]
+        if stale and not all(self._refetch_recently_failed(t) for t in stale):
             self._refetch_quotes(tickers, prices)
 
     def _fresh_fill_price(self, ticker, prices, *, also=()):
@@ -4259,6 +4292,8 @@ class TradingEngine:
         if not qe.executable(prices, ticker, clock):
             return None
         if not qe.fill_fresh(prices, ticker, clock):
+            if self._refetch_recently_failed(ticker):
+                return None
             self._refetch_quotes([ticker, *also], prices)
             if not qe.fill_fresh(prices, ticker, datetime.utcnow()):
                 return None
