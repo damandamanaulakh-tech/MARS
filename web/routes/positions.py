@@ -296,6 +296,10 @@ def positions_view(
                                     pos.ticker in danger_tightened),
             "entry_price": pos.entry_price,
             "max_hold_days": _max_hold_days(pos, cfg, exit_cfg_of),
+            "mode": getattr(pos, "mode", "") or "",
+            "trail_level": _trail_level(pos, ltp if available else None, cur_score,
+                                        cfg, exit_cfg_of),
+            "price_kind": _price_kind(quote_ev, ltp_is_live),
             "ltp": ltp,
             "ltp_live": ltp_is_live,
             "ltp_available": available,
@@ -380,6 +384,43 @@ def _max_hold_days(pos, cfg, exit_cfg_of):
         return int(days) if days is not None else None
     except Exception:
         return None
+
+
+def _trail_level(pos, ltp, cur_score, cfg, exit_cfg_of):
+    """Row X2 review (7 Dec): the price at which the holding's own trailing
+    stop sells it (exits.trail_level, the check_exit rule), for the At-risk
+    advice. None when there is no price, the trail is not armed, or it cannot
+    be read. Display only."""
+    if not ltp:
+        return None
+    try:
+        from trading.exits import trail_level
+        xcfg = exit_cfg_of(pos, cfg) if exit_cfg_of else cfg
+        comparable = True
+        if getattr(pos, "mode", "") == "intraday":
+            # check_exit only tightens an intraday trail when the entry score
+            # was measured on the same 5-minute frame (engine.refresh).
+            entry_bar = (((getattr(pos, "trade_evidence", None) or {}).get("entry") or {})
+                         .get("bar") or {})
+            comparable = entry_bar.get("interval") == "5m" and entry_bar.get("status") == "ready"
+        return trail_level(pos, ltp, cur_score, xcfg,
+                           score_available=cur_score is not None,
+                           entry_score_comparable=comparable)
+    except Exception:
+        return None
+
+
+def _price_kind(quote_ev, live) -> str:
+    """live / delayed (1-minute candle) / daily_close (yfinance close, never
+    tradable) / unknown, for the At-risk card's wording."""
+    if live:
+        return "live"
+    src = (quote_ev or {}).get("source")
+    if src == "upstox_1min_delayed":
+        return "delayed"
+    if src == "yf_close":
+        return "daily_close"
+    return "unknown"
 
 
 def _at_risk_context(rows) -> dict:

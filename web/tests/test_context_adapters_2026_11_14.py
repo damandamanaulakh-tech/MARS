@@ -87,7 +87,11 @@ def test_real_adapters_compute_and_save_same_window_on_engine_paths(
     monkeypatch.setattr(ci, '_sector_reader', sector_reader)
 
     getattr(engine, path)()
-    action = 'SCAN_DECISION' if path == 'scan' else 'SELL'
+    # Row X2 (7 Dec): a stop sale now happens BEFORE the history/context
+    # reads (the stop never waits for them), so the sale row records that the
+    # context was not loaded yet and the same pass appends an EXIT_CONTEXT line
+    # with the same-window context. Same computation, asserted on that line.
+    action = 'SCAN_DECISION' if path == 'scan' else 'EXIT_CONTEXT'
     decisions = [r['evidence'] for r in engine.portfolio.decision_journal
                  if r.get('action') == action and r.get('ticker') == 'TCS.NS']
     assert decisions, 'actual engine path must persist the computed context'
@@ -115,7 +119,12 @@ def test_real_adapters_compute_and_save_same_window_on_engine_paths(
     if path == 'refresh':
         trade = next(t for t in engine.portfolio.trades if t.ticker == 'TCS.NS')
         assert trade.reason == 'STOP_LOSS'
-        assert trade.trade_evidence['exit']['market_context'] == context
+        sold_ctx = trade.trade_evidence['exit']['market_context']
+        assert sold_ctx['status'] == 'unknown' and sold_ctx['reason'] == 'stop_sold_before_context_load'
+        line = next(r for r in engine.portfolio.decision_journal
+                    if r.get('action') == 'EXIT_CONTEXT' and r.get('ticker') == 'TCS.NS')
+        assert line['for_trade_id'] == trade.trade_evidence['trade_id']
+        assert line['for_decision_id'] == trade.trade_evidence['exit']['id']
     else:
         assert not engine.portfolio.trades and not engine.portfolio.positions
     # Reopen the saved book under a different registry: historical evidence

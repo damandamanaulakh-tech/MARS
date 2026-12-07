@@ -314,9 +314,13 @@ def test_rescoring_crossing_market_close_does_not_execute_an_old_intraday_quote(
     e, clock = book
     clock[0] = DUE-timedelta(minutes=1)
     e.cfg.disable_exits = False
-    frame = pd.DataFrame({"Close": [100., 97.]}, index=pd.to_datetime(["2026-11-10", "2026-11-11"]))
+    frame = pd.DataFrame({"Close": [100., 105.]}, index=pd.to_datetime(["2026-11-10", "2026-11-11"]))
     monkeypatch.setattr("trading.engine.fetch_daily", lambda tickers, **k: {"DAY.NS": frame} if "DAY.NS" in tickers else {})
-    monkeypatch.setattr("trading.engine.routed_fetch_quotes", lambda *a, **k: {"DAY.NS": 97., "HOLD.NS": 100.})
+    # Row X2 (7 Dec): the probe was a STOP at 97, and the stop is now checked
+    # before re-scoring (sold at 15:24 on the fresh quote - pinned in the next
+    # test). A TARGET exit (105 >= 104) is still decided after re-scoring, so
+    # it carries this test's subject: never execute that old quote after close.
+    monkeypatch.setattr("trading.engine.routed_fetch_quotes", lambda *a, **k: {"DAY.NS": 105., "HOLD.NS": 100.})
     def delayed(*a, **k):
         clock[0] = datetime(2026, 11, 11, 10, 1)
         return 80., {}, {"status":"ready", "interval":"5m"}
@@ -325,6 +329,28 @@ def test_rescoring_crossing_market_close_does_not_execute_an_old_intraday_quote(
     assert "DAY.NS" in e.portfolio.positions
     assert not e.portfolio.trades
     assert e.portfolio.positions["DAY.NS"].intraday_close["status"] == "waiting_market"
+
+
+def test_a_stop_hit_before_slow_rescoring_sells_on_the_fresh_quote(book, monkeypatch):
+    """Row X2 part 1: the same slow re-scoring, but the price is under the
+    stop. The stop is checked first, on the fresh 15:24 quote, so the holding
+    is sold before the re-scoring crosses the close (it used to wait)."""
+    import pandas as pd
+    e, clock = book
+    clock[0] = DUE-timedelta(minutes=1)
+    e.cfg.disable_exits = False
+    frame = pd.DataFrame({"Close": [100., 97.]}, index=pd.to_datetime(["2026-11-10", "2026-11-11"]))
+    monkeypatch.setattr("trading.engine.fetch_daily", lambda tickers, **k: {"DAY.NS": frame} if "DAY.NS" in tickers else {})
+    monkeypatch.setattr("trading.engine.routed_fetch_quotes", lambda *a, **k: {"DAY.NS": 97., "HOLD.NS": 100.})
+    def delayed(*a, **k):
+        clock[0] = datetime(2026, 11, 11, 10, 1)
+        return 80., {}, {"status":"ready", "interval":"5m"}
+    monkeypatch.setattr("trading.engine.isc.compute", delayed)
+    e.refresh()
+    assert "DAY.NS" not in e.portfolio.positions
+    trade = next(t for t in e.portfolio.trades if t.ticker == "DAY.NS")
+    assert trade.reason == "STOP_LOSS" and trade.exit_date == DUE-timedelta(minutes=1)
+    assert trade.trade_evidence["exit"]["stop_checked_before_rescoring"] is True
 
 
 def test_pyramid_cannot_add_to_an_intraday_holding_waiting_to_close(book, monkeypatch):
@@ -357,7 +383,10 @@ def test_deadline_quote_failure_cannot_fall_back_to_an_earlier_refresh_quote(boo
     e.portfolio.risk_day = DUE.date().isoformat()
     e.portfolio.risk_day_equity = e.portfolio.cash + 2000.
     e.portfolio.risk_day_killed = True
-    quotes = iter([{"DAY.NS": 97., "HOLD.NS": 100.}, {}, {}, {}])
+    # Row X2 (7 Dec): 99 is above DAY.NS's 98.5 stop. At 97 the stop is now
+    # sold before the slow history read (correct, and pinned above); the
+    # subject here is the 15:25 recovery never reusing this earlier quote.
+    quotes = iter([{"DAY.NS": 99., "HOLD.NS": 100.}, {}, {}, {}])
     monkeypatch.setattr("trading.engine.routed_fetch_quotes", lambda *a, **k: next(quotes, {}))
     frame = pd.DataFrame({"Close": [100., 97.]}, index=pd.to_datetime(["2026-11-10", "2026-11-11"]))
     def delayed_history(tickers, **k):

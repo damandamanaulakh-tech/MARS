@@ -166,7 +166,13 @@ def test_actual_refresh_stores_context_without_changing_stop_exit(tmp_path,monke
     monkeypatch.setattr(ci,'observation',lambda *a,**k:deepcopy(marker))
     e.refresh()
     trade=next(t for t in e.portfolio.trades if t.ticker=='AAA.NS')
-    assert trade.reason=='STOP_LOSS' and trade.trade_evidence['exit']['market_context']==marker
+    # Row X2 (7 Dec): the stop sells before the context reads, so the sale
+    # records 'not loaded yet' and the same pass appends the context line.
+    assert trade.reason=='STOP_LOSS'
+    assert trade.trade_evidence['exit']['market_context']['reason']=='stop_sold_before_context_load'
+    line=next(r for r in e.portfolio.decision_journal if r.get('action')=='EXIT_CONTEXT' and r.get('ticker')=='AAA.NS')
+    assert line['evidence']['market_context']==marker
+    assert line['for_trade_id']==trade.trade_evidence['trade_id']
 
 @pytest.mark.parametrize('code,message,reason', [
     (8000, 'you are over your space quota, using 513 MB of 512 MB', 'store_quota_exceeded'),

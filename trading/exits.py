@@ -110,6 +110,32 @@ def stop_hit(position, current_price: float, cfg: Config) -> bool:
     return _stop_rule_hit(position, price, cfg)
 
 
+def trail_level(position, current_price: float, current_score, cfg: Config, *,
+                score_available: bool = True, entry_score_comparable: bool = True):
+    """Row X2 part 2 (display): the price at which check_exit's trailing stop
+    sells this position, or None when the trail is not armed (peak not above
+    the buy price) or exits are off. Mirrors check_exit's trailing branch
+    exactly (same peak, same 0.6 tighten when the score fell 15+ points below
+    the entry score, Ocean never tightened). Reads only; never moves the peak.
+    A test pins it against check_exit on a grid so the two cannot drift."""
+    if getattr(cfg, "disable_exits", False):
+        return None
+    entry = position.entry_price
+    try:
+        peak = max(float(position.peak_price or 0.0), float(current_price))
+    except (TypeError, ValueError):
+        return None
+    if not entry or peak <= entry:
+        return None
+    ocean = "ocean" in (getattr(position, "tags", None) or [])
+    trail_pct = cfg.trailing_stop_pct
+    if (score_available and entry_score_comparable and not ocean
+            and current_score is not None
+            and current_score < (position.entry_score - 15.0)):
+        trail_pct *= 0.6
+    return peak * (1 + trail_pct)
+
+
 def check_exit(
     position,
     current_price: float,
