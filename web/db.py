@@ -191,7 +191,16 @@ def status() -> dict:
         "entry_block_reason": portfolio_entry_block_reason(reconnect=False),
         "book_conflict": LAST_BOOK_CONFLICT,
         "book_conflict_at": LAST_BOOK_CONFLICT_AT,
+        # row S51 (7 Dec): how big the last saved book document was, part by
+        # part, against the database's 16 MiB limit. From memory only.
+        "book_doc": LAST_BOOK_DOC,
     }
+
+
+def note_book_doc(info: Optional[dict]) -> None:
+    """Remember the size of the book document about to be saved (row S51)."""
+    global LAST_BOOK_DOC
+    LAST_BOOK_DOC = info
 
 
 def storage_stats(top: int = 12) -> Optional[dict]:
@@ -302,6 +311,8 @@ LAST_PORTFOLIO_SAVE_AT: Optional[str] = None
 #: having to download a CSV to learn their book was reconciled.
 LAST_BOOK_CONFLICT: Optional[str] = None
 LAST_BOOK_CONFLICT_AT: Optional[str] = None
+# row S51 (7 Dec): size of the last book document handed to the save
+LAST_BOOK_DOC: Optional[dict] = None
 
 
 #: NEW-03 (2026-11-27). MongoClient is built with serverSelectionTimeoutMS and
