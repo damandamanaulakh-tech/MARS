@@ -469,3 +469,89 @@ def test_the_rehearsal_counts_the_intraday_cap_on_its_copy(tmp_path, monkeypatch
 ])
 def test_which_refusals_no_sale_can_change(reason, unfixable):
     assert TradingEngine._sale_cannot_fix(reason) is unfixable
+
+
+# ------------------------- second review of 3 Dec: the plan stays truthful
+
+def test_a_later_sale_never_drops_the_pick_an_earlier_sale_was_made_for(tmp_path, monkeypatch):
+    """Sector cap 1. Selling A lets P2 open. Selling B as well would free the
+    IT slot, so P1 (earlier in the order, a big ticket) would take the cash
+    and P2 would no longer open - while A's record still said 'the sale let
+    P2 open'. A later sale may add buys, never undo one already planned."""
+    cfg = Config(state_dir=str(tmp_path), mode=MOM)
+    cfg.apply_mode_preset()
+    cfg.category_budgets_enabled = False
+    cfg.max_sector_positions = 1
+    cfg.sector_map = {**cfg.sector_map, "P1.NS": "IT", "P2.NS": "Auto", "A.NS": "Pharma",
+                      "B.NS": "IT", "FILL.NS": "Energy"}
+    p = Portfolio.fresh(cfg)
+    p.cash = 50_000.0
+    p.positions["FILL.NS"] = _pos("FILL.NS", 4_90_000, 100.0, sector="Energy", target=200.0,
+                                  tags=("owner_pick",))
+    p.positions["A.NS"] = _pos("A.NS", 3000, 100.0, sector="Pharma", target=120.0)
+    p.positions["B.NS"] = _pos("B.NS", 3000, 100.0, sector="IT", target=120.0)
+    e = TradingEngine(cfg, p)
+    live = {"A.NS": 119.9, "B.NS": 119.0, "P1.NS": 1000.0, "P2.NS": 1000.0}
+    monkeypatch.setattr("trading.engine.routed_fetch_quotes",
+                        lambda tickers, upstox_client=None:
+                        {t: live[t] for t in tickers if t in live})
+    monkeypatch.setattr("trading.sizing.position_notional_for",
+                        lambda cfg, eq, score=None, close=None:
+                        ((25_00_000.0 if score == 90.0 else 1_50_000.0), {"mode": "slab"}))
+    picks = [_pick(score=90.0, ticker="P1.NS"), _pick(score=85.0, ticker="P2.NS")]
+    sold = e._rotation_exits(picks, NOW)
+    assert "A.NS" in sold and "B.NS" not in sold
+    named = {x for r in _rows(e, "ROTATION_EXIT") for x in r["enables"]}
+    assert named == {"P2.NS"}
+    # every pick a sale's record names really opens on the book the sales left
+    opened, _refused, _inv, _short = e._simulate_opens(
+        picks, cash=e.portfolio.cash, positions=dict(e.portfolio.positions),
+        ctx={"quotes": {"P1.NS": 1000.0, "P2.NS": 1000.0}, "marks": {},
+             "ifr_snapshot": None, "regime": None}, mk=None, history={}, now=NOW)
+    assert named <= set(opened)
+
+
+def test_a_group_keeps_the_holdings_nearest_their_target(tmp_path, monkeypatch):
+    """No single sale is enough; A, B and C together are. Trimming the group
+    drops members from the LOWEST progress up, so A (99.5% of the way) is sold
+    with C rather than left held while B (97.5%) goes."""
+    cfg = Config(state_dir=str(tmp_path), mode=MOM)
+    cfg.apply_mode_preset()
+    cfg.category_budgets_enabled = False
+    cfg.ocean_reserve_pct = 0.05
+    cfg.sector_map = {**cfg.sector_map, "NEW.NS": "IT", "FILL.NS": "Energy",
+                      "A.NS": "Pharma", "B.NS": "Pharma", "C.NS": "Pharma"}
+    p = Portfolio.fresh(cfg)
+    p.cash = 20_00_000.0
+    p.positions["FILL.NS"] = _pos("FILL.NS", 4_50_000, 100.0, sector="Energy", target=200.0,
+                                  tags=("owner_pick",))
+    for t, q in (("A.NS", 1700), ("B.NS", 1700), ("C.NS", 4200)):
+        p.positions[t] = _pos(t, q, 100.0, sector="Pharma", target=120.0)
+    e = TradingEngine(cfg, p)
+    table = {"NEW.NS": 1000.0, "FILL.NS": 100.0, "A.NS": 119.9, "B.NS": 119.5, "C.NS": 119.0}
+    monkeypatch.setattr("trading.engine.routed_fetch_quotes",
+                        lambda tickers, upstox_client=None:
+                        {t: table[t] for t in tickers if t in table})
+    assert sorted(e._rotation_exits([_pick()], NOW)) == ["A.NS", "C.NS"]
+
+
+def test_planning_stops_at_the_rehearsal_limit_and_says_so(tmp_path, monkeypatch):
+    e = _fully_deployed(tmp_path, monkeypatch, cash=20_00_000.0)
+    monkeypatch.setattr(TradingEngine, "ROTATION_MAX_REHEARSALS", 2)
+    before = (dict(e.portfolio.positions), e.portfolio.cash)
+    assert e._rotation_exits([_pick()], NOW) == []          # two sales needed, budget spent
+    _nothing_sold(e, *before)
+    row = _rows(e, "ROTATION_PLAN_CAPPED")[-1]
+    assert row["rehearsals"] == 2
+
+
+@pytest.mark.parametrize("c,expect", [
+    ({"cash_floor": True, "refused_before": {}, "enables": []}, "cash_floor"),
+    ({"refused_before": {"X": "category_budget_full"}, "enables": ["X"]}, "category_share"),
+    ({"refused_before": {"X": "sector_cap_reached"}, "enables": ["X"]}, "sector"),
+    ({"refused_before": {"X": "intraday_position_cap"}, "enables": ["X"]}, "intraday_slot"),
+    ({"refused_before": {"X": "below_min_value_150000"}, "enables": ["X"]}, "cash"),
+    ({"refused_before": {}, "enables": []}, "top_up"),
+])
+def test_each_sale_says_what_it_freed(c, expect):
+    assert TradingEngine._rotation_short_of(c) == expect

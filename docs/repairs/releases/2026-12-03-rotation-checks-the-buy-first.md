@@ -106,6 +106,31 @@ re-checked by hand and fixed:
    Ocean-full test whose picks had no price, the shared-cash test at Rs 31 L,
    the expired-batch guard, a moved source pin).
 
+## Second independent review (3 Dec), and what it changed
+
+Three more reviewers (planner, consistency, records) read the fixes above, with
+three skeptics per finding; the account's weekly usage limit stopped most of
+the skeptic pass, so each finding was re-checked by hand on 7 Dec:
+1. a later planned sale could knock out a pick an earlier sale was planned for
+   (upheld 3/3) - a step is now accepted only if every pick already planned
+   to open still opens, so each sale's record names a buy that happens;
+2. trimming a group dropped the holdings nearest their target first (upheld
+   3/3) - members are now dropped from the lowest progress up;
+3. planning re-ran the whole rehearsal for every holding on every step - one
+   sweep of single sales now continues instead of restarting, and one
+   rotation may run at most 40 rehearsals (`ROTATION_MAX_REHEARSALS`); if it
+   hits that limit it journals `ROTATION_PLAN_CAPPED` and sells only what was
+   already planned;
+4. every check is made for a whole group before its first sale, so a group is
+   never half sold;
+5. `short_of` now says what the sale freed (`cash`, `sector`, `intraday_slot`,
+   `category_share`, `top_up`, `cash_floor`), and a 5%-rule sale records the
+   buying it adds;
+6. wording: a top-up names the total and the pick that grew most;
+   `ROTATION_HELD_NO_QUOTE` counts picks held below their ticket too.
+Not changed: adding `intraday_rebuy_after_stop` to the "no sale can help" list
+(refuted 3/3: it cannot reach the rotation).
+
 ## Tests
 
 `trading/tests/test_rotation_stands_down_2026_11_27.py` (rewritten; every
@@ -135,12 +160,18 @@ order pin reads `self._plan_entry(`. `web/tests/test_trade_check_2026_12_01.py`
 gains a rehearsed-sale case and a test that reads the records the real
 rotation writes for each kind of sale.
 
-Added after the review, each failing on the first cut (or, for the two that
-pin new behaviour, under a mutation that removes it): the book at the scan's
+Added after the first review, each failing on the first cut except two that
+pin new behaviour (the group check and the Intraday cap on the copy), proven
+instead by a mutation that removes it, and the "pick let open" case of the
+records test, which the first cut already worded correctly: the book at the scan's
 marks; two sales made together; a group not started when one member cannot be
 sold; the reason just before each sale; no holding quote for a pick no sale
 can help; a throttled pick is not short of money; the Intraday cap counted on
 the rehearsal's copy; the engine-written records read true on the trade check.
+Added after the second review, all failing on the version before it: a later
+sale never drops an earlier sale's pick; a group keeps the holdings nearest
+their target; planning stops at the rehearsal limit and says so; each sale
+says what it freed.
 
 ## Limits
 

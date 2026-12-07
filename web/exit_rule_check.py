@@ -227,8 +227,9 @@ def _rule_text(gate: str, g: dict) -> str:
                     return base + f"; rehearsed first, the sale{with_} let {why} open"
                 more = _f(value.get("buys_more"))
                 if fund and more > 0:
-                    return (base + f"; rehearsed first, the sale{with_} let {fund} buy "
-                            f"Rs {more:,.0f} more towards its own ticket")
+                    return (base + f"; rehearsed first, the sale{with_} let today's picks "
+                            f"buy Rs {more:,.0f} more (most for {fund}) towards their "
+                            f"own tickets")
                 return base + f"; rehearsed first, the sale{with_} let today's picks buy more"
             fund = value.get("fund_ticker")
             return (base + f", sold to fund {fund or 'a new buy'} (sold before "

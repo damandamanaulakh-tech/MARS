@@ -3382,8 +3382,10 @@ class TradingEngine:
                 "ts": now.isoformat(), "action": "ROTATION_HELD_NO_QUOTE",
                 "tickers": unquoted,
                 "why": (f"Rotation could not assess {', '.join(unquoted)}: no "
-                        f"live quote, so no invented fill. {len(fixable)} "
-                        f"pick(s) of this scan wait for money."),
+                        f"live quote, so no invented fill. "
+                        f"{len(fixable) + sum(1 for v in base_short.values() if v >= max(min_gain, 1.0))} "
+                        f"pick(s) of this scan wait for money (cannot open, or "
+                        f"open below their own ticket)."),
             })
 
         from .rotation import rotation_suggestions
@@ -3415,9 +3417,18 @@ class TradingEngine:
                 continue
             offers.append((s, px, float(cost_ev["cash_credit"])))
 
+        trials = {"n": 0, "capped": False}
+
         def _trial(sold: list):
             """The rehearsed loop with these holdings sold (on the real book's
-            copy, from the current plan). None when it cannot run."""
+            copy, from the current plan). None when it cannot run, or once the
+            rehearsal budget for this rotation is spent (review of 3 Dec: each
+            rehearsal re-runs the whole opening loop, and the rotation holds the
+            scan's lock, so planning is bounded)."""
+            if trials["n"] >= self.ROTATION_MAX_REHEARSALS:
+                trials["capped"] = True
+                return None
+            trials["n"] += 1
             gone = {o[0]["ticker"] for o in sold}
             try:
                 return self._simulate_opens(
@@ -3439,6 +3450,11 @@ class TradingEngine:
             if r is None:
                 return False
             got, _ref, got_invested, _short = r
+            # Never at the cost of a pick an earlier planned sale let open:
+            # each sale's record names the buy it was made for, and that buy
+            # must still happen (review of 3 Dec).
+            if not set(opened) <= set(got):
+                return False
             gain = sum(got_invested.values()) - sum(sizes.values())
             return len(got) > len(opened) or gain >= min_gain_x
 
@@ -3454,33 +3470,9 @@ class TradingEngine:
         refused_now = dict(base_refused)
         chosen: list = []
         remaining = list(offers)
-        while remaining:
-            group, result = None, None
-            for o in remaining:
-                r = _trial([o])
-                if _helps(r):
-                    group, result = [o], r
-                    break
-            if group is None and len(remaining) > 1:
-                acc: list = []
-                for o in remaining:
-                    acc.append(o)
-                    r = _trial(acc)
-                    if _helps(r):
-                        group, result = list(acc), r
-                        break
-                if group is not None:
-                    # Drop any member the others do not need - never sell more
-                    # holdings than the buy requires.
-                    for o in list(group):
-                        if len(group) == 1:
-                            break
-                        rest = [x for x in group if x is not o]
-                        r = _trial(rest)
-                        if _helps(r):
-                            group, result = rest, r
-            if group is None:
-                break
+
+        def _commit(group: list, result) -> None:
+            nonlocal plan_cash, plan_pos, opened, sizes, refused_now, remaining
             got, got_refused, got_invested, _short = result
             gain = sum(got_invested.values()) - sum(sizes.values())
             enables = [x for x in got if x not in opened]
@@ -3504,6 +3496,52 @@ class TradingEngine:
             opened, sizes, refused_now = got, dict(got_invested), dict(got_refused)
             remaining = [o for o in remaining if o[0]["ticker"] not in gone]
 
+        progress = True
+        while remaining and progress and not trials["capped"]:
+            progress = False
+            # One sweep of single sales, highest progress first, each judged
+            # on top of the sales already planned (no restart after a sale).
+            for o in list(remaining):
+                if o not in remaining:
+                    continue
+                r = _trial([o])
+                if _helps(r):
+                    _commit([o], r)
+                    progress = True
+            if progress or len(remaining) < 2 or trials["capped"]:
+                continue
+            # No single sale helps: the shortest run, in progress order, that
+            # TOGETHER lets a pick buy, then drop every member the others do
+            # not need - lowest progress first, so the holdings nearest their
+            # target are the ones sold (review of 3 Dec).
+            acc: list = []
+            group, result = None, None
+            for o in remaining:
+                acc.append(o)
+                r = _trial(acc)
+                if _helps(r):
+                    group, result = list(acc), r
+                    break
+            if group is None:
+                break
+            for o in reversed(list(group)):
+                if len(group) == 1:
+                    break
+                rest = [x for x in group if x is not o]
+                r = _trial(rest)
+                if _helps(r):
+                    group, result = rest, r
+            _commit(group, result)
+            progress = True
+        if trials["capped"]:
+            self._journal_once_a_day("ROTATION_PLAN_CAPPED", now, {
+                "rehearsals": trials["n"], "planned": [c["s"]["ticker"] for c in chosen],
+                "why": (f"Rotation stopped planning after {trials['n']} rehearsals "
+                        f"of the opening loop (the limit for one rotation); the "
+                        f"sales already planned stand, no further holding was "
+                        f"considered."),
+            })
+
         # OWNER ORDER 2026-09-10, rule (b): "for b there is simple trigger
         # point when cash is below 5%". Kept, and gated by row S11: it frees a
         # ticket only on a day when at least one of today's picks passes the
@@ -3524,11 +3562,13 @@ class TradingEngine:
                 if r is None:
                     continue
                 got, got_refused, got_invested, _short = r
-                if len(got) < len(opened):
+                if not set(opened) <= set(got):
                     continue
+                gain = sum(got_invested.values()) - sum(sizes.values())
                 chosen.append({"s": s, "px": px, "credit": credit, "enables": [],
                                "group": len({c.get("group") for c in chosen}),
-                               "fund": base_open[0], "gain": 0.0, "cash_floor": True,
+                               "fund": base_open[0], "gain": round(gain, 2),
+                               "cash_floor": True,
                                "refused_before": {}, "together_with": []})
                 plan_cash += credit
                 plan_pos = {k: v for k, v in plan_pos.items() if k != t}
@@ -3576,85 +3616,109 @@ class TradingEngine:
             })
             return []
 
-        # A group of sales was rehearsed as one: if any member can no longer be
-        # sold as rehearsed (gone, or its quote expired), none of that group
-        # or the plan after it is sold.
-        for i, c in enumerate(chosen):
-            t = c["s"]["ticker"]
-            if t not in self.portfolio.positions or not qe.executable(live, t, datetime.utcnow()):
-                first = next(j for j, x in enumerate(chosen) if x["group"] == c["group"])
-                chosen = chosen[:first]
-                break
+        # A group of sales was rehearsed as one, and each later sale was
+        # planned on top of the ones before it: every check is made for the
+        # whole group BEFORE its first sale, and the plan stops at the first
+        # group that cannot be carried out as rehearsed - never half a group
+        # (review of 3 Dec).
         rotated: list = []
-        for c in chosen:
-            s, px = c["s"], c["px"]
-            t = s["ticker"]
+        i = 0
+        while i < len(chosen):
+            gid = chosen[i]["group"]
+            members = [c for c in chosen[i:] if c["group"] == gid]
             try:
                 self._strategy_batch_guard(cfg)
             except ValueError:
                 break  # expired new-entry authority must not fund another buy
-            if not ir.auto_entry_allowed(cfg.mode, datetime.utcnow(), cfg):
+            clock = datetime.utcnow()
+            if not ir.auto_entry_allowed(cfg.mode, clock, cfg):
                 break
-            # Each later sale was planned on top of this one: stop the plan
-            # the moment any step of it cannot be carried out as rehearsed.
-            if t not in self.portfolio.positions or not qe.executable(live, t, datetime.utcnow()):
+            if not self._trading_allowed(clock):
                 break
-            if not self._trading_allowed(datetime.utcnow()):
+            if any(c["s"]["ticker"] not in self.portfolio.positions
+                   or not qe.executable(live, c["s"]["ticker"], clock) for c in members):
                 break
-            pos = self.portfolio.positions[t]
-            fund = c["fund"]
-            short_of = ("category_share"
-                        if any(r == "category_budget_full" for r in c["refused_before"].values())
-                        else "cash_floor" if c.get("cash_floor") else "cash")
-            decision = de.exit_decision(pos, live, now)
-            # The trade's own record carries what the rehearsal showed, so the
-            # owner's trade check (/trades?check=1) can say it plainly for each
-            # kind of sale (review of 3 Dec).
-            de.put(decision, "rotation", {"progress_pct": s["progress_pct"], "target": s["target"],
-                   "enables": c["enables"], "refused_before": c["refused_before"],
-                   "fund_ticker": fund, "short_of": short_of, "buys_more": c["gain"],
-                   "together_with": c.get("together_with") or [],
-                   "cash_floor_pct": (round(cash_floor * 100, 2) if c.get("cash_floor") else None)},
-                   {"min_progress": min_prog, "rule": "sell only when the rehearsed buy opens"},
-                   passed=True, role="exit_trigger")
-            cash_before = self.portfolio.cash
-            with de.capture(decision):
-                self._close(t, px, "ROTATION_EXIT", now)
-            rotated.append(t)
-            freed = self.portfolio.cash - cash_before
-            fund_score = next((pk.get("score") for pk in fresh if pk["ticker"] == fund), None)
-            if c.get("cash_floor"):
-                because = (f"cash is under the {cash_floor * 100:.0f}% floor and "
-                           f"today's pick {fund} passes every check, so this frees "
-                           f"its ticket (owner rule 2026-09-10 (b))")
-            elif c["enables"]:
-                with_ = (f" together with the sale of {', '.join(c['together_with'])}"
-                         if c.get("together_with") else "")
-                because = (f"without this sale{with_} {', '.join(c['enables'])} could "
-                           f"not be bought ("
-                           + ", ".join(f"{x}: {c['refused_before'].get(x) or 'refused'}"
-                                       for x in c["enables"])
-                           + "); with it, it opens")
-            else:
-                because = (f"it lets {fund} buy ₹{c['gain']:,.0f} more, towards "
-                           f"its own ticket (held smaller by cash or its share "
-                           f"before the sale)")
-            self.portfolio.decision_journal.append({
-                "ts": now.isoformat(), "action": "ROTATION_EXIT", "ticker": t,
-                "price": round(px, 2), "progress_pct": s["progress_pct"],
-                "target": s["target"], "freed": round(freed, 2),
-                "fund_ticker": fund, "fund_score": fund_score,
-                "enables": c["enables"], "refused_before": c["refused_before"],
-                "buys_more": c["gain"], "short_of": short_of,
-                "together_with": c.get("together_with") or [],
-                "why": (f"Rotated out {t} at ₹{px:,.2f} — {s['progress_pct']}% "
-                        f"of the way to its ₹{s['target']:,.2f} target — freeing "
-                        f"₹{freed:,.0f} after costs. Rehearsed first: {because}. "
-                        "Owner orders 2026-09-04 (the suggester executes) and "
-                        "2026-12-02 (check the buy first)."),
-                "cash_after": round(self.portfolio.cash, 2),
-            })
+            for c in members:
+                self._rotation_sell(c, live, now, fresh, min_prog, cash_floor, rotated)
+            i += len(members)
         return rotated
+
+    ROTATION_MAX_REHEARSALS = 40   # rehearsals of the opening loop per rotation
+
+    @staticmethod
+    def _rotation_short_of(c: dict) -> str:
+        """What a planned sale frees, read from why its pick(s) were refused
+        just before it (review of 3 Dec: 'cash' was written for sales made for
+        a sector or Intraday slot)."""
+        if c.get("cash_floor"):
+            return "cash_floor"
+        reasons = set((c.get("refused_before") or {}).values())
+        if "category_budget_full" in reasons:
+            return "category_share"
+        if reasons & {"sector_cap_reached", "sector_exposure_cap"}:
+            return "sector"
+        if "intraday_position_cap" in reasons:
+            return "intraday_slot"
+        if not c.get("enables"):
+            return "top_up"
+        return "cash"
+
+    def _rotation_sell(self, c: dict, live, now: datetime, fresh: list,
+                       min_prog: float, cash_floor: float, rotated: list) -> None:
+        """Book one planned rotation sale and its journal line."""
+        s, px = c["s"], c["px"]
+        t = s["ticker"]
+        pos = self.portfolio.positions[t]
+        fund = c["fund"]
+        short_of = self._rotation_short_of(c)
+        partners = c.get("together_with") or []
+        decision = de.exit_decision(pos, live, now)
+        # The trade's own record carries what the rehearsal showed, so the
+        # owner's trade check (/trades?check=1) can say it plainly for each
+        # kind of sale (review of 3 Dec).
+        de.put(decision, "rotation", {"progress_pct": s["progress_pct"], "target": s["target"],
+               "enables": c["enables"], "refused_before": c["refused_before"],
+               "fund_ticker": fund, "short_of": short_of, "buys_more": c["gain"],
+               "together_with": partners,
+               "cash_floor_pct": (round(cash_floor * 100, 2) if c.get("cash_floor") else None)},
+               {"min_progress": min_prog, "rule": "sell only when the rehearsed buy opens"},
+               passed=True, role="exit_trigger")
+        cash_before = self.portfolio.cash
+        with de.capture(decision):
+            self._close(t, px, "ROTATION_EXIT", now)
+        rotated.append(t)
+        freed = self.portfolio.cash - cash_before
+        fund_score = next((pk.get("score") for pk in fresh if pk["ticker"] == fund), None)
+        with_ = f" together with the sale of {', '.join(partners)}" if partners else ""
+        if c.get("cash_floor"):
+            because = (f"cash is under the {cash_floor * 100:.0f}% floor and "
+                       f"today's pick {fund} passes every check, so this frees "
+                       f"its ticket (owner rule 2026-09-10 (b))")
+        elif c["enables"]:
+            because = (f"without this sale{with_} {', '.join(c['enables'])} could "
+                       f"not be bought ("
+                       + ", ".join(f"{x}: {c['refused_before'].get(x) or 'refused'}"
+                                   for x in c["enables"])
+                       + "); with it, it opens")
+        else:
+            because = (f"this sale{with_} lets today's picks buy ₹{c['gain']:,.0f} "
+                       f"more (most for {fund}), towards their own tickets (held "
+                       f"smaller by cash or their share before the sale)")
+        self.portfolio.decision_journal.append({
+            "ts": now.isoformat(), "action": "ROTATION_EXIT", "ticker": t,
+            "price": round(px, 2), "progress_pct": s["progress_pct"],
+            "target": s["target"], "freed": round(freed, 2),
+            "fund_ticker": fund, "fund_score": fund_score,
+            "enables": c["enables"], "refused_before": c["refused_before"],
+            "buys_more": c["gain"], "short_of": short_of,
+            "together_with": partners,
+            "why": (f"Rotated out {t} at ₹{px:,.2f} — {s['progress_pct']}% "
+                    f"of the way to its ₹{s['target']:,.2f} target — freeing "
+                    f"₹{freed:,.0f} after costs. Rehearsed first: {because}. "
+                    "Owner orders 2026-09-04 (the suggester executes) and "
+                    "2026-12-02 (check the buy first)."),
+            "cash_after": round(self.portfolio.cash, 2),
+        })
 
     @staticmethod
     def _sale_cannot_fix(reason) -> bool:
