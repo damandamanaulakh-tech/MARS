@@ -1863,7 +1863,7 @@ class TradingEngine:
         # cost of the gates), then mark the whole book to market.
         try:
             from .virtual import record_virtual, mark_virtual
-            _OPP = ("candle_wait", "reserve", "cash", "max_positions",
+            _OPP = ("candle_wait", "reserve", "cash",
                     "sector_exposure_cap", "below_min_value", "throttle",
                     "correlated")
             rank_by_t = {r["ticker"]: r for r in ranked}
@@ -2677,7 +2677,6 @@ class TradingEngine:
                 "kelly_max_pct": getattr(cfg, "kelly_max_pct", 0.0),
                 "position_size_value": getattr(cfg, "position_size_value", 0.0),
                 "max_position_pct": cfg.max_position_pct,
-                "max_positions": cfg.max_positions,
                 "min_score_to_enter": cfg.min_score_to_enter,
                 "disable_exits": getattr(cfg, "disable_exits", False),
             },

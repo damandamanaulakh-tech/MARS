@@ -14,6 +14,20 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **3 DEC 03:13 IST (read first): PR #245 = OWN-BATCH-01 (row S37, a strategy batch keeps the owner's Intraday
+  switch) MERGED 03:12 IST on the owner's "ship S37 once all 12 checks pass" = main `c14d169`, LIVE 03:13 IST
+  (`/healthz build_commit`, book save 03:13:28, write_error None, intraday_buying false). Branch restarted from main.
+  **THE OWNER'S ANSWERED TABLE IS THE BUILD QUEUE, one at a time, each shown before it ships, and merged only after
+  ALL 12 CI checks pass (owner: "no it cant go live before test, system can skip the test or anything, just no")**:
+  S37 done · S33 (NEW-03B, the two book-save side writes get the 20 s bound) + S34 (XR-070B, journal times read as
+  plain UTC before the two-book recovery compares them; reproduced TypeError) BUILT on this branch, waiting for the
+  owner's ship word · then S11 (rotation runs the REAL buy check against the exact planned sales before selling;
+  the pre-check today frees ALL holdings for the sector count and sizes at the flat ticket) · X2 parts 1-2 · Z14
+  (remove 222 only) · D27 · loss review A19/A22 · A20/A21. Keep the MARS Upgrade Table
+  (artifact FUJ2Qgv3VkG5ejPt8fLj7e; builder in the session scratchpad appreview/final, rows carry `stage` +
+  `progress`) updated with every change. Questions still open with the owner: S7 ratio source, S10 day-high/which
+  10%/20% sold/ladder steps, X2 part 3 (a)-(c), A20 evening re-run. GitHub ruleset + Render "deploy after CI" are
+  owner actions (the session proxy refuses those writes). CI's two combined-research jobs take up to ~90 min.
 - **2 DEC NIGHT (read first): PR #244 (OWN-OCEAN-RES-01, the 5% Ocean reserve) MERGED 21:28 IST on the owner's
   "merge and ship" = main `5e86a52`, LIVE 21:30:13 IST (`/healthz build_commit`; book save confirmed 21:29:59,
   write_error None, intraday_buying still false). Branch restarted from main. Runtime proof still owed: journal

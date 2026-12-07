@@ -201,8 +201,9 @@ U_S_MAPPING: dict[str, str] = {
             "NSE names, refreshed daily. The daily-bar scans read "
             "{scan_source} plus held names; the Intraday pass reads only the "
             "most-traded names of that list; fund units are never scanned",
-    "U-02": "AM07 book ceiling = {max_positions} open positions; the scan "
-            "reads {scan_source}",
+    "U-02": "AM07 has no limit on the number of open positions (owner "
+            "order 2026-12-02): buying stops only when the money runs out; "
+            "the scan reads {scan_source}",
     "U-03": "AM07 discovery = the weekly rebuild ranks the stored names by "
             "turnover (fund units and names under Rs {floor_cr} Cr a day left "
             "out) and keeps the top {scan_target}, plus held, watched and your "

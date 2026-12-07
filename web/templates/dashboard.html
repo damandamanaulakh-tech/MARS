@@ -737,7 +737,7 @@
   <!-- the entry rules in force, read from config/code (the 2026-07-27 truth-pass
        pins live on here now that the capability panel is gone) -->
   <div class="px-4 lg:px-6 py-2.5 text-[11px] text-ink-faint" data-gates-in-force="1">
-    Entry gates in force: score floor {{ gates.floor | round(0) | int }} · ticker correlation &gt; {{ gates.correlation }} · {% if gates.turnover_cr is not none %}₹{{ gates.turnover_cr | round(0) | int }} Cr/day rupee-turnover floor · {% endif %}portfolio-heat cap · consecutive-loss halt · ceiling {{ gates.max_positions }} names ·
+    Entry gates in force: score floor {{ gates.floor | round(0) | int }} · ticker correlation &gt; {{ gates.correlation }} · {% if gates.turnover_cr is not none %}₹{{ gates.turnover_cr | round(0) | int }} Cr/day rupee-turnover floor · {% endif %}portfolio-heat cap · consecutive-loss halt · no limit on the number of positions (only money) ·
     regime cash reserve ladder {{ gates.ladder }} — fully deployed in normal markets, protective cash forced back in stress.
   </div>
   {% endif %}

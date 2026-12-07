@@ -259,7 +259,9 @@ def test_r17_the_register_notes_print_todays_numbers_from_code():
                 "via rotation", "rank blend", "has no WATCH band", "{"):
         assert old not in html[html.find("U-01"):html.find("U-01") + 20000], old
     assert f"Universe file: {len(load_full_universe()):,} NSE names" in html
-    assert f"AM07 book ceiling = {cfg.max_positions} open positions" in html
+    # 2026-12-03 (row Z14): the ceiling is gone, and the note says so.
+    assert "AM07 has no limit on the number of open positions" in html
+    assert "book ceiling" not in html[html.find("U-02"):html.find("U-02") + 400]
     assert f"at least Rs {LiquidityRules().min_rupee_volume_5d_cr:g} Cr average daily turnover" in html
     items = rv.portfolio_items({}, {})
     assert items["W-030"].state == "NOT_BUILT" and items["W-031"].state == "NOT_BUILT"

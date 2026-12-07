@@ -417,34 +417,39 @@ def save_validation_event(event: dict) -> bool:
         from trading.validation import canonical
         row = deepcopy(event)
         run = row.pop("run")
-        if run.get("settings"):
-            ack = _DB.validation_runs.update_one({"_id": run["id"]},
-                {"$setOnInsert": {**run, "_id": run["id"]}}, upsert=True)
-            if ack.acknowledged is not True:
-                return False
-        elif not _DB.validation_runs.find_one({"_id": run["id"]}, {"_id": 1}):
-            return False  # retain the event until its full manifest is durable
-        if row.get("kind") == "manifest":
-            return True
-        row["run_id"] = run["id"]
-        exit_run = row.pop("exit_run", None)
-        if exit_run and exit_run.get("settings"):
-            ack = _DB.validation_runs.update_one({"_id": exit_run["id"]},
-                {"$setOnInsert": {**exit_run, "_id": exit_run["id"]}}, upsert=True)
-            if ack.acknowledged is not True:
-                return False
-            row["exit_run_id"] = exit_run["id"]
-        elif exit_run:
-            if not _DB.validation_runs.find_one({"_id": exit_run["id"]}, {"_id": 1}):
-                return False
-            row["exit_run_id"] = exit_run["id"]
-        if row.get("input"):
-            data = row.pop("input")
-            data.pop("run", None)
-            row["input_zlib_base64"] = base64.b64encode(zlib.compress(canonical(data))).decode()
-        ack = _DB.validation_events.update_one({"_id": row["_id"]},
-            {"$setOnInsert": row}, upsert=True)
-        return ack.acknowledged is True
+        # OWNER ORDER 2026-12-02 (table row S33 / goal R02): this export runs
+        # inside the book save, i.e. while the book lock is held. Every call
+        # below shares the 20 s bound of the portfolio write; a timeout returns
+        # False and the event stays in the outbox for the next save.
+        with bounded("forward validation export"):
+            if run.get("settings"):
+                ack = _DB.validation_runs.update_one({"_id": run["id"]},
+                    {"$setOnInsert": {**run, "_id": run["id"]}}, upsert=True)
+                if ack.acknowledged is not True:
+                    return False
+            elif not _DB.validation_runs.find_one({"_id": run["id"]}, {"_id": 1}):
+                return False  # retain the event until its full manifest is durable
+            if row.get("kind") == "manifest":
+                return True
+            row["run_id"] = run["id"]
+            exit_run = row.pop("exit_run", None)
+            if exit_run and exit_run.get("settings"):
+                ack = _DB.validation_runs.update_one({"_id": exit_run["id"]},
+                    {"$setOnInsert": {**exit_run, "_id": exit_run["id"]}}, upsert=True)
+                if ack.acknowledged is not True:
+                    return False
+                row["exit_run_id"] = exit_run["id"]
+            elif exit_run:
+                if not _DB.validation_runs.find_one({"_id": exit_run["id"]}, {"_id": 1}):
+                    return False
+                row["exit_run_id"] = exit_run["id"]
+            if row.get("input"):
+                data = row.pop("input")
+                data.pop("run", None)
+                row["input_zlib_base64"] = base64.b64encode(zlib.compress(canonical(data))).decode()
+            ack = _DB.validation_events.update_one({"_id": row["_id"]},
+                {"$setOnInsert": row}, upsert=True)
+            return ack.acknowledged is True
     except Exception as exc:
         log.warning("Forward validation export failed: %s", type(exc).__name__)
         return False
@@ -1700,8 +1705,13 @@ def archive_trade_evidence(evidence: dict) -> bool:
     if not key:
         return False
     try:
-        result = _DB.trade_evidence.update_one({"_id": key},
-            {"$setOnInsert": dict(evidence)}, upsert=True)
+        # OWNER ORDER 2026-12-02 (table row S33 / goal R02): called from the
+        # book save while the book lock is held - same 20 s bound as the
+        # portfolio write; on a timeout the evidence stays in RAM for the
+        # next save.
+        with bounded("trade evidence archive"):
+            result = _DB.trade_evidence.update_one({"_id": key},
+                {"$setOnInsert": dict(evidence)}, upsert=True)
         return bool(result.acknowledged)
     except Exception as exc:
         log.warning("Trade evidence archive failed: %s", type(exc).__name__)

@@ -171,13 +171,17 @@ def test_pattern_support_cannot_override_other_entry_rules(tmp_path, monkeypatch
     e.portfolio.cash = e.cfg.starting_capital
     e.cfg.candle_confirm_enabled = True
     monkeypatch.setattr(candles, 'candle_confirmation', lambda *a: (True, 'breakout'))
-    if blocker == 'risk': e.cfg.max_positions = 0
+    # 2026-12-03 (row Z14): the position ceiling this used as its risk
+    # blocker is gone; a full portfolio-heat budget is another can_open
+    # refusal a supporting candle pattern must not override. (Not the kill
+    # switch: the day roll at the start of scan() re-arms it.)
+    if blocker == 'risk': e.cfg.max_portfolio_heat_pct = 0.0
     else:
         monkeypatch.setattr('trading.engine.routed_fetch_quotes', lambda *a, **k:
             qe.QuoteBatch({'UPP.NS':120.}, evidence={'UPP.NS':qe.make(120., 'yf_close')}))
     e.scan()
     assert not e.portfolio.positions
-    assert any(r['reason'].startswith('quote_' if blocker == 'quote' else 'max_positions')
+    assert any(r['reason'].startswith('quote_' if blocker == 'quote' else 'portfolio_heat_cap')
                for r in e.portfolio.last_scan_skipped)
     saved = [r['evidence'] for r in e.portfolio.decision_journal
              if r.get('action') == 'SCAN_DECISION' and r.get('ticker') == 'UPP.NS'][-1]

@@ -725,7 +725,6 @@ def _compile_result(
             "min_score_to_enter": cfg.min_score_to_enter,
             "stop_loss_pct": cfg.stop_loss_pct,
             "take_profit_pct": cfg.take_profit_pct,
-            "max_positions": cfg.max_positions,
             "cost_model": getattr(cfg, "backtest_cost_model", "upstox_basic"),
             "fee_model_version": fees.MODEL if getattr(cfg, "backtest_cost_model", "upstox_basic") == "upstox_basic" else "legacy_delivery",
             "fee_tariff_checked_on": fees.CHECKED_ON,

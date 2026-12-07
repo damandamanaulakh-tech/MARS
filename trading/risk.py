@@ -79,9 +79,8 @@ def blocked_regardless_of_cash(
     one case where it genuinely helps.
 
     Deliberately NOT tested here, each with its reason:
-      * `max_positions_reached` — the rotation sale itself frees the slot it
-        needs. Measured: 6 held against a ceiling of 6, and after the sale
-        5 < 6 passes.
+      * the open-positions ceiling - removed for good on 3 Dec 2026 (owner
+        order, row Z14); before that the rotation sale freed its own slot.
       * `portfolio_heat_cap` — arithmetically unreachable under live settings.
         `max_portfolio_heat_pct` is 0.25 while the widest stop any entry can
         carry is ATR_STOP_CAP 0.15, and deployed capital is bounded by the
@@ -170,9 +169,8 @@ def can_open(
     if risk.kill_switch:
         return False, "kill_switch_active", 0
 
-    de.record("slots", len(open_positions), cfg.max_positions, passed=len(open_positions) < cfg.max_positions)
-    if len(open_positions) >= cfg.max_positions:
-        return False, "max_positions_reached", 0
+    # OWNER ORDER 2026-12-02 (row Z14): no open-positions ceiling any more;
+    # the 222 gate ("max_positions_reached") is gone. Money decides below.
 
     # Reserve cap on deployed capital. AUDIT FIX A9 (2026-08-09): measured
     # against CURRENT EQUITY, not the frozen starting_capital — the old base

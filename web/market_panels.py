@@ -741,7 +741,6 @@ def gates_in_force(cfg) -> dict:
         "correlation": 0.85,
         "turnover_cr": turnover_cr,
         "ladder": reserve_ladder_text(),
-        "max_positions": int(getattr(cfg, "max_positions", 0) or 0),
     }
 
 

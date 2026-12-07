@@ -212,12 +212,22 @@ def _patch_portfolio_save_to_mirror_mongo() -> None:
                 break
             if not ev or ev.get("archived"):
                 continue
+            if not (ev.get("exit") or {}).get("id"):
+                # archive_trade_evidence refuses a record with no exit id
+                # without asking the database; it must not stop the pass below.
+                continue
             if db.archive_trade_evidence(ev):
                 small = {"schema": 1, "trade_id": ev["trade_id"], "archived": True,
                          "entry_id": ev.get("entry", {}).get("id"),
                          "exit_id": ev.get("exit", {}).get("id")}
                 total -= len(json.dumps(ev, default=str).encode()) - len(json.dumps(small).encode())
                 trade.trade_evidence = small
+            else:
+                # OWNER ORDER 2026-12-02 (row S33): one refused or timed-out
+                # archive stops this pass (each call can wait up to 20 s while
+                # the book lock is held); the evidence stays in RAM and the
+                # next save tries again.
+                break
 
     @_checkpoint
     def _save_with_mirror(self: Portfolio) -> bool:
@@ -476,16 +486,42 @@ def _book_activity_ts(journal) -> Optional[datetime]:
     """
     newest = None
     for row in (journal or ()):
-        raw = row.get('ts') if isinstance(row, dict) else None
-        if not isinstance(raw, str):
-            continue
-        try:
-            when = datetime.fromisoformat(raw)
-        except ValueError:
+        when = _journal_time_utc(row.get('ts') if isinstance(row, dict) else None)
+        if when is None:
             continue
         if newest is None or when > newest:
             newest = when
     return newest
+
+
+def _journal_time_utc(raw) -> Optional[datetime]:
+    """OWNER ORDER 2026-12-02 (table row S34, Priority Sequence goal R05).
+
+    One form for every journal time before two are compared: a plain UTC
+    time with no zone attached. The app writes most stamps as plain UTC
+    (`datetime.utcnow().isoformat()`), but a stamp carrying a zone
+    ("...+05:30", "...Z") or a datetime the database handed back can sit in
+    the same journal - and Python refuses to order a zoned time against a
+    plain one (TypeError), which used to stop the restart recovery dead and
+    leave the book unsaved. A zoned stamp is moved to UTC and its zone
+    dropped; a plain stamp is read as UTC, as the app writes it; anything
+    unreadable is skipped, never guessed at.
+    """
+    from datetime import timezone as _tz
+    if isinstance(raw, datetime):
+        when = raw
+    elif isinstance(raw, str) and raw.strip():
+        try:
+            when = datetime.fromisoformat(raw.strip())
+        except ValueError:
+            return None
+    else:
+        return None
+    if when.tzinfo is not None and when.utcoffset() is not None:
+        when = when.astimezone(_tz.utc).replace(tzinfo=None)
+    else:
+        when = when.replace(tzinfo=None)
+    return when
 
 
 def _resolve_book_conflict(p: Portfolio, persisted: dict) -> bool:
@@ -595,6 +631,29 @@ def _migrate_slab_restore(cfg) -> bool:
                     "cleared — slab sizing restored")
     db.save_settings({"slab_restore_2026_10_04": True}, doc_id="migrations")
     return restored
+
+
+POSITION_CEILING_MARKER = "position_ceiling_removed_2026_12_03"
+
+
+def _migrate_remove_position_ceiling(cfg) -> bool:
+    """OWNER ORDER 2026-12-02 (MARS Upgrade Table row Z14): "kindly remove 222
+    bar forever". The Config field and its gate are gone; this clears a saved
+    Settings value once, so a stored 222 (or 80) is not carried on the running
+    config or written back by a later save. Marker in the migrations doc.
+    Returns True when it ran."""
+    if hasattr(cfg, "max_positions"):
+        try:
+            delattr(cfg, "max_positions")      # set only by a stored override
+        except AttributeError:
+            pass
+    if not db.is_connected():
+        return False
+    if db.load_settings(doc_id="migrations").get(POSITION_CEILING_MARKER):
+        return False
+    db.unset_settings_keys(["max_positions"])
+    db.save_settings({POSITION_CEILING_MARKER: True}, doc_id="migrations")
+    return True
 
 
 INTRADAY_OFF_MARKER = "intraday_buying_off_2026_12_01"
@@ -1088,11 +1147,10 @@ def _bootstrap() -> None:
     # size as 1.25%). Future Settings edits stay fully free.
     if not db.load_settings(doc_id="migrations").get("capital_order_2026_07_30_v2"):
         _CFG.starting_capital = 50_00_000.0
-        _CFG.max_positions = 80
         _CFG.position_size_value = 125_000.0
         _CFG.max_position_pct = 0.025
         db.save_settings({**overrides, "starting_capital": 50_00_000.0,
-                          "max_positions": 80, "position_size_value": 125_000.0,
+                          "position_size_value": 125_000.0,
                           "max_position_pct": 0.025})
         db.save_settings({"capital_order_2026_07_30": True,
                           "capital_order_2026_07_30_v2": True},
@@ -1175,7 +1233,6 @@ def _bootstrap() -> None:
             "intraday_refresh_minutes", "rotation_cash_trigger_pct",
         ])
         _CFG.starting_capital = 5_00_00_000.0
-        _CFG.max_positions = 222
         _CFG.sizing_mode = "slab"
         _CFG.position_slab_value = 150_000.0
         _CFG.kelly_fraction = 0.29
@@ -1198,6 +1255,9 @@ def _bootstrap() -> None:
     # Explicit owner instruction applies to the running app, including
     # persisted overrides from the old five-share allocation.
     _migrate_segment_allocation(_CFG, overrides)
+
+    # OWNER ORDER 2026-12-02 (row Z14): the 222 open-positions ceiling is gone.
+    _migrate_remove_position_ceiling(_CFG)
 
     # Apply mode preset (sets stops, target, etc. per chosen horizon)
     _CFG.apply_mode_preset()

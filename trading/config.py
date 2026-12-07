@@ -138,13 +138,14 @@ class Config:
     # rest. 0 disables the slab and falls back to position_size_value.
     position_slab_value: float = 150_000.0
     max_position_pct: float = 0.025           # fallback when both are 0
-    # OWNER ORDER 2026-09-10: "for 500 position doesnt mean 100000 for each
-    # i given a different meaning of 500 to system have a upper ceiling we
-    # can reduce to 222". A CEILING, not a target — the slab model funds far
-    # fewer than 222 on a Rs 5 Cr book and that is the intent.
-    # Measured: 20 sectors x max_sector_positions 12 = 240, so 222 fits under
-    # the sector cap without loosening it.
-    max_positions: int = 222
+    # OWNER ORDER 2026-12-02 (MARS Upgrade Table row Z14): "kindly remove 222
+    # bar forever ... it will stop only with fund insufficient rule from now"
+    # and "just remove the 222 bar; if anything get impacted, ask me". The
+    # open-positions ceiling (max_positions, 222 since 2026-09-10, 80 before)
+    # is gone: buying stops only when the money runs out (cash, the market-
+    # state reserve, the Ocean pool, a segment's bar, the Rs 1.5 L minimum).
+    # Kept, by the owner's same answer ("three other number limits ... keep
+    # them as it is"): 12 per sector, 10 Intraday, 14 Ocean positions.
     # OWNER ORDER 2026-10-04 ("fix it so all 5 categories get cash", split
     # picked from the options card: "Momentum 40%, others 15%"). The 09:20
     # rotation runs momentum FIRST, and a replay of the live machine on a
@@ -178,7 +179,7 @@ class Config:
     # Short 1, Swing 0, Positional 0; with shares 65/27/30/32/1).
     # The four freed shares above are KEPT so restoring a bar is one edit.
     # Per-trade rules are untouched: slab sizing, the Rs 1.5 L minimum, the
-    # 5% per-position cap, the 222 ceiling and the regime cash reserve
+    # 5% per-position cap and the regime cash reserve
     # (owner: "Keep the crash reserve") all still apply.
     budget_capped_segments: tuple = ("intraday", "ocean")
 
