@@ -146,6 +146,13 @@ A fresh review of the fix-up (two lenses, two skeptics per finding; every findin
    longer. The post-sale context is the daily one the pass has already loaded, labelled
    "daily context: the 5-minute context is not read for a name already sold".
 
+8. **The market-context page showed the post-sale line in place of the sale** (it lists the latest row
+   per holding, segment and path): the line's path is now `exit_context`, so both are listed.
+9. Full suite on the rebase found two tests to adjust: the post-sale context carries
+   `read_after_sale: true` (assertion widened to that one key, and the trade's copy asserted), and the
+   markers-legend fixture stamped its same-day holding at 09:30 against a 04:00 score row - the entry is
+   now stamped 03:00 (days held unchanged), since a score from before the buy is no longer used.
+
 Tests: `trading/tests/test_stop_before_rescoring_2026_12_07.py` 42; `web/tests/test_at_risk_list_2026_12_07.py`
 32. Mutation runs: removing `rule_due`, using the real position instead of a copy, dropping the valuation
 exit, "sell it now" with markets closed, a winner near its trailing stop left out, an expired candle

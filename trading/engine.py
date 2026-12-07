@@ -5246,7 +5246,10 @@ class TradingEngine:
                     # finding the SELL row itself
                     "for_trade_id": r.get("trade_id"), "for_decision_id": r.get("decision_id"),
                     "evidence": de.clean({"ticker": ticker, "mode": getattr(pos, "mode", "") or "",
-                                 "path": "exit", "id": uuid.uuid4().hex,
+                                 # its own path: the market-context page lists the
+                                 # latest row per (ticker, mode, path), so the sale
+                                 # row stays listed beside this one
+                                 "path": "exit_context", "id": uuid.uuid4().hex,
                                  "for_decision_id": r.get("decision_id"),
                                  "for_trade_id": r.get("trade_id"),
                                  "at": de.stamp(now), "market_context": context,

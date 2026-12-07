@@ -171,7 +171,9 @@ def test_actual_refresh_stores_context_without_changing_stop_exit(tmp_path,monke
     assert trade.reason=='STOP_LOSS'
     assert trade.trade_evidence['exit']['market_context']['reason']=='stop_sold_before_context_load'
     line=next(r for r in e.portfolio.decision_journal if r.get('action')=='EXIT_CONTEXT' and r.get('ticker')=='AAA.NS')
-    assert line['evidence']['market_context']==marker
+    ctx=line['evidence']['market_context']
+    assert ctx['read_after_sale'] is True and {k:v for k,v in ctx.items() if k!='read_after_sale'}==marker
+    assert trade.trade_evidence['exit']['market_context_after_sale']==ctx
     assert line['for_trade_id']==trade.trade_evidence['trade_id']
 
 @pytest.mark.parametrize('code,message,reason', [

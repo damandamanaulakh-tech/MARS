@@ -175,6 +175,7 @@ def test_the_sale_records_that_the_context_comes_after_it(eng):
     # its own id: /decisions/<sale id> keeps finding the SELL row
     assert line[0]["evidence"]["id"] != trade.trade_evidence["exit"]["id"]
     assert "decision_id" not in line[0]
+    assert line[0]["evidence"]["path"] == "exit_context"     # the sale row keeps "exit"
     sells = [r for r in eng.portfolio.decision_journal if r.get("action") == "SELL"]
     assert eng.portfolio.decision_journal.index(sells[-1]) < eng.portfolio.decision_journal.index(line[0])
 

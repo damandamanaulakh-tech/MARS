@@ -78,7 +78,10 @@ def _mixed_book():
              tags=["owner_pick"], entry_date=_days_ago(1)),
         _pos("DANGER.NS", stop_price=97.5, custom_levels=True,
              mode="nifty200_momentum", entry_date=_days_ago(5)),
-        _pos("DECAY.NS", mode="nifty200_momentum", entry_date=_days_ago(0)),
+        # Row X2 review (7 Dec): a score journaled before the buy belongs to an
+        # earlier holding and is not used, so this same-day entry is stamped
+        # before the fixture's 04:00 UTC HOLD row (days held unchanged: 0).
+        _pos("DECAY.NS", mode="nifty200_momentum", entry_date=_days_ago(0).replace(hour=3, minute=0)),
         # a bare `date` (no .date()) — the 2026-08-21 real-book shape
         _pos("OLDDATE.NS", entry_date=date(2026, 8, 5)),
     ]
