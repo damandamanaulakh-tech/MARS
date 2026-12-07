@@ -240,6 +240,12 @@ def positions_view(
     rows = []
     tot_invested = tot_value = 0.0
     sec_index = sector_labels.nse_index()
+    # Row X2 part 2: each holding's own time limit (its segment's exit
+    # settings, as the exit pass reads them) for the At-risk list.
+    try:
+        exit_cfg_of = state.engine()._exit_cfg
+    except Exception:
+        exit_cfg_of = None
     for pos in p.positions.values():
         # Owner pick 2026-12-01 "Show only": the label stored at the buy (or
         # the app's map) as before; a name both leave "Unknown" shows NSE's
@@ -289,6 +295,7 @@ def positions_view(
             "markers": _row_markers(pos, decay_watch,
                                     pos.ticker in danger_tightened),
             "entry_price": pos.entry_price,
+            "max_hold_days": _max_hold_days(pos, cfg, exit_cfg_of),
             "ltp": ltp,
             "ltp_live": ltp_is_live,
             "ltp_available": available,
@@ -361,8 +368,30 @@ def positions_view(
             "segments": {segment: category_budgets.LABELS[segment]
                          for segment in category_budgets.OWNER_SEGMENTS},
             **_sector_event_context(p, cfg),
+            "at_risk": _at_risk_context(rows),
         },
     )
+
+
+def _max_hold_days(pos, cfg, exit_cfg_of):
+    """The holding's own time limit in days (None when it cannot be read)."""
+    try:
+        days = (exit_cfg_of(pos, cfg) if exit_cfg_of else cfg).max_hold_days
+        return int(days) if days is not None else None
+    except Exception:
+        return None
+
+
+def _at_risk_context(rows) -> dict:
+    """Row X2 part 2 (owner 2 Dec): holdings below their buy price or near
+    their stop, under Event watch. Display only; a broken panel hides, never
+    takes the page down (the /positions 500 lesson)."""
+    try:
+        from ..at_risk import at_risk
+        return at_risk(rows)
+    except Exception:
+        log.exception("at-risk panel failed")
+        return {"rows": [], "not_judged": [], "near_stop_pct": None, "time_exit_soon_days": None}
 
 
 def _sector_event_context(p, cfg) -> dict:

@@ -2020,6 +2020,13 @@ class TradingEngine:
             summary["exits_this_refresh"] = deadline_exits
             return summary
 
+        # OWNER ORDER 2026-12-02 (row X2 part 1, "Stop will also be checked"):
+        # every stop loss is checked on these fresh quotes BEFORE the history
+        # load and re-scoring below. A delayed (1-minute) quote expires while
+        # those run, and the loop then held a position already under its stop
+        # ("quote_expired_during_rescoring"). Same stop rule, checked earlier.
+        early_stops = self._stop_sweep(prices) if self._trading_allowed(datetime.utcnow()) else []
+
         now = datetime.utcnow()
         # 2y, not 1y: the momentum ruler needs 252 bars and one calendar
         # year is only ~248-252 trading days — on the short side every
@@ -2114,7 +2121,7 @@ class TradingEngine:
             self._journal_once_a_day("VALUATION_PASS_FAILED", now, {
                 "why": "valuation re-target / re-mark raised; targets untouched this pass"})
 
-        exits: list[str] = list(deadline_exits)
+        exits: list[str] = list(deadline_exits) + early_stops
         no_quote_held: list[str] = []
         for ticker in list(self.portfolio.positions.keys()):
             pos = self.portfolio.positions.get(ticker)
@@ -5136,6 +5143,47 @@ class TradingEngine:
                     f"Kill switch re-armed at "
                     f"{self.cfg.daily_loss_halt_pct * 100:.1f}% of that."),
         })
+
+    def _stop_sweep(self, prices) -> list[str]:
+        """Row X2 part 1: sell every position whose stop loss is hit on its
+        fresh, executable quote, before the slow part of the exit pass.
+
+        Only the stop loss (owner: "stop means stop loss"); target, trail,
+        score decay, max-hold and the valuation target stay in the full loop.
+        Same rule as check_exit (exits.stop_hit), same sale path (_close), same
+        evidence, plus `stop_checked_before_rescoring` on the decision. A name
+        without an executable quote, or due for its intraday square-off, is
+        left to the full loop exactly as before. Never raises: a fault here
+        leaves every position to the full loop."""
+        from .exits import stop_hit
+        sold: list[str] = []
+        try:
+            for ticker in list(self.portfolio.positions.keys()):
+                pos = self.portfolio.positions.get(ticker)
+                if pos is None:
+                    continue
+                clock = datetime.utcnow()
+                price = prices.get(ticker)
+                if (not price or price <= 0 or not qe.executable(prices, ticker, clock)
+                        or ir.is_due(pos, clock)):
+                    continue
+                xcfg = self._exit_cfg(pos, self.cfg)
+                if not stop_hit(pos, price, xcfg):
+                    continue
+                decision = de.exit_decision(pos, prices, clock, session=True)
+                decision["score_available"] = False
+                decision["stop_checked_before_rescoring"] = True
+                with de.capture(decision):
+                    should_exit, reason = check_exit(pos, price, pos.entry_score, xcfg, clock)
+                clock = datetime.utcnow()
+                if (should_exit and reason == "STOP_LOSS" and qe.executable(prices, ticker, clock)
+                        and self._trading_allowed(clock)):
+                    with de.capture(decision):
+                        self._close(ticker, price, reason, clock)
+                    sold.append(ticker)
+        except Exception:
+            log.exception("early stop check failed; the full exit loop still runs")
+        return sold
 
     def _exit_cfg(self, pos, cfg: Config) -> Config:
         """The exit rules of the trade category this position was BOUGHT

@@ -84,6 +84,32 @@ def retag_positions_per_mode(portfolio, now: datetime | None = None) -> int:
     return changed
 
 
+def _stop_rule_hit(position, current_price: float, cfg: Config) -> bool:
+    """The stop-loss rule of check_exit, alone: at or below the position's own
+    stop price, or (no stop price stored) at or below cfg.stop_loss_pct from
+    entry. One rule for check_exit and the early stop check (row X2)."""
+    entry = position.entry_price
+    stop = (getattr(position, "stop_price", 0.0) or 0.0)
+    ret = (current_price - entry) / entry if entry else 0.0
+    return current_price <= stop if stop > 0 else ret <= cfg.stop_loss_pct
+
+
+def stop_hit(position, current_price: float, cfg: Config) -> bool:
+    """OWNER ORDER 2026-12-02 (row X2 part 1): is this position's stop loss hit
+    at this price? False under buy-and-hold (check_exit turns the stop off
+    there). Reads nothing else and changes nothing (check_exit also moves the
+    peak; this does not)."""
+    if getattr(cfg, "disable_exits", False):
+        return False
+    try:
+        price = float(current_price)
+    except (TypeError, ValueError):
+        return False
+    if not price > 0:
+        return False
+    return _stop_rule_hit(position, price, cfg)
+
+
 def check_exit(
     position,
     current_price: float,
@@ -145,7 +171,7 @@ def check_exit(
     stop = (getattr(position, "stop_price", 0.0) or 0.0)
     target = (getattr(position, "target_price", 0.0) or 0.0)
     ret = (current_price - entry) / entry if entry else 0.0
-    stop_hit = current_price <= stop if stop > 0 else ret <= cfg.stop_loss_pct
+    stop_hit = _stop_rule_hit(position, current_price, cfg)
     target_hit = current_price >= target if target > 0 else ret >= cfg.take_profit_pct
     stop = stop if stop > 0 else entry * (1 + cfg.stop_loss_pct)
     target = target if target > 0 else entry * (1 + cfg.take_profit_pct)
