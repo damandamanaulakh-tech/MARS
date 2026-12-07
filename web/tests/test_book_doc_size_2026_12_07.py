@@ -101,7 +101,12 @@ def test_the_saved_position_drops_the_prices_only_after_their_export(store):
 
 def test_the_money_path_fields_stay_in_the_saved_position(store):
     book = store.book
+    book.positions["A.NS"].ca_applied = ["A|2026-11-30"]
     book.save(); book.save()
+    saved = store.docs[-1]["positions"]["A.NS"]
+    assert saved["ca_applied"] == ["A|2026-11-30"]                         # split/bonus record
+    assert {k: saved[k] for k in ("qty", "entry_price", "stop_price", "target_price")} == {
+        "qty": 10, "entry_price": 100.0, "stop_price": 95.0, "target_price": 120.0}
     ev = _doc_ev(store.docs[-1], "A.NS")
     assert ev["trade_id"] == "tid-a"
     assert ev["entry"]["bar"] == {"interval": "5m", "status": "ready"}     # intraday trail

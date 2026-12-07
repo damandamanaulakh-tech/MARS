@@ -248,9 +248,16 @@ def test_ca_applied_persists_through_json_and_the_mongo_mirror_shape():
     assert PaperPosition.from_dict(d).ca_applied == ["BLSE|2026-10-06"]
     legacy = {k: v for k, v in d.items() if k != "ca_applied"}
     assert PaperPosition.from_dict(legacy).ca_applied == []
-    # the Mongo mirror and hydrate both go through to_dict/from_dict (web/state)
+    # the Mongo mirror and hydrate both go through to_dict/from_dict (web/state).
+    # Row S51 (7 Dec): the mirror builds its positions through
+    # web/book_doc.doc_positions, which still starts from pos.to_dict(); the
+    # saved copy keeping ca_applied is also checked by behaviour in
+    # web/tests/test_book_doc_size_2026_12_07.py.
     src = (ROOT / "web" / "state.py").read_text()
-    assert "PaperPosition.from_dict(v)" in src and "v.to_dict() for k, v in self.positions" in src
+    doc_src = (ROOT / "web" / "book_doc.py").read_text()
+    assert "PaperPosition.from_dict(v)" in src
+    assert "book_doc.doc_positions(self.positions, seen, tally)" in src
+    assert "row = pos.to_dict()" in doc_src
 
 
 def test_portfolio_save_and_load_round_trip_keeps_ca_applied(tmp_path):

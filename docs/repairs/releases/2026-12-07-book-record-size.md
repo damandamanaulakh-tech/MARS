@@ -102,6 +102,10 @@ unchanged; the money-path fields stay; a refused export keeps them; a restart on
 copy stages no slimmed entry even after its key ages out of `seen`, and a slimmed position
 that closes still exports its exit; a closed trade drops the manifest only after its exit
 export; the helper never touches its input; the size readout equals `bson.encode` of the
-saved document; a save over the limit names its largest parts. Mutation checks: with the
+saved document; a save over the limit names its largest parts; the saved position keeps
+its split/bonus record (`ca_applied`), quantity, entry, stop and target. The 21 Oct source pin
+(`test_ca_applied_persists_through_json_and_the_mongo_mirror_shape`) read the old one-line
+mirror; it now pins the new path (`book_doc.doc_positions`, which starts from `pos.to_dict()`).
+Mutation checks: with the
 slimming switched off 4 fail; with the open-position staging guard off 1 fails; with the
 first (wrong) exit guard that also skipped the exit export of a slimmed position, 1 fails.
