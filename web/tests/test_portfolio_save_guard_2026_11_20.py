@@ -294,21 +294,8 @@ def test_pyramid_is_a_buy_and_does_not_bypass_save_guard(tmp_path, monkeypatch, 
     assert pos.qty > before and pos.pyramid_adds == 1
 
 
-def test_owner_batch_rechecks_after_an_intervening_failed_save(engine, storage, monkeypatch):
-    from web import buy_desk
-    p = engine.portfolio
-    cfg = engine.mode_cfg(buy_desk.DESK_MODE)
-    real = engine._open
-    def fail_after_first(*args, **kwargs):
-        result = real(*args, **kwargs)
-        storage.ack = False
-        assert p.save() is False
-        return result
-    monkeypatch.setattr(engine, '_open', fail_after_first)
-    rows = [{'ticker': t, 'score':80., 'qty':10, 'price':100., 'recommended':True} for t in ('ONE.NS', 'TWO.NS')]
-    result = buy_desk.execute(engine, p, cfg, rows, NOW, budget_rs=100_000, market_hours_bypassed=False)
-    assert list(p.positions) == ['ONE.NS']
-    assert result['skipped'] == [{'ticker':'TWO.NS', 'reason':'portfolio_save_failed'}]
+# 2026-12-03 (owner order, row S1): the Buy Desk was removed entirely, so
+# the test test_owner_batch_rechecks_after_an_intervening_failed_save went with it. Positions it bought stay, with their 'buy_desk' tag.
 
 
 def test_fresh_process_needs_current_save_even_with_a_connected_database(engine, storage, monkeypatch):

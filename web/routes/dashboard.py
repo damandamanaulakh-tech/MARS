@@ -84,7 +84,7 @@ _INTRADAY_OFF_TEXT = (
     "Intraday buying is OFF. The app still scans and shows intraday picks "
     "but opens none, from its next Intraday pass (a pass already in its buy "
     "step finishes it). Intraday positions you hold keep their stops, targets "
-    "and the 15:25 square-off. Your own BUY button and the Buy Desk still work.")
+    "and the 15:25 square-off. Your own BUY button still works.")
 _INTRADAY_ON_TEXT = (
     "Intraday buying is ON. The Intraday segment scans and buys as usual, "
     "from its next pass.")

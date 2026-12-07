@@ -77,10 +77,10 @@ def test_den_declares_intraday_timeframe_and_does_not_claim_daily_median(tmp_pat
     assert all(r['bar'] == 'daily' for m,r in by_mode.items() if m != 'intraday')
 
 
-@pytest.mark.parametrize('path', ['market', 'limit', 'buy_desk'])
+# 2026-12-03 (row S1): the Buy Desk path went with the Buy Desk.
+@pytest.mark.parametrize('path', ['market', 'limit'])
 def test_owner_paths_report_quote_expiry_without_debit_or_filled_order(tmp_path, monkeypatch, path):
     from trading import quote_evidence as qe, orders
-    from web import buy_desk
     cfg = Config(state_dir=str(tmp_path),mode='nifty200_momentum')
     p = Portfolio.fresh(cfg)
     e = TradingEngine(cfg,p)
@@ -100,13 +100,9 @@ def test_owner_paths_report_quote_expiry_without_debit_or_filled_order(tmp_path,
         response=client.post('/scan/buy',data={'ticker':'AAA.NS','qty':'10'},follow_redirects=False)
         assert response.status_code == 303 and 'intraday_quote_expired_before_booking' in response.headers['location']
         assert 'no position was opened' in client.get(response.headers['location']).text
-    elif path == 'limit':
+    else:
         order=orders.place_limit(p,ticker='AAA.NS',limit_price=101.,qty=10,now=NOW.replace(tzinfo=None))
         assert orders.process_open_orders(e,now=NOW.replace(tzinfo=None)) == []
         assert order['status'] == 'open' and order['note'] == 'intraday_quote_expired_before_booking'
-    else:
-        result=buy_desk.execute(e,p,cfg,[{'ticker':'AAA.NS','recommended':True,'price':100.,'qty':10,'score':80.}],
-            NOW.replace(tzinfo=None),budget_rs=10000.,market_hours_bypassed=False,quotes=batch)
-        assert not result['opened'] and result['skipped'][0]['reason'] == 'intraday_quote_expired_before_booking'
     assert p.cash == before and not p.positions and not p.trades
     assert any(r.get('why') == 'intraday_quote_expired_before_booking' for r in p.decision_journal)

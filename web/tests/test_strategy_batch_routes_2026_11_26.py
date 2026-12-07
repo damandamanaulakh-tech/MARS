@@ -25,7 +25,6 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setattr(state, "engine", lambda: "isolated-engine")
     monkeypatch.setattr(auth, "current_user",
                         lambda request: {"role": "owner", "email": "owner@example.test"})
-    monkeypatch.setattr(scan_routes, "_buy_desk_preview", lambda *args: None)
     monkeypatch.setattr(scan_routes, "_institutional", lambda *args: {})
     monkeypatch.setattr(scan_routes.mp, "safe_panel", lambda *args, **kwargs: None)
     return TestClient(app), p

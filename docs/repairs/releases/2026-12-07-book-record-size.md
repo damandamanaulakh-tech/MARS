@@ -122,3 +122,15 @@ acknowledged only when `validation_runs` holds its manifest), but untested. Two 
 exit manifest with its own id, not stored beforehand, leaves the saved trade only after the
 export stored it; a refused manifest export keeps it whole in the saved trade. With the
 manifest store switched off the first fails.
+
+## Deployment
+
+PR #248 squash-merged 7 Dec 2026 21:15 IST on the owner's "yes ship S51 tonight once all 12
+checks pass", after all twelve CI checks were green on cc77a71 and with the live book's last
+save confirmed (19:46 IST) and nothing pending. Main and deployed revision
+3af9a844704d9e712d30f3158e8260181e9bb057. `/healthz` at 21:17 IST: `build_commit` 3af9a84,
+book save confirmed 21:17:04 IST, `write_error` None, `pending_exports` 0, and the first size
+reading `db.book_doc`: 8.4 MiB (8,811,684 bytes) of 16, largest parts positions 3.82,
+journal 1.85, trades 1.13 MiB; 201 positions and 34 closed trades saved slim. The saved copy
+was about 14 MB before. Runtime proof still owed: every save acknowledged through the 8 Dec
+session and the size after the 09:20 rotation.

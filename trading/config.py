@@ -157,7 +157,7 @@ class Config:
     # category in line. A share a category does not use stays as cash; it is
     # never lent to another. Positions count at entry cost, the same as the
     # deploy cap. Owner decision
-    # 2026-11-03: manual BUY / limit / Buy Desk positions use their strategy
+    # 2026-11-03: manual BUY / limit (and earlier Buy Desk) positions use their strategy
     # share too; owner provenance is a separate label, never a cash bucket.
     # Owner order 2026-11-21 supersedes the split above: all SIX engines
     # share 100% of deployable equity. Ocean's ticket/slot ceilings also apply.
@@ -188,7 +188,7 @@ class Config:
     # leaves the intraday pass scanning, scoring and STORING its picks, so the
     # screens still show the trades; it just opens nothing. Held intraday
     # positions keep their exits and the 15:25 square-off, and the owner's own
-    # BUY button and the Buy Desk are not gated by it.
+    # BUY button is not gated by it.
     intraday_entries_enabled: bool = True
     # Sizing. "fixed" = the owner's own number, position_size_value above.
     #

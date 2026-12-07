@@ -9,7 +9,7 @@ from trading.config import Config
 from trading.engine import TradingEngine
 from trading.paper import Portfolio
 from trading import category_budget as _cb
-from web import auth, state, buy_desk
+from web import auth, state
 from web.main import app
 
 
@@ -88,15 +88,8 @@ def test_limit_rechecks_budget_at_slipped_fill(isolated):
     assert not p.positions and p.cash == 1_000_000
 
 
-def test_buy_desk_caps_cumulative_actual_cost(isolated):
-    c, eng, p, cfg = isolated
-    cfg.mode = buy_desk.DESK_MODE
-    cfg.apply_mode_preset()
-    rows = [{"ticker": t, "score": 80, "price": 100, "qty": 1000, "recommended": True} for t in ("A.NS", "B.NS")]
-    result = buy_desk.execute(eng, p, cfg, rows, datetime(2026, 11, 3, 5), budget_rs=200_000, market_hours_bypassed=False)
-    assert result["spent"] <= 200_000
-    assert len(result["opened"]) == 1
-    assert result["skipped"][0]["reason"] == "budget_exhausted"
+# 2026-12-03 (owner order, row S1): the Buy Desk was removed entirely, so
+# the test test_buy_desk_caps_cumulative_actual_cost went with it. Positions it bought stay, with their 'buy_desk' tag.
 
 
 @pytest.mark.parametrize("field", ["qty", "stop_pct", "target_pct", "limit_price"])
@@ -131,15 +124,8 @@ def test_legacy_limit_keeps_momentum_identity(isolated):
     assert p.positions["TEST.NS"].mode == "nifty200_momentum"
 
 
-def test_desk_second_fill_uses_remaining_segment_funds(isolated):
-    c, eng, p, cfg = isolated
-    cfg = eng.mode_cfg(buy_desk.DESK_MODE)
-    rows = [{"ticker": t, "score": 80, "price": 100, "qty": 2500, "recommended": True} for t in ("A.NS", "B.NS")]
-    result = buy_desk.execute(eng, p, cfg, rows, datetime(2026, 11, 3, 5), budget_rs=1_000_000, market_hours_bypassed=False)
-    assert len(result["opened"]) == 1
-    assert result["skipped"][0]["reason"] == "category_budget_full"
-    assert p.positions["A.NS"].mode == buy_desk.DESK_MODE
-    assert cfg.mode == buy_desk.DESK_MODE
+# 2026-12-03 (owner order, row S1): the Buy Desk was removed entirely, so
+# the test test_desk_second_fill_uses_remaining_segment_funds went with it. Positions it bought stay, with their 'buy_desk' tag.
 
 
 def test_owner_market_rejects_unfunded_buy_fees(isolated):

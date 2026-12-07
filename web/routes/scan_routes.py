@@ -150,14 +150,6 @@ def scan_view(request: Request, error: str | None = None):
     from uuid import uuid4
     batch_status = strategy_batch.status(p)
     batch_request_id = f"{ist_today_iso()}:{uuid4()}"
-    # OWNER ORDER 2026-09-24: the shortlist + recommended-to-buy card, sized
-    # to a rupee budget. Preview sizes at the scan's own last close (this page
-    # fetches no quotes); the BUY uses the live quote at tap time.
-    buy_desk = None
-    try:
-        buy_desk = _buy_desk_preview(p, cfg, picks)
-    except Exception:
-        log.exception("buy desk preview failed")
     # F8: sector counts of the scanned picks
     sector_counts = Counter(cfg.sector_map.get(pk.get("ticker"), "Unknown")
                             for pk in picks)
@@ -190,7 +182,6 @@ def scan_view(request: Request, error: str | None = None):
             "volume_view": _volume_gates_view(p.scan_matrix or {}, cfg),
             "pre_rise_on": _pre_rise_on(p),
             "slots": slots,
-            "buy_desk": buy_desk,
             **_universe_badge(cfg, p),
             # Owner ask 2026-09-04: this week's batch, on the screen they buy
             # from. Rebuilt Friday 16:30 IST; Monday only if Friday is missed.
@@ -1130,81 +1121,12 @@ def _desk_close_loader():
     return _close_of
 
 
-def _buy_desk_preview(p, cfg, picks) -> dict:
-    """Shortlist + budget plan for the card. Sizing runs on a COPY of cfg
-    switched into the desk mode so the page never mutates the live config
-    (the POST switches the real cfg exactly as the owner ticket does)."""
-    import copy
-
-    from .. import buy_desk
-    sl = buy_desk.shortlist(p, cfg)
-    last_close = {pk.get("ticker"): pk.get("last_close") for pk in (picks or [])}
-    view = copy.copy(cfg)
-    view.mode = buy_desk.DESK_MODE
-    view.apply_mode_preset()
-    pl = buy_desk.plan(p, view, sl["rows"], buy_desk.DEFAULT_BUDGET_RS,
-                       last_close, _desk_close_loader())
-    return {"shortlist": sl, "plan": pl,
-            "default_budget": buy_desk.DEFAULT_BUDGET_RS,
-            "last_run": buy_desk.last_run(p)}
-
-
-@router.post("/scan/buy-desk")
-def owner_buy_desk(request: Request, budget: str = Form(""),
-                   bypass_market_hours: str = Form("")):
-    """OWNER ORDER 2026-09-24: buy the app's shortlist up to a rupee budget
-    in one tap, with a ONE-TIME market-hours bypass when the box is ticked.
-    Same execution path as every other buy (engine._open), live quotes,
-    slippage as an engine fill, no invented fills, everything journaled."""
-    user = auth.current_user(request)
-    if not user or user.get("role") != "owner":
-        return RedirectResponse("/scan?error=owner_only", status_code=303)
-    from datetime import datetime
-
-    from trading.quote_router import fetch_quotes
-
-    from .. import buy_desk
-
-    cfg = state.cfg()
-    bypass = (bypass_market_hours or "").strip() == "1"
-    _blocked = market_gate.trading_blocked(cfg)
-    if _blocked and not bypass:
-        return market_gate.blocked_redirect("/scan", _blocked)
-    try:
-        budget_rs = _parse_pos_float(budget) or buy_desk.DEFAULT_BUDGET_RS
-    except ValueError:
-        return RedirectResponse("/scan?error=bad_ticket", status_code=303)
-
-    eng = state.engine()
-    p = state.portfolio()
-    sl = buy_desk.shortlist(p, cfg)
-    if not sl["rows"]:
-        return RedirectResponse("/scan?error=buy_desk_empty", status_code=303)
-    tickers = [r["ticker"] for r in sl["rows"]]
-    prices = fetch_quotes(tickers, upstox_client=eng.broker)
-    sources = {t: qe.observation(prices, t)["source"] for t in tickers}
-
-    from trading.modes import MODE_LOCK, MODE_LOCK_WAIT_S
-    if not MODE_LOCK.acquire(timeout=MODE_LOCK_WAIT_S):     # audit S-6
-        return RedirectResponse("/scan?error=scan_busy", status_code=303)
-    orig_mode = getattr(cfg, "mode", buy_desk.DESK_MODE)
-    try:
-        cfg.mode = buy_desk.DESK_MODE
-        cfg.apply_mode_preset()
-        pl = buy_desk.plan(p, cfg, sl["rows"], budget_rs, prices,
-                           _desk_close_loader())
-        summary = buy_desk.execute(
-            eng, p, cfg, pl["rows"], datetime.utcnow(),
-            budget_rs=budget_rs, market_hours_bypassed=bool(_blocked and bypass),
-            price_sources=sources, quotes=prices)
-        p.save()
-    finally:
-        cfg.mode = orig_mode
-        cfg.apply_mode_preset()
-        MODE_LOCK.release()
-    if not summary["opened"]:
-        return RedirectResponse("/scan?error=buy_desk_nothing", status_code=303)
-    return RedirectResponse("/positions?buy_desk=1", status_code=303)
+# The Buy Desk (owner order 2026-09-24: a one-tap shortlist buy up to a
+# rupee budget, with an optional one-time market-hours bypass) was REMOVED on
+# 3 Dec 2026 by the owner's order (MARS Upgrade Table row S1): "buy desk ...
+# is no more needed, u should remove it entirely, as we allocated the fund
+# now, so no big or after hour buy is need to feed the app". Positions it
+# bought stay in the book with their 'buy_desk' tag and history.
 
 
 @router.post("/scan/order/cancel")

@@ -143,7 +143,8 @@ def test_e5_the_six_missing_entry_rules_are_printed_from_code(monkeypatch):
     assert "Intraday buying: <strong>OFF</strong>" in sec
     assert "at most 7 intraday positions at once" in sec
     assert "up to and including that day" in sec
-    assert "your own BUY and the Buy Desk are not gated" in sec
+    assert "your own BUY is not gated" in sec
+    assert "Buy Desk" not in sec          # removed 3 Dec 2026 (row S1)
     assert "the 5-minute pass runs all session" in sec
 
 

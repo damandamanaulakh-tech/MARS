@@ -1261,7 +1261,7 @@ class TradingEngine:
         # lands in last_scan_skipped, so the page reads shown-not-bought
         # rather than silently empty. Held intraday positions are untouched -
         # their stops, targets and the 15:25 square-off all still run - and
-        # the owner's own BUY button and the Buy Desk are not gated by it.
+        # the owner's own BUY button is not gated by it.
         intraday_off = (cfg.mode == "intraday" and not bool(
             getattr(cfg, "intraday_entries_enabled", True)))
         cleared: list = []
@@ -1683,7 +1683,7 @@ class TradingEngine:
         }
         # AUDIT S-11 / S-13 (owner: "go for next", 2026-10-02): the scan
         # matrix above is overwritten by every pass, and positional runs LAST
-        # — so the Buy Desk and the trigger/news scope read the positional
+        # — so the trigger/news scope would read the positional
         # pass, not momentum. The momentum pass keeps its own small record.
         if getattr(cfg, "mode", "") == MOMENTUM_MODE:
             try:
@@ -2555,7 +2555,7 @@ class TradingEngine:
     def _store_momentum_shortlist(self, ranked: list, history: dict,
                                   skip_by_t: dict, now: datetime,
                                   abs_mom_ok) -> None:
-        """The momentum pass's own record for the Buy Desk and the trigger /
+        """The momentum pass's own record for the trigger /
         news scope (audit S-11 / S-13, 2026-10-02). Kept small on purpose —
         only rows at or above the floor, plus the top 50 tickers in rank
         order — because it rides in the portfolio document.
@@ -2650,7 +2650,7 @@ class TradingEngine:
                           cfg: Config, now: Optional[datetime]) -> float:
         """ITEM 19 (owner order 2026-10-21, "Wire A3" + "Exit as tested").
 
-        Every new buy — scan, Ocean, owner BUY, Buy Desk, limit fill (they
+        Every new buy — scan, Ocean, owner BUY, limit fill (they
         all come through _open) — takes the name's valuation base as its
         target when the stored record is judged (attractive / watch, range
         OK), at most RECORD_MAX_AGE_DAYS old and above fill x 1.05: the rule

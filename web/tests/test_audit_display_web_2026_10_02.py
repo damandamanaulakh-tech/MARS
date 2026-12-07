@@ -1,13 +1,15 @@
 """Owner order 2026-10-02 ("go for next"): the page halves of audit rows
 F-18 (per-position trail card), S-11 (Buy Desk reads the momentum pass,
-liquidity judged per row) and S-13 (trigger/news scope)."""
+liquidity judged per row - the desk was removed on 3 Dec 2026, row S1; the
+momentum pass record stays for the trigger/news scope) and S-13 (trigger/news
+scope)."""
 from __future__ import annotations
 
 from datetime import datetime
 
 from fastapi.testclient import TestClient
 
-from web import auth as auth_mod, buy_desk, scheduler, state
+from web import auth as auth_mod, scheduler, state
 from web.main import app
 
 
@@ -87,26 +89,12 @@ def _ms_book():
     return p, saved
 
 
-def test_the_desk_reads_the_momentum_pass_and_its_liquidity_verdict():
-    p, saved = _ms_book()
-    try:
-        sl = buy_desk.shortlist(p, state.cfg())
-        names = [r["ticker"] for r in sl["rows"]]
-        assert names == ["LIQ.NS"], names        # not THIN, not NOHIST, not POS
-        assert sl["source"] == "momentum_pass" and sl["mode"] == "nifty200_momentum"
-        assert sl["liquidity_not_judged"] == 1
-    finally:
-        p.momentum_shortlist, p.scan_matrix = saved
+# 2026-12-03 (owner order, row S1): the Buy Desk was removed entirely, so
+# the test test_the_desk_reads_the_momentum_pass_and_its_liquidity_verdict went with it. Positions it bought stay, with their 'buy_desk' tag.
 
 
-def test_the_card_says_where_the_shortlist_came_from():
-    p, saved = _ms_book()
-    try:
-        html = _owner().get("/scan").text
-        assert "read from the momentum pass" in html
-        assert "1 left out: no history to judge liquidity" in html
-    finally:
-        p.momentum_shortlist, p.scan_matrix = saved
+# 2026-12-03 (owner order, row S1): the Buy Desk was removed entirely, so
+# the test test_the_card_says_where_the_shortlist_came_from (the desk card's source line) went with it.
 
 
 # --------------------------------------------------------------------- S-13

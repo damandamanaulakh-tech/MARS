@@ -46,7 +46,8 @@ def _cfg(tmp_path=None):
 
 def _desk_book(rupees=2_50_00_000.0, n=5):
     """Rs 2.5 Cr of Buy Desk fills (owner_pick + buy_desk tags, momentum
-    mode — exactly what web/buy_desk.py writes), no scan momentum position."""
+    mode — exactly what the Buy Desk wrote until its removal on 3 Dec 2026;
+    such positions stay in the book), no scan momentum position."""
     each = rupees / n
     return {f"BD{i}.NS": _pos(f"BD{i}.NS", each, tags=["owner_pick", "buy_desk"])
             for i in range(n)}
@@ -72,11 +73,12 @@ def test_owner_tagged_positions_count_in_their_strategy(mode, tags):
 
 
 def test_every_owner_entry_path_writes_the_tag():
-    """Provenance remains tagged on every owner entry path: the BUY button, the limit-order fill and the Buy Desk."""
+    """Provenance remains tagged on every owner entry path: the BUY button
+    and the limit-order fill. (The Buy Desk, the third path, was removed on
+    3 Dec 2026 by the owner's order, row S1.)"""
     import inspect
 
     from trading import orders
-    from web import buy_desk
     from web.routes import scan_routes
 
     def _code(fn):
@@ -84,7 +86,6 @@ def test_every_owner_entry_path_writes_the_tag():
                          if not l.strip().startswith("#"))
     assert 'tags.append("owner_pick")' in _code(scan_routes.owner_buy)
     assert 'tags.append("owner_pick")' in _code(orders._fill_locked)
-    assert 'tags.append("buy_desk")' in _code(buy_desk.execute)
 
 
 def test_scan_positions_and_ocean_are_untouched():

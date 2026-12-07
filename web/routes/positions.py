@@ -46,10 +46,10 @@ MARKERS = (
                  "pass (never an owner pick or an Ocean position: the decay "
                  "exit does not apply to those)")},
     {"key": "owner_pick", "icon": "⭐", "label": "OWNER PICK",
-     "meaning": ("you bought it (BUY button, order ticket or Buy Desk) — the "
+     "meaning": ("you bought it (BUY button, order ticket, or the Buy Desk before 3 Dec 2026) — the "
                  "score-decay exit never sells it; stop, target and trail still do")},
     {"key": "buy_desk", "icon": "🛒", "label": "BUY DESK",
-     "meaning": "opened by the one-tap Buy Desk batch on /scan"},
+     "meaning": "opened by the Buy Desk batch on /scan (the desk was removed on 3 Dec 2026; its positions stay)"},
     {"key": "ocean", "icon": "🌊", "label": "OCEAN",
      "meaning": ("opened by the Ocean dip engine (its own ticket size and "
                  "8-slot cap; exempt from the decay exit)")},
