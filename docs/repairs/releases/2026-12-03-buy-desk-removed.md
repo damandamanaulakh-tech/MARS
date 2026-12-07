@@ -69,3 +69,11 @@ Review (two lenses, three skeptics per finding, 3 Dec): no defect in the
 removal; two low findings fixed - the one-time intraday start-up journal line
 in `web/state.py` no longer names the desk, and the new Positions test now
 checks the row's own `buy_desk` marker (the legend text alone proved nothing).
+
+## Deployment
+
+PR #249 squash-merged 7 Dec 2026 22:46 IST after all twelve CI checks were green on e9b505d, with
+the live book's last save confirmed (21:17 IST) and nothing pending. Main and deployed revision
+dcb90a6d953d03e12dbac49fa4c49a473578131c. `/healthz` at 22:48 IST: `build_commit` dcb90a6, book
+save confirmed 22:48:08 IST, `write_error` None, `pending_exports` 0, `db.book_doc` 8.47 MiB;
+`POST /scan/buy-desk` answers 404.
