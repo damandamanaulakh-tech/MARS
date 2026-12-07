@@ -180,6 +180,45 @@ def test_a_closed_trade_drops_the_manifest_only_after_its_exit_export(store):
     assert store.runs.rows[store.run["id"]]                         # the manifest is durable
 
 
+def test_the_manifest_leaves_the_saved_trade_only_once_the_database_holds_it(store):
+    """Review of 7 Dec: the exit run is its own manifest (exit settings differ
+    from the entry's), NOT stored beforehand. The saved trade keeps it whole
+    until the export has stored it, then keeps only its id."""
+    exit_cfg = Config(state_dir=store.cfg.state_dir, mode="swing")
+    exit_cfg.apply_mode_preset()
+    exit_run = v.identity(exit_cfg)
+    assert exit_run["id"] != store.run["id"] and exit_run["id"] not in store.runs.rows
+    book = store.book
+    book.save(); book.save()
+    _close(book, exit_run)
+    book.save()
+    assert store.docs[-1]["trades"][-1]["trade_evidence"]["exit"]["validation_run"].get("settings")
+    assert store.runs.rows[exit_run["id"]]["settings"] == exit_run["settings"]   # stored by the export
+    book.save()
+    saved = store.docs[-1]["trades"][-1]["trade_evidence"]["exit"]["validation_run"]
+    assert saved == {"id": exit_run["id"], "offloaded": True}
+
+
+def test_a_manifest_the_database_refused_stays_in_the_saved_trade(store, monkeypatch):
+    exit_cfg = Config(state_dir=store.cfg.state_dir, mode="swing")
+    exit_cfg.apply_mode_preset()
+    exit_run = v.identity(exit_cfg)
+    book = store.book
+    book.save(); book.save()
+    real = db.save_validation_event
+
+    def refuse_manifests(event):
+        if event.get("kind") == "manifest":
+            return False
+        return real(event)
+    monkeypatch.setattr(db, "save_validation_event", refuse_manifests)
+    _close(book, exit_run)
+    book.save(); book.save(); book.save()
+    saved = store.docs[-1]["trades"][-1]["trade_evidence"]["exit"]["validation_run"]
+    assert saved.get("settings") == exit_run["settings"]
+    assert exit_run["id"] not in store.runs.rows
+
+
 def test_slim_evidence_never_touches_its_input():
     run = {"id": "r1", "settings": {"x": 1}}
     ev = _evidence("t1", "r1")

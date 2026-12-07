@@ -109,3 +109,16 @@ mirror; it now pins the new path (`book_doc.doc_positions`, which starts from `p
 Mutation checks: with the
 slimming switched off 4 fail; with the open-position staging guard off 1 fails; with the
 first (wrong) exit guard that also skipped the exit export of a slimmed position, 1 fails.
+
+## Independent review (7 Dec evening)
+
+Three lenses (can it lose or corrupt anything; can it change a buy, sell, size, stop, target,
+gate or the entry pause; are the claims and tests true) and three skeptics per finding read
+3a70b74. The loss and money lenses found no defect. Of three test findings, two were refuted
+3/3 and one was upheld 3/3: the closed-trade test's "the manifest is durable" check passed only
+because the fixture had already stored that manifest (the exit used the entry's run id), so it
+could not tell whether the exit export stores it. Production was guarded (the exit event is
+acknowledged only when `validation_runs` holds its manifest), but untested. Two tests added: an
+exit manifest with its own id, not stored beforehand, leaves the saved trade only after the
+export stored it; a refused manifest export keeps it whole in the saved trade. With the
+manifest store switched off the first fails.
