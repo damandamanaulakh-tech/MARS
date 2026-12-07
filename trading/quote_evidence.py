@@ -85,3 +85,39 @@ def executable(batch, ticker, now=None, *, live_only=False):
     # SEQ-04: revalidate against the execution clock, including cached quotes.
     return src == "upstox" or (not live_only and src == "upstox_1min_delayed"
                               and ev.get('execution_eligible') is True)
+
+
+# OWNER ORDER 2026-12-07 (MARS Upgrade Table row X8): "60 seconds" - a real-
+# time Upstox price may be used for a FILL only within 60 seconds of when it
+# was received; an older one is fetched again, and if no fresh price comes
+# back a buy is skipped and a sale waits for the next check. The Upstox LTP
+# carries no trade time, so the receipt age is the only age there is.
+FILL_MAX_AGE_SECONDS = 60
+
+
+def fill_fresh(batch, ticker, now=None) -> bool:
+    """X8: may this quote be used for a fill at `now`?
+
+    It must be executable (the existing rule: a real-time LTP, or a completed
+    current 1-minute candle within its own validity window), and a real-time
+    LTP must also be at most FILL_MAX_AGE_SECONDS old by its receipt time. A
+    receipt stamped after `now` is not old. Plain mappings (legacy injected
+    adapters with no evidence) keep their old contract. Display and marking
+    never read this; only fills do."""
+    if not executable(batch, ticker, now):
+        return False
+    if not isinstance(batch, QuoteBatch):
+        return True
+    ev = observation(batch, ticker, now)
+    if ev.get("source") != "upstox":
+        return True
+    age = ev.get("receipt_age_seconds")
+    return age is not None and age <= FILL_MAX_AGE_SECONDS
+
+
+def evidence_fill_fresh(quote, ticker, now=None) -> bool:
+    """fill_fresh for one saved quote-evidence record (a pick's or a
+    decision's `quote`)."""
+    quote = quote or {}
+    return fill_fresh(QuoteBatch({ticker: quote.get("price")}, evidence={ticker: quote}),
+                      ticker, now)

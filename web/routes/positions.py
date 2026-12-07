@@ -390,6 +390,11 @@ def _max_hold_days(pos, cfg, exit_cfg_of):
         return None
 
 
+# Row X8: the owner's sale buttons read a price at most this old (seconds), so
+# it is still within the 60 s fill limit when the sale is booked.
+_OWNER_FILL_MAX_AGE = 30
+
+
 def _score_since_entry(entry, entry_date):
     """(score, journal ts) -> the score, or None when it was journaled before
     the position's entry (an earlier holding of the same name)."""
@@ -859,7 +864,11 @@ async def sell_position(request: Request, ticker: str):
             return RedirectResponse(f"/positions?error=bad_price&t={ticker}",
                                     status_code=303)
     if price is None:
-        prices, live = state.marks([ticker])
+        # Row X8 (owner 7 Dec, "60 seconds"): a sale fills on a price fetched
+        # within the last 30 s here (the screen's cache keeps up to 120 s), so
+        # it is still under 60 s when the book is written. A typed price is
+        # the owner's own and is not a quote.
+        prices, live = state.marks([ticker], max_age=_OWNER_FILL_MAX_AGE)
         px = prices.get(ticker)
         if px and px > 0 and live and (not isinstance(prices, qe.QuoteBatch) or qe.executable(prices, ticker, live_only=True)):
             quote_ev = qe.observation(prices, ticker)
@@ -885,8 +894,13 @@ async def sell_position(request: Request, ticker: str):
     decision["quote"] = quote_ev
     de.put(decision, "owner", "SELL", "explicit owner command", passed=True, role="exit_trigger")
     de.put(decision, "quote", quote_ev, "owner price or real-time routed quote", passed=True)
-    with de.capture(decision):
-        eng._close(ticker, float(price), "OWNER_SELL", now)
+    try:
+        with de.capture(decision):
+            eng._close(ticker, float(price), "OWNER_SELL", now)
+    except ValueError as exc:
+        if not str(exc).startswith("quote_stale"):
+            raise
+        return RedirectResponse(f"/positions?error=price_too_old&t={ticker}", status_code=303)
     p.decision_journal.append({
         "ts": now.isoformat(),
         "action": "OWNER_SELL",
@@ -939,7 +953,7 @@ def close_all_positions(request: Request):
     if not tickers:
         return RedirectResponse("/positions?error=nothing_to_close", status_code=303)
 
-    prices, live = state.marks(tickers)
+    prices, live = state.marks(tickers, max_age=_OWNER_FILL_MAX_AGE)   # row X8
     closed, no_price = [], []
     now = datetime.utcnow()
     for t in tickers:
@@ -952,8 +966,14 @@ def close_all_positions(request: Request):
             continue
         decision = de.exit_decision(p.positions[t], prices, now)
         de.put(decision, "owner", "OWNER_CLOSE_ALL", "explicit owner command", passed=True, role="exit_trigger")
-        with de.capture(decision):
-            eng._close(t, float(px), "OWNER_CLOSE_ALL", now)
+        try:
+            with de.capture(decision):
+                eng._close(t, float(px), "OWNER_CLOSE_ALL", now)
+        except ValueError as exc:
+            if not str(exc).startswith("quote_stale"):
+                raise
+            no_price.append(t)          # row X8: price over 60 s old - left open
+            continue
         closed.append(t)
 
     p.decision_journal.append({
@@ -1031,7 +1051,7 @@ async def sector_exit(request: Request):
                                 status_code=303)
 
     eng = state.engine()
-    prices, _live = state.marks(targets)
+    prices, _live = state.marks(targets, max_age=_OWNER_FILL_MAX_AGE)   # row X8
     closed, no_price = [], []
     now = datetime.utcnow()
     for t in targets:
@@ -1044,8 +1064,14 @@ async def sector_exit(request: Request):
             continue
         decision = de.exit_decision(p.positions[t], prices, now)
         de.put(decision, "owner", "OWNER_SECTOR_EXIT", "explicit owner command", passed=True, role="exit_trigger")
-        with de.capture(decision):
-            eng._close(t, float(px), "OWNER_SECTOR_EXIT", now)
+        try:
+            with de.capture(decision):
+                eng._close(t, float(px), "OWNER_SECTOR_EXIT", now)
+        except ValueError as exc:
+            if not str(exc).startswith("quote_stale"):
+                raise
+            no_price.append(t)          # row X8: price over 60 s old - left open
+            continue
         closed.append(t)
 
     p.decision_journal.append({

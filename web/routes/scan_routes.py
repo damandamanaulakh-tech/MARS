@@ -1092,7 +1092,7 @@ def owner_buy(request: Request, ticker: str = Form(...),
                 gate = decision.get("gates", {}).get("category_budget_final", {})
                 return refuse(str(exc), "category_budget_final",
                               gate.get("value"), gate.get("threshold"))
-            if str(exc).startswith(("intraday_", "costs_", "portfolio_save_")):
+            if str(exc).startswith(("intraday_", "costs_", "portfolio_save_", "quote_stale")):
                 return refuse(str(exc), "portfolio_save" if str(exc).startswith("portfolio_save_") else "entry_data_final", unavailable=True)
             raise
         # AUDIT FIX A4 (2026-08-09): an owner's deliberate pick is never

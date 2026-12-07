@@ -103,6 +103,11 @@
 <div class="bg-red-50 border border-red-300 text-red-900 p-3 mb-4 text-sm">
   Enter a finite numeric price — nothing was sold.
 </div>
+{% elif error == 'price_too_old' %}
+<div class="bg-amber-50 border border-amber-300 text-amber-900 p-3 mb-4 text-sm" data-price-too-old="1">
+  The price for <strong>{{ request.query_params.get('t') }}</strong> was more than 60 seconds old by the
+  time the sale was booked, so nothing was sold. Press SELL again for a fresh price.
+</div>
 {% elif error == 'bad_manual_values' %}
 <div class="bg-red-50 border border-red-300 text-red-900 p-3 mb-4 text-sm">
   Enter a quantity and price greater than zero, with a finite total value. No holding was added.
