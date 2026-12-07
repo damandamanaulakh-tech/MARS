@@ -3383,7 +3383,7 @@ class TradingEngine:
                 "tickers": unquoted,
                 "why": (f"Rotation could not assess {', '.join(unquoted)}: no "
                         f"live quote, so no invented fill. "
-                        f"{len(fixable) + sum(1 for v in base_short.values() if v >= max(min_gain, 1.0))} "
+                        f"{len(fixable) + (sum(1 for v in base_short.values() if v > 0) if underfunded else 0)} "
                         f"pick(s) of this scan wait for money (cannot open, or "
                         f"open below their own ticket)."),
             })
@@ -3484,9 +3484,13 @@ class TradingEngine:
             before = {x: refused_now.get(x) for x in enables}
             names = [o[0]["ticker"] for o in group]
             gid = len({c.get("group") for c in chosen})
+            enable_sectors = {cfg.sector_map.get(x, "Unknown") for x in enables}
             for o in group:
+                held_pos = plan_pos.get(o[0]["ticker"]) or held.get(o[0]["ticker"])
                 chosen.append({"s": o[0], "px": o[1], "credit": o[2], "enables": enables,
                                "group": gid,
+                               "sector_freed": cfg.sector_map.get(
+                                   o[0]["ticker"], getattr(held_pos, "sector", "Unknown")) in enable_sectors,
                                "fund": fund, "gain": round(gain, 2),
                                "refused_before": before,
                                "together_with": [n for n in names if n != o[0]["ticker"]]})
@@ -3531,16 +3535,15 @@ class TradingEngine:
                 r = _trial(rest)
                 if _helps(r):
                     group, result = rest, r
+            if trials["capped"]:
+                # The limit was reached before the group could be trimmed:
+                # an untrimmed group may hold sales the buy does not need, so
+                # it is not sold (third review, 7 Dec).
+                break
             _commit(group, result)
             progress = True
-        if trials["capped"]:
-            self._journal_once_a_day("ROTATION_PLAN_CAPPED", now, {
-                "rehearsals": trials["n"], "planned": [c["s"]["ticker"] for c in chosen],
-                "why": (f"Rotation stopped planning after {trials['n']} rehearsals "
-                        f"of the opening loop (the limit for one rotation); the "
-                        f"sales already planned stand, no further holding was "
-                        f"considered."),
-            })
+        capped_main, rehearsals_main = trials["capped"], trials["n"]
+        ran_cash_rule = False
 
         # OWNER ORDER 2026-09-10, rule (b): "for b there is simple trigger
         # point when cash is below 5%". Kept, and gated by row S11: it frees a
@@ -3549,6 +3552,10 @@ class TradingEngine:
         # that cannot happen. Highest progress first, until the sales cover
         # what today's picks will spend, each sale rehearsed like the others.
         if not chosen and cash_low and base_open:
+            # Rule (b) has its own rehearsal budget, so a long fruitless pass
+            # above cannot use it up (third review, 7 Dec).
+            trials.update(n=0, capped=False)
+            ran_cash_rule = True
             want_cash = sum(base_invested.values())
             freed_plan = 0.0
             for o in offers:
@@ -3587,6 +3594,19 @@ class TradingEngine:
                             f"near-target holdings are sold to free their tickets "
                             f"(owner order 2026-12-02, row S11)."),
                 })
+        capped_cash = ran_cash_rule and trials["capped"]
+        if capped_main or capped_cash:
+            self._journal_once_a_day("ROTATION_PLAN_CAPPED", now, {
+                "rehearsals": rehearsals_main, "planned": [c["s"]["ticker"] for c in chosen],
+                "cash_floor_rule_capped": bool(capped_cash),
+                "why": (f"Rotation stopped planning at the limit of "
+                        f"{self.ROTATION_MAX_REHEARSALS} rehearsals of the opening loop "
+                        f"{'for the cash-floor rule' if capped_cash and not capped_main else 'for one rotation'}; "
+                        f"the sales already planned stand ({len(chosen)}), no further "
+                        f"holding was considered."),
+            })
+            if not chosen:
+                return []
         if not chosen and not waiting:
             return []
         if not chosen:
@@ -3655,7 +3675,7 @@ class TradingEngine:
         reasons = set((c.get("refused_before") or {}).values())
         if "category_budget_full" in reasons:
             return "category_share"
-        if reasons & {"sector_cap_reached", "sector_exposure_cap"}:
+        if reasons & {"sector_cap_reached", "sector_exposure_cap"} and c.get("sector_freed", True):
             return "sector"
         if "intraday_position_cap" in reasons:
             return "intraday_slot"

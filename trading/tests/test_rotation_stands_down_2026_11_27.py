@@ -511,6 +511,58 @@ def test_a_later_sale_never_drops_the_pick_an_earlier_sale_was_made_for(tmp_path
     assert named <= set(opened)
 
 
+def _abc_book(tmp_path, monkeypatch):
+    cfg = Config(state_dir=str(tmp_path), mode=MOM)
+    cfg.apply_mode_preset()
+    cfg.category_budgets_enabled = False
+    cfg.ocean_reserve_pct = 0.05
+    cfg.sector_map = {**cfg.sector_map, "NEW.NS": "IT", "FILL.NS": "Energy",
+                      "A.NS": "Pharma", "B.NS": "Pharma", "C.NS": "Pharma"}
+    p = Portfolio.fresh(cfg)
+    p.cash = 20_00_000.0
+    p.positions["FILL.NS"] = _pos("FILL.NS", 4_50_000, 100.0, sector="Energy", target=200.0,
+                                  tags=("owner_pick",))
+    for t, q in (("A.NS", 1700), ("B.NS", 1700), ("C.NS", 4200)):
+        p.positions[t] = _pos(t, q, 100.0, sector="Pharma", target=120.0)
+    e = TradingEngine(cfg, p)
+    table = {"NEW.NS": 1000.0, "FILL.NS": 100.0, "A.NS": 119.9, "B.NS": 119.5, "C.NS": 119.0}
+    monkeypatch.setattr("trading.engine.routed_fetch_quotes",
+                        lambda tickers, upstox_client=None:
+                        {t: table[t] for t in tickers if t in table})
+    return e
+
+
+def test_a_group_the_limit_stopped_trimming_is_not_sold(tmp_path, monkeypatch):
+    """Third review, 7 Dec: with the limit reached part-way through trimming,
+    the untrimmed group [A, B, C] was sold although A and C were enough."""
+    e = _abc_book(tmp_path, monkeypatch)
+    monkeypatch.setattr(TradingEngine, "ROTATION_MAX_REHEARSALS", 7)
+    before = (dict(e.portfolio.positions), e.portfolio.cash)
+    assert e._rotation_exits([_pick()], NOW) == []
+    _nothing_sold(e, *before)
+    assert _rows(e, "ROTATION_PLAN_CAPPED") and not _rows(e, "ROTATION_STOOD_DOWN")
+
+
+def test_the_cash_floor_rule_has_its_own_rehearsal_budget(tmp_path, monkeypatch):
+    """Third review, 7 Dec: a fruitless pass above could use up the whole
+    budget, so the owner's 5% cash rule (b) never ran."""
+    e = _book(tmp_path, monkeypatch, cash=20_00_000.0)      # 4% of the book
+    monkeypatch.setattr(TradingEngine, "ROTATION_MAX_REHEARSALS", 1)
+    assert e._rotation_exits([_pick()], NOW) == ["OLD.NS"]
+    assert _rows(e, "ROTATION_EXIT")[-1]["short_of"] == "cash_floor"
+
+
+def test_a_limit_reached_in_the_cash_floor_rule_is_journaled(tmp_path, monkeypatch):
+    e = _book(tmp_path, monkeypatch, cash=20_00_000.0)
+    monkeypatch.setattr(TradingEngine, "ROTATION_MAX_REHEARSALS", 0)
+    before = (dict(e.portfolio.positions), e.portfolio.cash)
+    assert e._rotation_exits([_pick()], NOW) == []
+    _nothing_sold(e, *before)
+    row = _rows(e, "ROTATION_PLAN_CAPPED")[-1]
+    assert row["cash_floor_rule_capped"] is True
+    assert not _rows(e, "ROTATION_STOOD_DOWN")
+
+
 def test_a_group_keeps_the_holdings_nearest_their_target(tmp_path, monkeypatch):
     """No single sale is enough; A, B and C together are. Trimming the group
     drops members from the LOWEST progress up, so A (99.5% of the way) is sold
@@ -543,6 +595,8 @@ def test_planning_stops_at_the_rehearsal_limit_and_says_so(tmp_path, monkeypatch
     _nothing_sold(e, *before)
     row = _rows(e, "ROTATION_PLAN_CAPPED")[-1]
     assert row["rehearsals"] == 2
+    # and no line claims that no sale would help (third review, 7 Dec)
+    assert not _rows(e, "ROTATION_STOOD_DOWN")
 
 
 @pytest.mark.parametrize("c,expect", [
@@ -552,6 +606,9 @@ def test_planning_stops_at_the_rehearsal_limit_and_says_so(tmp_path, monkeypatch
     ({"refused_before": {"X": "intraday_position_cap"}, "enables": ["X"]}, "intraday_slot"),
     ({"refused_before": {"X": "below_min_value_150000"}, "enables": ["X"]}, "cash"),
     ({"refused_before": {}, "enables": []}, "top_up"),
+    # a group member in another sector only freed cash
+    ({"refused_before": {"X": "sector_cap_reached"}, "enables": ["X"],
+      "sector_freed": False}, "cash"),
 ])
 def test_each_sale_says_what_it_freed(c, expect):
     assert TradingEngine._rotation_short_of(c) == expect

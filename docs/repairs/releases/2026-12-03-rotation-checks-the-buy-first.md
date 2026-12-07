@@ -131,6 +131,25 @@ the skeptic pass, so each finding was re-checked by hand on 7 Dec:
 Not changed: adding `intraday_rebuy_after_stop` to the "no sale can help" list
 (refuted 3/3: it cannot reach the rotation).
 
+## Third independent review (7 Dec), and what it changed
+
+Three reviewers and three skeptics per finding read the second-review fixes;
+seven findings were upheld 3/3, all caused by the new rehearsal limit, and all
+fixed with a test that fails on the version before:
+1. reaching the limit while a group was being trimmed sold the whole untrimmed
+   group (a holding the buy did not need was sold) - a group the limit stopped
+   trimming is no longer sold;
+2. a long fruitless pass could use up the budget so the owner's 5% cash rule
+   (b) never ran - rule (b) now has its own budget;
+3. a capped rotation also wrote ROTATION_STOOD_DOWN ("no sale would help") -
+   only ROTATION_PLAN_CAPPED is written now;
+4. a limit reached inside rule (b) was not journaled - it is, with
+   `cash_floor_rule_capped`;
+5. ROTATION_HELD_NO_QUOTE now counts every pick held below its ticket when
+   those shortfalls together are what let the rotation run.
+One finding was refuted 3/3 (a group member in another sector recording
+`sector`); the record is made exact anyway (`sector_freed`), with a test.
+
 ## Tests
 
 `trading/tests/test_rotation_stands_down_2026_11_27.py` (rewritten; every
