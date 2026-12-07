@@ -364,19 +364,30 @@ def test_rotation_fires_on_the_cash_trigger_for_a_real_pick(tmp_path, monkeypatc
     F-7 removed that — see test_audit_items_f5_f12_2026_10_02.py.)"""
     from trading.paper import PaperPosition
     eng, cfg, p = _engine(tmp_path, cash=1_000.0)      # cash under the 5% floor
-    # pins the CASH trigger; on this Rs 11,000 fixture book the 40% momentum
-    # share (owner order 2026-10-04) would bind first — tested separately
+    # pins the CASH trigger; the 40% momentum share (owner order 2026-10-04)
+    # is tested separately
     cfg.category_budgets_enabled = False
+    # 2026-12-03 (row S11): rotation rehearses the real buy before selling,
+    # so this is a Rs 5 Cr book a Rs 1.5 L pick can really be bought into.
+    # The old Rs 11,000 book could not buy it even after the sale - the old
+    # code sold anyway, the very fault S11 removes. The Rs 4.9 Cr holding is
+    # the owner's own (never rotated).
+    p.positions["FILL.NS"] = PaperPosition(
+        ticker="FILL.NS", qty=4_90_000, entry_price=100.0,
+        entry_date=datetime(2026, 8, 1), sector="Energy", peak_price=100.0,
+        entry_score=70.0, reasoning="fixture book", mode="nifty200_momentum",
+        target_price=200.0, tags=["owner_pick"])
     p.positions["OLD.NS"] = PaperPosition(
-        ticker="OLD.NS", qty=100, entry_price=100.0,
+        ticker="OLD.NS", qty=2_000, entry_price=100.0,
         entry_date=datetime(2026, 8, 1), sector="IT", peak_price=119.0,
         entry_score=70.0, reasoning="fixture", mode="nifty200_momentum",
         stop_price=95.0, target_price=120.0)           # 95% of the way there
     monkeypatch.setattr("trading.engine.routed_fetch_quotes",
-                        lambda t, upstox_client=None: {"OLD.NS": 119.0})
+                        lambda t, upstox_client=None: {"OLD.NS": 119.0, "NEW.NS": 1000.0})
     monkeypatch.setattr(eng, "_trading_allowed", lambda now=None: True)
-    rotated = eng._rotation_exits([{"ticker": "NEW.NS", "score": 85.0}],
-                                  datetime(2026, 9, 10, 11, 0))
+    rotated = eng._rotation_exits(
+        [{"ticker": "NEW.NS", "score": 85.0, "last_close": 1000.0}],
+        datetime(2026, 9, 10, 11, 0))
     assert rotated == ["OLD.NS"], "a near-target name must rotate out"
     assert p.trades and p.trades[-1].reason == "ROTATION_EXIT"
 

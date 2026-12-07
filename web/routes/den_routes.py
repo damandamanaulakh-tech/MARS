@@ -121,10 +121,14 @@ SEQUENCE: list[tuple[str, str, str, str]] = [
      "that stops part-way re-runs that whole segment"),
     ("05", "Rotation reconciliation", "partly",
      "engine._rotation_exits funds only this scan's cleared picks (audit F-7 "
-     "/ S-4) and sells nothing when every pick would be refused even with the "
-     "cash freed (ROTATION_STOOD_DOWN); each segment's result and one "
-     "ROTATION_SUMMARY line per rotation are recorded; no check afterwards "
-     "that a sale's cash went to the pick it was sold for"),
+     "/ S-4) and, since 2026-12-03 (row S11), rehearses the opening loop "
+     "(engine._simulate_opens through the same _plan_entry the loop books "
+     "with) before each sale: a holding is sold only when that lets a pick "
+     "open or buy at least one minimum ticket more, or under the owner's 5% "
+     "cash rule on a day a pick passes every check (ROTATION_STOOD_DOWN "
+     "otherwise); each segment's result and one ROTATION_SUMMARY line per "
+     "rotation are recorded; no check afterwards that a sale's cash went to "
+     "the pick it was sold for"),
     ("06", "Durable rotation save", "exists",
      "web/rotation_progress.py (since 2026-11-02): the rotation's progress is "
      "saved with the book after every segment, and the next segment starts "

@@ -342,20 +342,39 @@ def test_expired_batch_cannot_sell_existing_holdings_to_fund_new_entries(
     e.cfg.cash_reserve_pct = 0.
     e.portfolio.positions['OLD.NS'].qty = 10000
     fetches = []
+    # 2026-12-03 (review of row S11): the pick is priced (a quote and its
+    # last close, as scan() builds it) so the rehearsal approves the sale and
+    # the guard in the selling loop is what stops it - unpriced, the pick was
+    # refused before any sale was planned and the guard was never reached.
     def quotes(*args, **kwargs):
         fetches.append(True)
         batch_clock.move_to('2026-11-27T06:00:00Z')
-        return qe.QuoteBatch({'OLD.NS': 119.}, evidence={
-            'OLD.NS': qe.make(119., 'upstox', NOW,
-                              provider_at=NOW.replace(tzinfo=timezone.utc))})
+        prov = NOW.replace(tzinfo=timezone.utc)
+        return qe.QuoteBatch({'OLD.NS': 119., 'UPP.NS': 100.}, evidence={
+            'OLD.NS': qe.make(119., 'upstox', NOW, provider_at=prov),
+            'UPP.NS': qe.make(100., 'upstox', NOW, provider_at=prov)})
     monkeypatch.setattr('trading.engine.routed_fetch_quotes', quotes)
+    guard_calls = []
+    real_guard = e._strategy_batch_guard
+    def guard(cfg):
+        try:
+            real_guard(cfg)
+        except ValueError:
+            guard_calls.append('raised')
+            raise
+        guard_calls.append('ok')
+    monkeypatch.setattr(e, '_strategy_batch_guard', guard)
     before = e.portfolio.cash
     with request(e, day=DAY if expire_during_fetch else '2026-11-25'):
-        result = e._rotation_exits([{'ticker': 'UPP.NS', 'score': 90.}], NOW)
+        result = e._rotation_exits(
+            [{'ticker': 'UPP.NS', 'score': 90., 'last_close': 100.}], NOW)
     assert result == []
     assert bool(fetches) is expire_during_fetch
     assert 'OLD.NS' in e.portfolio.positions and e.portfolio.cash == before
     assert not e.portfolio.trades
+    assert guard_calls[-1] == 'raised'
+    if expire_during_fetch:
+        assert guard_calls == ['ok', 'raised']     # the selling loop's own guard
 
 
 def test_batch_position_exits_automatically_and_its_net_loss_stays_in_risk_sample(

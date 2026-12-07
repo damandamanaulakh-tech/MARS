@@ -173,9 +173,14 @@ def test_the_cash_need_is_sized_with_the_picks_own_history(tmp_path,
     eng.portfolio.cash = slab + 10_000.0          # covers the slab only
     cfg.rotation_cash_trigger_pct = 0.0           # isolate the need path
     _quotes(monkeypatch)
-    pick = {"ticker": "NEW.NS", "score": 90.0,
+    pick = {"ticker": "NEW.NS", "score": 90.0, "last_close": float(close.iloc[-1]),
             "history": pd.DataFrame({"Close": close})}
-    assert eng._rotation_exits([pick], NOW) == ["OLD.NS"]
+    # 2026-12-03 (row S11): rotation rehearses the opening loop, which sizes
+    # each pick from the scan's own price history - passed here exactly as
+    # scan() passes it. Cash buys the pick at about the slab; the sale lets it
+    # buy its real ticket, so the near-target holding is sold.
+    assert eng._rotation_exits([pick], NOW,
+                               history={"NEW.NS": pd.DataFrame({"Close": close})}) == ["OLD.NS"]
 
 
 # -------------------------------------------------------------------- F-10
