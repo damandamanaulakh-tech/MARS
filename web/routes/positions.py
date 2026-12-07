@@ -444,13 +444,13 @@ def _rule_due(pos, ltp, cur_score, cfg, exit_cfg_of):
 
 def _trail_level(pos, ltp, cur_score, cfg, exit_cfg_of):
     """Row X2 review (7 Dec): the price at which the holding's own trailing
-    stop sells it (exits.trail_level, the check_exit rule), for the At-risk
+    stop sells it (exit_levels.trail_level, the check_exit rule), for the At-risk
     advice. None when there is no price, the trail is not armed, or it cannot
     be read. Display only."""
     if not ltp:
         return None
     try:
-        from trading.exits import trail_level
+        from trading.exit_levels import trail_level
         xcfg = exit_cfg_of(pos, cfg) if exit_cfg_of else cfg
         return trail_level(pos, ltp, cur_score, xcfg,
                            score_available=cur_score is not None,

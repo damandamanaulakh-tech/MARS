@@ -5153,7 +5153,7 @@ class TradingEngine:
 
         Only the stop loss (owner: "stop means stop loss"); target, trail,
         score decay, max-hold and the valuation target stay in the full loop.
-        Same rule as check_exit (exits.stop_hit), same sale path (_close), same
+        Same rule as check_exit (exit_levels.stop_hit), same sale path (_close), same
         evidence, plus `stop_checked_before_rescoring` on the decision. A name
         without an executable quote, or due for its intraday square-off, is
         left to the full loop exactly as before. Never raises: a fault here
@@ -5169,7 +5169,7 @@ class TradingEngine:
         trade's exit evidence, once the context is read in the same pass
         (_journal_early_stop_context). The sale's journal row is never
         rewritten. Returns (sold tickers, sale records for that line)."""
-        from .exits import stop_hit
+        from .exit_levels import stop_hit
         sold: list[str] = []
         records: list[dict] = []
         try:

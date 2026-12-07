@@ -20,7 +20,8 @@ from trading import quote_evidence as qe
 from trading.config import Config
 from trading import engine as engine_mod
 from trading.engine import TradingEngine
-from trading.exits import check_exit, stop_hit, trail_level
+from trading.exit_levels import stop_hit, trail_level
+from trading.exits import check_exit
 from trading.paper import PaperPosition, Portfolio
 
 
@@ -240,8 +241,8 @@ def test_a_fault_in_the_early_check_leaves_the_book_to_the_full_loop(eng, monkey
     def boom(*a, **k):
         raise RuntimeError("fixture fault")
     monkeypatch.setattr(engine_mod, "stop_hit", boom, raising=False)
-    import trading.exits as exits_mod
-    monkeypatch.setattr(exits_mod, "stop_hit", boom)
+    import trading.exit_levels as levels_mod
+    monkeypatch.setattr(levels_mod, "stop_hit", boom)
     out = eng.refresh()                           # must not raise
     assert "DOWN.NS" in eng.portfolio.positions   # quote expired: full loop holds it
     assert isinstance(out, dict)

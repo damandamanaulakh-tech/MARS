@@ -20,9 +20,9 @@ the stop waited for the next pass.
 
 ### Change
 
-- `exits.stop_hit(position, price, cfg)`: the stop-loss rule of `check_exit`, alone (at or below the
+- `exit_levels.stop_hit(position, price, cfg)`: the stop-loss rule of `check_exit`, alone (at or below the
   position's own stop price; no stored stop = `cfg.stop_loss_pct` from entry; off under buy-and-hold).
-  `check_exit` now calls the same helper (`_stop_rule_hit`), so the two can never disagree.
+  `check_exit` itself is unchanged (see "Sealed research inputs" below); a test compares the two.
 - `TradingEngine._stop_sweep(prices)`, called in `refresh` right after the quotes arrive and before
   the history load, only while trading is allowed: for each holding with an executable quote whose
   stop is hit, it runs `check_exit` under the usual decision evidence and sells through `_close`, as
@@ -87,7 +87,7 @@ a usage limit) found the following. All are fixed in this change.
    15:25 recovery never reuses the earlier refresh quote) are kept with probes above the stop (a
    target at 105; a price of 99). Removing the re-scoring deadline guard still fails the first.
 3. **At-risk advice ignored the trailing stop** (upheld 3/3): "no sale rule is close yet" while
-   `check_exit` already returned TRAILING_STOP. New `exits.trail_level(...)` mirrors check_exit's
+   `check_exit` already returned TRAILING_STOP. New `exit_levels.trail_level(...)` mirrors check_exit's
    trailing branch (peak, 0.6 tighten when the score fell 15+ below entry, Ocean never tightened); a
    test compares it with `check_exit` across all five segments, Ocean or not, two scores, four peaks
    and eight prices. The Positions row carries `trail_level` from the holding's own exit settings
@@ -158,3 +158,23 @@ Tests: `trading/tests/test_stop_before_rescoring_2026_12_07.py` 42; `web/tests/t
 exit, "sell it now" with markets closed, a winner near its trailing stop left out, an expired candle
 treated as tradable, the earlier-holding score accepted, the sale-page lookup removed, the trade
 evidence not updated, the 5-minute re-read restored - each fails a test.
+
+
+## Sealed research inputs (CI, 8 Dec 01:00 IST)
+
+The first push of this PR passed the application suite in CI (4,557 passed) but failed the four
+frozen-research jobs (`sizing-research` and `reentry-research`, twice each) with
+`sealed_inputs_changed; no retuning an opened holdout`. `trading/exits.py` is a sealed input of three
+frozen studies (sizing, re-entry, profit protection, 16 Nov 2026), together with `trading/fees.py`,
+`trading/calendars.py`, `trading/intraday_bars.py`, `trading/targets.py`, `trading/modes.py` and
+`requirements.txt`. Their CI replays hash those bytes, and the repair workflow forbids changing a
+sealed input: a changed input needs a new study and a new untouched holdout.
+
+The change kept `check_exit`'s behaviour, but not its bytes: `check_exit` called a new
+`_stop_rule_hit` helper, and two helpers were added to the file. So:
+
+- `trading/exits.py` is restored byte for byte;
+- the helpers moved to a new module, `trading/exit_levels.py` (`stop_hit`, `trail_level`). Each copies
+  check_exit's arithmetic, and the existing tests compare it with `check_exit` itself (four stop
+  cases; the trailing grid over five segments, Ocean or not, two scores, four peaks, eight prices);
+- no seal was re-made and no study re-run.
