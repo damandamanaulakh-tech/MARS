@@ -150,6 +150,26 @@ fixed with a test that fails on the version before:
 One finding was refuted 3/3 (a group member in another sector recording
 `sector`); the record is made exact anyway (`sector_freed`), with a test.
 
+## Fourth independent review (7 Dec), and what it changed
+
+One reviewer and three skeptics read the third-review fixes (head cfc358a). Two
+findings, both about the journal; no sale changes:
+1. when the search reached the limit and the 5% cash rule then planned sales
+   with its own allowance, `ROTATION_PLAN_CAPPED` listed those sales as
+   "already planned" and said "no further holding was considered" (upheld 3/3).
+   The line now names who planned what (`planned_before_limit`,
+   `planned_by_cash_floor_rule`), counts both allowances (`rehearsals` =
+   `rehearsals_search` + `rehearsals_cash_floor_rule`), and says the 5% rule
+   ran (`cash_floor_rule_ran`);
+2. the 5% rule can reach its limit only after the search did (it runs only when
+   the search planned nothing, and rehearses at most one sale per holding the
+   search already tried), so the wording "limit reached for the cash-floor
+   rule" alone could never appear, and the test for it could not tell the two
+   apart. The dead wording is gone; the test now checks the line's own fields,
+   and a new test shows the same book sells the same two holdings at the
+   production limit with no limit line at all.
+Three assertions fail on cfc358a and pass now.
+
 ## Tests
 
 `trading/tests/test_rotation_stands_down_2026_11_27.py` (rewritten; every

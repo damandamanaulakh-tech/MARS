@@ -553,14 +553,54 @@ def test_the_cash_floor_rule_has_its_own_rehearsal_budget(tmp_path, monkeypatch)
 
 
 def test_a_limit_reached_in_the_cash_floor_rule_is_journaled(tmp_path, monkeypatch):
+    """With no rehearsal allowed both the search and the 5% rule reach the
+    limit; nothing is sold and the line says the 5% rule ran and stopped too."""
     e = _book(tmp_path, monkeypatch, cash=20_00_000.0)
     monkeypatch.setattr(TradingEngine, "ROTATION_MAX_REHEARSALS", 0)
     before = (dict(e.portfolio.positions), e.portfolio.cash)
     assert e._rotation_exits([_pick()], NOW) == []
     _nothing_sold(e, *before)
     row = _rows(e, "ROTATION_PLAN_CAPPED")[-1]
+    assert row["cash_floor_rule_ran"] is True
     assert row["cash_floor_rule_capped"] is True
-    assert not _rows(e, "ROTATION_STOOD_DOWN")
+    assert row["planned"] == [] and row["planned_by_cash_floor_rule"] == []
+    assert "also reached its limit" in row["why"]
+
+
+def _cash_floor_book(tmp_path, monkeypatch):
+    """Cash 4% of the book (under the 5% floor), NEW.NS opens without any sale,
+    and three near-target holdings: only the 5% rule can sell anything."""
+    extra = (_pos("X1.NS", 1_000, 100.0, sector="Pharma", target=120.0),
+             _pos("X2.NS", 1_000, 100.0, sector="Pharma", target=120.0))
+    return _book(tmp_path, monkeypatch, cash=20_00_000.0, extra=extra,
+                 quotes={"X1.NS": 118.5, "X2.NS": 118.0})
+
+
+def test_the_cash_floor_rule_after_the_limit_is_named_in_the_journal(tmp_path, monkeypatch):
+    """Fourth review, 7 Dec: when the search reaches the limit and the 5% rule
+    then plans sales with its own allowance, the line names those sales as the
+    5% rule's, counts its rehearsals, and does not claim no holding was tried."""
+    e = _cash_floor_book(tmp_path, monkeypatch)
+    monkeypatch.setattr(TradingEngine, "ROTATION_MAX_REHEARSALS", 3)
+    sold = e._rotation_exits([_pick()], NOW)
+    assert sold == ["OLD.NS", "X1.NS"]
+    row = _rows(e, "ROTATION_PLAN_CAPPED")[-1]
+    assert row["planned_before_limit"] == []
+    assert row["planned_by_cash_floor_rule"] == ["OLD.NS", "X1.NS"]
+    assert row["planned"] == ["OLD.NS", "X1.NS"]
+    assert row["cash_floor_rule_ran"] is True and row["cash_floor_rule_capped"] is False
+    assert row["rehearsals_cash_floor_rule"] >= 2
+    assert row["rehearsals"] == row["rehearsals_search"] + row["rehearsals_cash_floor_rule"]
+    assert "no further holding was considered" not in row["why"]
+    assert "The 5% cash rule then ran" in row["why"] and "planned 2 sale(s)." in row["why"]
+
+
+def test_the_cash_floor_rule_sells_the_same_with_or_without_the_limit(tmp_path, monkeypatch):
+    """The same book at the production limit: the same two sales, and no
+    limit line at all (the limit changed nothing that was sold)."""
+    e = _cash_floor_book(tmp_path, monkeypatch)
+    assert e._rotation_exits([_pick()], NOW) == ["OLD.NS", "X1.NS"]
+    assert not _rows(e, "ROTATION_PLAN_CAPPED")
 
 
 def test_a_group_keeps_the_holdings_nearest_their_target(tmp_path, monkeypatch):
@@ -594,7 +634,8 @@ def test_planning_stops_at_the_rehearsal_limit_and_says_so(tmp_path, monkeypatch
     assert e._rotation_exits([_pick()], NOW) == []          # two sales needed, budget spent
     _nothing_sold(e, *before)
     row = _rows(e, "ROTATION_PLAN_CAPPED")[-1]
-    assert row["rehearsals"] == 2
+    assert row["rehearsals"] == 2 and row["rehearsals_search"] == 2
+    assert row["cash_floor_rule_ran"] is False and row["planned_before_limit"] == []
     # and no line claims that no sale would help (third review, 7 Dec)
     assert not _rows(e, "ROTATION_STOOD_DOWN")
 

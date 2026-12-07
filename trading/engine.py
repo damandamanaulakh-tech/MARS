@@ -3543,6 +3543,7 @@ class TradingEngine:
             _commit(group, result)
             progress = True
         capped_main, rehearsals_main = trials["capped"], trials["n"]
+        n_main = len(chosen)
         ran_cash_rule = False
 
         # OWNER ORDER 2026-09-10, rule (b): "for b there is simple trigger
@@ -3596,14 +3597,32 @@ class TradingEngine:
                 })
         capped_cash = ran_cash_rule and trials["capped"]
         if capped_main or capped_cash:
+            # Rule (b) only runs when the search above committed nothing, and
+            # it rehearses at most one sale per offer the search already
+            # tried, so it can reach the limit only after the search did.
+            # The line names who planned what (fourth review, 7 Dec).
+            before = [c["s"]["ticker"] for c in chosen[:n_main]]
+            after = [c["s"]["ticker"] for c in chosen[n_main:]]
+            rehearsals_cash = trials["n"] if ran_cash_rule else 0
+            why = (f"Rotation stopped its search at the limit of "
+                   f"{self.ROTATION_MAX_REHEARSALS} rehearsals of the opening loop; "
+                   f"{len(before)} sale(s) planned before the limit stand and no "
+                   f"further holding was tried in that search.")
+            if ran_cash_rule:
+                why += (f" The 5% cash rule then ran with its own allowance of "
+                        f"{self.ROTATION_MAX_REHEARSALS} rehearsals and planned "
+                        f"{len(after)} sale(s)"
+                        + (", and also reached its limit." if capped_cash else "."))
             self._journal_once_a_day("ROTATION_PLAN_CAPPED", now, {
-                "rehearsals": rehearsals_main, "planned": [c["s"]["ticker"] for c in chosen],
+                "rehearsals": rehearsals_main + rehearsals_cash,
+                "rehearsals_search": rehearsals_main,
+                "rehearsals_cash_floor_rule": rehearsals_cash,
+                "planned": before + after,
+                "planned_before_limit": before,
+                "planned_by_cash_floor_rule": after,
+                "cash_floor_rule_ran": ran_cash_rule,
                 "cash_floor_rule_capped": bool(capped_cash),
-                "why": (f"Rotation stopped planning at the limit of "
-                        f"{self.ROTATION_MAX_REHEARSALS} rehearsals of the opening loop "
-                        f"{'for the cash-floor rule' if capped_cash and not capped_main else 'for one rotation'}; "
-                        f"the sales already planned stand ({len(chosen)}), no further "
-                        f"holding was considered."),
+                "why": why,
             })
             if not chosen:
                 return []
