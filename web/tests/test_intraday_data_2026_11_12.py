@@ -88,7 +88,10 @@ def test_owner_paths_report_quote_expiry_without_debit_or_filled_order(tmp_path,
     monkeypatch.setattr(state,'portfolio',lambda:p)
     monkeypatch.setattr(state,'engine',lambda:e)
     monkeypatch.setattr(auth,'current_user',lambda r:{'role':'owner','email':'fixture'})
-    batch=qe.QuoteBatch({'AAA.NS':100.},evidence={'AAA.NS':qe.make(100.,'upstox',NOW)})
+    # Row X8 (8 Dec): the owner BUY re-prices a real-time quote more than 60 s
+    # old by the real clock before sizing, so the quote is received now; the
+    # subject here is the booking refusal raised by _open below.
+    batch=qe.QuoteBatch({'AAA.NS':100.},evidence={'AAA.NS':qe.make(100.,'upstox')})
     monkeypatch.setattr('trading.quote_router.fetch_quotes',lambda *a,**k:batch)
     monkeypatch.setattr(e,'_trading_allowed',lambda *a:True)
     def expired(*a,**k):
