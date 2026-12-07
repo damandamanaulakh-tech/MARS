@@ -57,7 +57,7 @@ def test_nonfinite_sell_never_reaches_engine(book, monkeypatch, typed, quote):
     book.positions["TEST.NS"] = position
     engine = Mock()
     monkeypatch.setattr(routes.state, "engine", lambda: engine)
-    monkeypatch.setattr(routes.state, "marks", lambda tickers: ({"TEST.NS": quote}, True))
+    monkeypatch.setattr(routes.state, "marks", lambda tickers, **_k: ({"TEST.NS": quote}, True))
 
     async def form():
         return {"price": typed}

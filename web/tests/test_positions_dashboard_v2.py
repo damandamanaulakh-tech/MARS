@@ -225,7 +225,7 @@ def test_dashboard_rotation_card(monkeypatch):
         target_price=120.0)
     p.last_scan_picks = [{"ticker": "FRESH.NS", "score": 90, "last_close": 50.0}]
     # force the live mark to 119 (99%+ progress) so rotation triggers
-    monkeypatch.setattr(state, "marks", lambda t: ({"ROT.NS": 119.0}, True))
+    monkeypatch.setattr(state, "marks", lambda t, **_k: ({"ROT.NS": 119.0}, True))
     try:
         r = _client().get("/")
         assert r.status_code == 200

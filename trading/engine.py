@@ -1547,8 +1547,10 @@ class TradingEngine:
                     skipped.append({"ticker": pick["ticker"], "reason": why})
                     continue
                 clock = datetime.utcnow()
-                if (qe.executable(live_fill_px, pick["ticker"], clock)
+                if (self._active_strategy_batch() is None
+                        and qe.executable(live_fill_px, pick["ticker"], clock)
                         and not qe.fill_fresh(live_fill_px, pick["ticker"], clock)):
+                    # (an owner strategy batch fetches each pick again itself)
                     # Row X8: this pick's price is older than 60 s - fetch the
                     # remaining picks again in one call (not one per pick).
                     self._refetch_quotes([pick["ticker"]] + [pk["ticker"] for pk in cleared],
@@ -2488,20 +2490,6 @@ class TradingEngine:
                        "Executable completed candle at booking", passed=quote_ok)
             if not quote_ok:
                 raise ValueError("intraday_quote_expired_before_booking")
-        if quote.get("source") == "upstox":
-            # Row X8: the final booking boundary - a real-time price at most
-            # 60 s old by its receipt time (a wait for the book lock behind a
-            # save can age it). The caller skips the buy.
-            fresh = qe.evidence_fill_fresh(quote, pick["ticker"], datetime.utcnow())
-            if pick.get("decision"):
-                de.put(pick["decision"], "quote_age_final",
-                       qe.observation(qe.QuoteBatch({pick["ticker"]: quote.get("price")},
-                                                    evidence={pick["ticker"]: quote}),
-                                      pick["ticker"], datetime.utcnow()),
-                       f"Real-time price at most {qe.FILL_MAX_AGE_SECONDS} s old at booking",
-                       passed=fresh)
-            if not fresh:
-                raise ValueError("quote_stale_before_booking")
         notional = qty * fill_price
         cost_basis = fees.new_basis(qty, fill_price, cfg.mode, now, pick["ticker"], sector=cfg.sector_map.get(pick["ticker"], ""))
         buy_cost = cost_basis["orders"][0]["fee"]["total"]
@@ -2532,6 +2520,22 @@ class TradingEngine:
             pick.setdefault("decision", de.new(pick["ticker"], cfg.mode,
                             "ocean" if pick.get("ocean") else "scan", now, pick.get("history")))
             self._strategy_batch_decision(pick["decision"])
+        quote = pick.get("quote_evidence") or {}
+        if quote.get("source") == "upstox":
+            # Row X8: the final booking boundary - a real-time price at most
+            # 60 s old by its receipt time (a wait for the book lock behind a
+            # save can age it). The caller skips the buy. After the strategy
+            # batch's own request-bound check, which names its refusal first.
+            fresh = qe.evidence_fill_fresh(quote, pick["ticker"], datetime.utcnow())
+            if pick.get("decision"):
+                de.put(pick["decision"], "quote_age_final",
+                       qe.observation(qe.QuoteBatch({pick["ticker"]: quote.get("price")},
+                                                    evidence={pick["ticker"]: quote}),
+                                      pick["ticker"], datetime.utcnow()),
+                       f"Real-time price at most {qe.FILL_MAX_AGE_SECONDS} s old at booking",
+                       passed=fresh)
+            if not fresh:
+                raise ValueError("quote_stale_before_booking")
         decision = copy.deepcopy(pick.get("decision") or de.new(pick["ticker"], cfg.mode, pick.get("entry_path", "direct"), now, pick.get("history")))
         decision.setdefault("market_context", ci.unavailable(pick["ticker"], now))
         de.put(decision, "entry_deadline_final", ir.utc(now).isoformat(), "Before intraday square-off deadline", passed=True,

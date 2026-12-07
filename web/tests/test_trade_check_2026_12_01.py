@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import html
 from copy import deepcopy
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -36,6 +36,11 @@ def eng(tmp_path, monkeypatch):
     # the fixture's clock is NOW, so the session test reads NOW too.
     import trading.engine as engine_mod
     monkeypatch.setattr(engine_mod.ir, "in_session", lambda *a, **k: True)
+    # Row X8 (8 Dec): a sale refuses a real-time price more than 60 s old by
+    # the engine's clock. These records are booked at NOW, so the engine's
+    # clock is NOW too (it read the real date, weeks after these quotes).
+    from trading.tests.test_completed_intraday_2026_11_12 import freeze_engine
+    freeze_engine(monkeypatch, NOW)
     return e
 
 
@@ -262,7 +267,14 @@ def test_the_rotation_records_the_engine_writes_read_true(tmp_path, monkeypatch,
 
 
 def test_a_stale_or_unproven_exit_quote_reads_check(eng):
-    old = _sell_by_rule(eng, _open(eng, "OLDQ.NS"), 94., age_s=erc.STALE_QUOTE_S + 60)
+    # Row X8 (8 Dec): the engine no longer books a sale on a real-time price
+    # more than 60 s old, but trades booked before it carry such quotes. The
+    # sale is made on a fresh quote and its record is then aged, exactly as an
+    # older record would read (the delayed-candle test below does the same).
+    old = _sell_by_rule(eng, _open(eng, "OLDQ.NS"), 94.)
+    q = old.trade_evidence["exit"]["quote"]
+    q["received_at"] = (NOW - timedelta(seconds=erc.STALE_QUOTE_S + 60)).replace(tzinfo=timezone.utc).isoformat()
+    q["receipt_age_seconds"] = erc.STALE_QUOTE_S + 60
     r = erc.check_trade(old)
     assert r["verdict"] == erc.CHECK and any("minutes old" in n for n in r["notes"])
     fresh = _sell_by_rule(eng, _open(eng, "NEWQ.NS"), 94., age_s=30)

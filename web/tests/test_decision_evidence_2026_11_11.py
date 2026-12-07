@@ -200,7 +200,7 @@ def test_status_never_calls_expired_or_unknown_token_connected(book, monkeypatch
 def test_blank_owner_sell_does_not_claim_fallback_is_live(book, monkeypatch, source):
     e, client = book
     batch = qe.QuoteBatch({'AAA.NS':101.}, evidence={'AAA.NS':qe.make(101., source)})
-    monkeypatch.setattr(state, 'marks', lambda tickers: (batch, False))
+    monkeypatch.setattr(state, 'marks', lambda tickers, **_k: (batch, False))
     before = e.portfolio.cash
     reply = client.post('/positions/AAA.NS/sell', data={'price':''}, follow_redirects=False)
     assert reply.status_code == 303 and 'need_price' in reply.headers['location']
