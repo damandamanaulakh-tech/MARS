@@ -255,6 +255,15 @@ def start_if_enabled() -> None:
             day_of_week="mon-fri", hour="9-15", minute=f"*/{_mins}",
             id="session_refresh", replace_existing=True,
         )
+        # Row S13 (owner 8 Dec, "Add 15:20 check"): with no booking after
+        # 15:30:00, the 15:30 check can only record - one more stop/target
+        # check before the close, ahead of the 15:25 intraday square-off.
+        if 20 % _mins:                      # not already a slot of the job above
+            _SCHED.add_job(
+                _session_refresh, "cron",
+                day_of_week="mon-fri", hour=15, minute=20,
+                id="session_refresh_1520", replace_existing=True,
+            )
         # Node 10: nightly register precompute over the full store — after
         # the close and the 15:35 refresh, when the box is otherwise idle.
         _SCHED.add_job(

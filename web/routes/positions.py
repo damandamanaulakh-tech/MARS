@@ -884,6 +884,8 @@ def _owner_close(p, eng, ticker, price, reason, decision_of, now, expect_qty=Non
                 return "already_sold", "sold by another check before this one"
             if why.startswith("quote_stale"):
                 return "no_fresh_price", why
+            if why.startswith("market_closed_at_booking"):
+                return "market_closed", why             # row S13
             return "left_open", why
     return "closed", None
 
@@ -1011,6 +1013,8 @@ def _sell_one(ticker: str, typed: str, shown: str = ""):
         # applied. Not necessarily a split. (A sale and re-buy of the same
         # quantity is not seen here - the form carries the ticker, not the trade.)
         return RedirectResponse(f"/positions?error=qty_changed&t={quote(ticker)}", status_code=303)
+    if outcome == "market_closed":
+        return market_gate.blocked_redirect("/positions", "after_close")     # row S13
     if outcome == "already_sold":
         return RedirectResponse(f"/positions?error=already_sold&t={quote(ticker)}", status_code=303)
     if outcome == "no_fresh_price":
@@ -1049,8 +1053,10 @@ def _owner_sell_many(p, eng, tickers, reason, put_owner_gate):
     journal line and saves. Returns (closed, already_sold, no_price, left_open)."""
     closed, already_sold, no_price, left_open = [], [], [], []
     prices, _live = state.marks(tickers, max_age=_OWNER_FILL_MAX_AGE)   # row X8
+    market_closed = False
     for t in tickers:
-        if market_gate.trading_blocked(state.cfg()):
+        if market_closed or market_gate.trading_blocked(state.cfg()):
+            market_closed = True
             left_open.append(f"{t}: market closed before it was reached")
             continue
         px = prices.get(t)
@@ -1078,6 +1084,9 @@ def _owner_sell_many(p, eng, tickers, reason, put_owner_gate):
             already_sold.append(t)
         elif outcome == "no_fresh_price":
             no_price.append(t)          # row X8: price over 60 s old - left open
+        elif outcome == "market_closed":
+            market_closed = True        # row S13: the close came at this name's booking
+            left_open.append(f"{t}: market closed before it was reached")
         else:
             left_open.append(f"{t}: {why}")
     return closed, already_sold, no_price, left_open

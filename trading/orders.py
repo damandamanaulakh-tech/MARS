@@ -126,9 +126,15 @@ def _fill(engine, o: dict, price: float, now: datetime) -> None:
     # AUDIT S-6: held under the shared mode lock so a fill never interleaves
     # with a scan pass (it reads cash and the book the pass is changing).
     # Since F-17 the fill itself no longer flips cfg.mode.
-    from .modes import holding_mode_lock
-    with holding_mode_lock():
-        _fill_locked(engine, o, price, now)
+    from .modes import MODE_LOCK_WAIT_S, ModeBusy, holding_mode_lock
+    try:
+        # Row S13 review of the map (M3): bounded, so a check that waits behind
+        # a whole rotation never stalls its scheduler job (the next 30-minute
+        # check would be skipped); the order stays open for the next check.
+        with holding_mode_lock(timeout=MODE_LOCK_WAIT_S):
+            _fill_locked(engine, o, price, now)
+    except ModeBusy:
+        o["note"] = "a scan is running; tried again at the next check"
 
 
 def _fill_locked(engine, o: dict, price: float, now: datetime) -> None:
@@ -149,6 +155,15 @@ def _fill_locked(engine, o: dict, price: float, now: datetime) -> None:
     if o.get("status", "open") != "open":
         # Row S12: another check filled, cancelled or expired it while this
         # one waited for the mode lock. Nothing to do; never overwrite it.
+        return
+    if _past_day_validity(o, datetime.utcnow()):
+        # Row S13 (owner 8 Dec, "Expire at 15:25"): a day order placed today
+        # before 15:25 never fills after 15:25 - even when the 15:25 expiry
+        # waited behind a running scan.
+        o["status"], o["note"] = "expired", "day validity over (15:25)"
+        _journal(p, {"ts": datetime.utcnow().isoformat(), "action": "OWNER_ORDER_EXPIRED",
+                     "ticker": o["ticker"], "order_id": o["id"],
+                     "why": f"Limit ₹{o['limit_price']:.2f}: day validity ended at 15:25 before it could fill."})
         return
     if p.entry_block_reason():
         o["note"] = p.entry_block_reason()
@@ -246,7 +261,7 @@ def _fill_locked(engine, o: dict, price: float, now: datetime) -> None:
                        gate.get("threshold"), state="failed", reason=o["note"])
                 de.journal_decision(p, decision, "waiting", o["note"])
                 return
-            if not str(exc).startswith(("intraday_", "costs_", "portfolio_save_", "quote_stale")):
+            if not str(exc).startswith(("intraday_", "costs_", "portfolio_save_", "quote_stale", "market_closed_at_booking")):
                 raise
             o["note"] = str(exc)
             de.put(decision, "portfolio_save" if o["note"].startswith("portfolio_save_") else "entry_data_final",
@@ -326,6 +341,20 @@ def process_open_orders(engine, now: datetime = None) -> list:
     if actions or observed:
         p.save()
     return actions
+
+
+def _past_day_validity(o: dict, now: datetime) -> bool:
+    """Row S13: placed today (IST) before 15:25 and it is now 15:25 or later."""
+    from zoneinfo import ZoneInfo
+    from .intraday_recovery import utc
+    ist = ZoneInfo("Asia/Kolkata")
+    try:
+        placed = utc(datetime.fromisoformat(str(o.get("placed") or ""))).astimezone(ist)
+    except (TypeError, ValueError):
+        return False
+    clock = utc(now).astimezone(ist)
+    cutoff = clock.replace(hour=15, minute=25, second=0, microsecond=0)
+    return placed.date() == clock.date() and placed < cutoff <= clock
 
 
 def expire_day_orders(p, now: datetime = None) -> int:

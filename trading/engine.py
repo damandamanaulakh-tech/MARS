@@ -1537,7 +1537,15 @@ class TradingEngine:
         if rotated_out:
             cleared = [pk for pk in cleared if pk["ticker"] not in rotated_out]
 
+        market_closed_mid_pass = False      # row S13
         for pick in cleared:
+            if market_closed_mid_pass or not self._trading_allowed(datetime.utcnow()):
+                # Row S13: the market closed during this pass - no pick is
+                # re-fetched, sized or booked; the next session's scan rescores.
+                market_closed_mid_pass = True
+                skipped.append({"ticker": pick["ticker"], "reason": "market_closed_at_booking",
+                                "category": self._loss_halt_category(pick, cfg)})
+                continue
             with de.capture(pick["decision"]):
                 if not ir.auto_entry_allowed(cfg.mode, datetime.utcnow(), cfg):
                     skipped.append({"ticker": pick["ticker"], "reason": "intraday_entry_deadline"})
@@ -1582,6 +1590,13 @@ class TradingEngine:
                 try:
                     self._open(pick, qty, fill, entry_now, initial_stop=initial_stop)
                 except ValueError as exc:
+                    if str(exc).startswith("market_closed_at_booking"):
+                        # Row S13: the close came during this pass - no later
+                        # pick books either; the next session's scan rescores.
+                        skipped.append({"ticker": pick["ticker"], "reason": "market_closed_at_booking",
+                                        "category": self._loss_halt_category(pick, cfg)})
+                        market_closed_mid_pass = True
+                        continue
                     if str(exc).startswith(("intraday_", "costs_", "portfolio_save_", "category_budget_", "strategy_batch_", "quote_stale")):
                         skipped.append({"ticker": pick["ticker"], "reason": str(exc),
                                         "category": self._loss_halt_category(pick, cfg)})
@@ -1604,7 +1619,7 @@ class TradingEngine:
             return ScanResult(ts=now, ranked=ranked, picks=picks, opened=opened, skipped=skipped)
 
         self.portfolio.last_scan = now.isoformat()
-        if self._trading_allowed(now):
+        if self._trading_allowed(now) and not market_closed_mid_pass:
             self.portfolio.last_scan_live = now.isoformat()
 
         def _candle_label(tkr: str) -> str:
@@ -2311,7 +2326,7 @@ class TradingEngine:
                 except ValueError as exc:
                     if str(exc).startswith("position_gone"):
                         continue        # row S12: the owner sold it meanwhile
-                    if not str(exc).startswith("quote_stale"):
+                    if not self._held_for_later(exc):
                         raise
                     de.journal_exit(self.portfolio, decision, "held", str(exc))
                     continue
@@ -2383,6 +2398,10 @@ class TradingEngine:
                     with self.portfolio._lock:
                         if self.portfolio.positions.get(ticker) is not pos:
                             continue    # row S12: the owner sold it before the book was free
+                        if not self._trading_allowed(datetime.utcnow()):
+                            self._journal_once_a_day("PYRAMID_HELD_MARKET_CLOSED", now, {
+                                "why": "A pyramid add reached its booking after the 15:30 close; nothing booked (row S13)."})
+                            continue    # row S13
                         if not qe.fill_fresh(prices, ticker, datetime.utcnow()):
                             continue    # row X8: aged past 60 s waiting for the book
                         if self.portfolio.entry_block_reason():
@@ -2457,6 +2476,9 @@ class TradingEngine:
                 except ValueError as exc:
                     if str(exc).startswith("position_gone"):
                         continue        # row S12
+                    if str(exc).startswith("market_closed_at_booking"):
+                        de.journal_exit(self.portfolio, decision, "held", str(exc))
+                        break           # row S13: the rest waits; the new day resets (owner 8 Dec)
                     if not str(exc).startswith("quote_stale"):
                         raise
                     de.journal_exit(self.portfolio, decision, "held", str(exc))
@@ -2590,6 +2612,10 @@ class TradingEngine:
                        passed=fresh)
             if not fresh:
                 raise ValueError("quote_stale_before_booking")
+        if cfg.mode != "intraday":
+            # Row S13: market hours re-checked at the booking itself (intraday
+            # has its own 15:25 deadline above). Before anything is written.
+            self._booking_check(pick["ticker"], "BUY", "entry", now)
         decision = copy.deepcopy(pick.get("decision") or de.new(pick["ticker"], cfg.mode, pick.get("entry_path", "direct"), now, pick.get("history")))
         decision.setdefault("market_context", ci.unavailable(pick["ticker"], now))
         de.put(decision, "entry_deadline_final", ir.utc(now).isoformat(), "Before intraday square-off deadline", passed=True,
@@ -3360,10 +3386,12 @@ class TradingEngine:
                     except ValueError as exc:
                         if str(exc).startswith("position_gone"):
                             continue    # row S12: sold by the owner meanwhile
-                        if not str(exc).startswith("quote_stale"):
+                        if not self._held_for_later(exc):
                             raise
                         entry["action"] = "DANGER_EXIT_HALF_WAITING"
-                        entry["why"] += " (price older than 60 s at booking: waits for the next check)"
+                        entry["why"] += (" (market closed at booking: waits for the next session)"
+                                         if str(exc).startswith("market_closed") else
+                                         " (price older than 60 s at booking: waits for the next check)")
             self.portfolio.decision_journal.append(entry)
             if entry.get("action") == "DANGER_EXIT_HALF_WAITING":
                 continue        # row X8: not done - the next check retries it
@@ -3864,7 +3892,7 @@ class TradingEngine:
                 for c in members:
                     self._rotation_sell(c, live, datetime.utcnow(), fresh, min_prog, cash_floor, rotated)
             except ValueError as exc:
-                if not str(exc).startswith(("quote_stale", "position_gone")):
+                if not self._held_for_later(exc):
                     raise
                 log.warning("rotation sale held: %s", exc)
                 break
@@ -4384,6 +4412,7 @@ class TradingEngine:
         pos = self.portfolio.positions[ticker]
         if pos.mode == "intraday" and not ir.in_session(datetime.utcnow()):
             raise ValueError("intraday_market_closed")
+        self._booking_check(ticker, "SELL_PARTIAL", reason[:40], now)       # row S13
         if pos.qty <= 1:
             self._close(ticker, raw_price, reason, now)
             return
@@ -4445,6 +4474,7 @@ class TradingEngine:
         if (getattr(self.portfolio.positions[ticker], "mode", "") == "intraday"
                 and not ir.in_session(datetime.utcnow())):
             raise ValueError("intraday_market_closed")
+        self._booking_check(ticker, "SELL", reason, now)                    # row S13
         pos = self.portfolio.positions[ticker]
         close_evidence = copy.deepcopy(getattr(pos, "intraday_close", {}) or {})
         if close_evidence:
@@ -4758,8 +4788,12 @@ class TradingEngine:
 
     def _market_state(self, now: Optional[datetime] = None) -> str:
         """market_state() on the engine's clock — see _ist(). A journal line
-        that names the wrong session is the lying-screen class."""
-        return market_state(self._ist(now))
+        that names the wrong session is the lying-screen class. Row S13: the
+        15:30 minute after 15:30:00 reads "after_close"."""
+        state = market_state(self._ist(now))
+        if state == "open" and not ir.in_session(now if now is not None else datetime.utcnow()):
+            return "after_close"
+        return state
 
     def _trading_allowed(self, now: Optional[datetime] = None) -> bool:
         """Can a position be opened or closed RIGHT NOW?
@@ -4771,7 +4805,46 @@ class TradingEngine:
         """
         if not bool(getattr(self.cfg, "market_hours_only", True)):
             return True
-        return is_market_open(self._ist(now))
+        # Row S13 (EXR-13): the shared calendar has minute precision and reads
+        # the whole 15:30 minute as open (a DABUR sale booked at 15:30:25);
+        # the session ends at 15:30:00 to the second, as intraday recovery
+        # already reads it.
+        clock = now if now is not None else datetime.utcnow()
+        return is_market_open(self._ist(clock)) and ir.in_session(clock)
+
+    def _held_for_later(self, exc) -> bool:
+        """Row S13: a booking refused for a reason the next check retries -
+        an old price (X8), a holding the owner sold meanwhile (S12), or the
+        market closing before the booking (S13). The pass goes on."""
+        return str(exc).startswith(("quote_stale", "intraday_quote_expired",
+                                    "position_gone", "market_closed_at_booking"))
+
+    def _booking_check(self, ticker: str, side: str, rule: str, decided_at=None) -> None:
+        """Row S13 (owner "OK": re-check market hours right before every buy
+        and sale; anything not done by 15:30 waits for the next session and is
+        journaled). Called at the booking itself, after every slow step (quote
+        fetches, lock waits, saves). One MARKET_CLOSED_AT_BOOKING line per
+        holding, side and day; raises ValueError("market_closed_at_booking")."""
+        clock = datetime.utcnow()
+        if self._trading_allowed(clock):
+            return
+        day = self._ist(clock).date().isoformat()
+        seen = getattr(self, "_mcab_seen", None)
+        if seen is None or seen.get("day") != day:
+            seen = self._mcab_seen = {"day": day, "keys": set()}
+        key = (ticker, side)
+        if key not in seen["keys"]:
+            seen["keys"].add(key)
+            ist = self._ist(clock)
+            self.portfolio.decision_journal.append({
+                "ts": clock.isoformat(), "action": "MARKET_CLOSED_AT_BOOKING",
+                "ticker": ticker, "side": side, "rule": rule,
+                "decided_at": decided_at.isoformat() if hasattr(decided_at, "isoformat") else decided_at,
+                "checked_at": clock.isoformat(), "market_state": self._market_state(clock),
+                "why": (f"{side} {ticker} reached its booking at {ist:%H:%M:%S} IST, after the "
+                        f"15:30 close - nothing booked. It waits for the next session (09:15 IST)."),
+            })
+        raise ValueError("market_closed_at_booking")
 
     def _measured_kelly(self, now: datetime):
         """The measured-Kelly reading for this scan, or None when switched off.
@@ -5494,7 +5567,7 @@ class TradingEngine:
                         with de.capture(decision):
                             self._close(ticker, price, reason, clock)
                     except ValueError as exc:
-                        if not str(exc).startswith(("quote_stale", "intraday_quote_expired", "position_gone")):
+                        if not self._held_for_later(exc):
                             raise
                         continue   # the full loop re-fetches and decides (row X8)
                     sold.append(ticker)
@@ -5794,6 +5867,9 @@ class TradingEngine:
                 except ValueError as exc:
                     if str(exc).startswith("position_gone"):
                         continue        # row S12
+                    if str(exc).startswith("market_closed_at_booking"):
+                        de.journal_exit(p, decision, "held", str(exc))
+                        break           # row S13: the pending cut finishes next session
                     if not str(exc).startswith("quote_stale"):   # row X8
                         raise
                     de.journal_exit(p, decision, "held", str(exc))

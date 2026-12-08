@@ -1102,13 +1102,19 @@ def owner_buy(request: Request, ticker: str = Form(...),
                 gate = decision.get("gates", {}).get("category_budget_final", {})
                 return refuse(str(exc), "category_budget_final",
                               gate.get("value"), gate.get("threshold"))
+            if str(exc).startswith("market_closed_at_booking"):
+                # Row S13: the close came while this buy waited (price fetch,
+                # the book); nothing was bought.
+                return market_gate.blocked_redirect("/scan", "after_close")
             if str(exc).startswith(("intraday_", "costs_", "portfolio_save_", "quote_stale")):
                 return refuse(str(exc), "portfolio_save" if str(exc).startswith("portfolio_save_") else "entry_data_final", unavailable=True)
             raise
         # AUDIT FIX A4 (2026-08-09): an owner's deliberate pick is never
         # auto-sold by score decay (check_exit skips SCORE_DECAY for this
         # tag). Stop/target/trail/max-hold still protect it.
-        p.positions[tkr].tags.append("owner_pick")
+        held_now = p.positions.get(tkr)
+        if held_now is not None:          # row S12: the owner may have sold it already
+            held_now.tags.append("owner_pick")
         from trading.orders import apply_custom_levels
         note = apply_custom_levels(p.positions[tkr], stop, target, portfolio=p, now=fill_now)
         if note:
