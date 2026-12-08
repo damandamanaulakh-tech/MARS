@@ -108,8 +108,9 @@ pinned by a test:
    stayed on the decision): the decision now always takes the fresh quote.
 3. **A failed re-fetch was repeated for every later name of the pass** (one full-book call per name
    during a provider outage): a name a re-fetch could not freshen in the last 30 s is not fetched again.
-4. **A partial re-fetch overwrote a kept old price's evidence with 'unavailable'**: only names that
-   come back priced replace their quote and evidence together.
+4. **A partial re-fetch could overwrite a kept old price's evidence with 'unavailable'** (raised, then
+   refuted by both skeptics for the router's actual output; kept as a safe tidy-up): only names that come
+   back priced replace their quote and evidence together.
 5. **Owner BUY refused at booking without a re-fetch, and the Scan page then said "Scan failed"**: the
    button fetches the price again once the book is free, before sizing. With no fresh price it says
    "the price was more than 60 seconds old ... tap BUY again".
@@ -124,4 +125,9 @@ Accepted as the owner's rule, not changed:
 - **A failed re-fetch in the exit loop skips that name's check this pass**, so its peak is not moved by
   the old price. It moves on the next check with a fresh one.
 - **The drawdown ladder's eligible names are those with a fresh price**, as they already were those
-  with an executable one. A name without one is passed over this check.
+  with an executable one. A name without one is passed over this check. (Raised as a finding and refuted
+  by both skeptics.)
+- **A buy whose price ages past 60 s after the pre-check** (the gap between the opening loop's re-fetch
+  and the booking, or a resting limit order waiting for the book) is skipped at the booking guard
+  without another re-fetch. That is the owner's rule for a buy; a limit order stays open and is tried
+  again on the next check.
