@@ -131,3 +131,16 @@ Accepted as the owner's rule, not changed:
   and the booking, or a resting limit order waiting for the book) is skipped at the booking guard
   without another re-fetch. That is the owner's rule for a buy; a limit order stays open and is tried
   again on the next check.
+
+## Deployment
+
+PR #252 was squash-merged on 8 Dec 2026 at 19:44 IST, on the owner's "ship X8 once all 12 checks
+pass".
+- Before the merge: all twelve CI checks were green on 44d164f, the live book's last save was
+  confirmed (16:50 IST, after the evening jobs), nothing was pending, and the rotation was complete.
+- Main and deployed revision: a4e2e06a6756c64fe2abf852834e27dcfc9eef43.
+- `/healthz` at 19:45 IST: `build_commit` a4e2e06, book save confirmed 19:45:31 IST, `write_error`
+  None, `entry_block_reason` None, `pending_exports` 0, `db.book_doc` 11.02 MiB of 16.
+- Runtime proof still owed: a held line or a re-fetched fill carrying `quote_older_than_60s` or a fresh
+  receipt on the live journal.
+
