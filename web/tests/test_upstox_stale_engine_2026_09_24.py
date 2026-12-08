@@ -115,8 +115,11 @@ def engine_with_dead_token():
 
 
 def _connect(c: TestClient):
-    c.get("/upstox/login", follow_redirects=False)
-    return c.get("/upstox/callback?code=abc", follow_redirects=False)
+    # Row S35: the callback carries the state the login put in the dialog URL.
+    from urllib.parse import parse_qs, urlparse
+    loc = c.get("/upstox/login", follow_redirects=False).headers["location"]
+    st = parse_qs(urlparse(loc).query)["state"][0]
+    return c.get(f"/upstox/callback?code=abc&state={st}", follow_redirects=False)
 
 
 def _journal_actions(n: int = 6) -> list:

@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import logging
 import os
+import hmac
 import secrets
+import time
 from datetime import datetime
 from typing import Optional
 
@@ -90,6 +92,14 @@ CONNECT_NOTICES = {
     "state_mismatch": ("error",
         "The login came back with a different security state than this browser "
         "started with (two login tabs open?). Start Connect again from here."),
+    "state_missing": ("error",
+        "The login came back without the security state this browser started "
+        "with, so it was refused and the current Upstox connection was left as "
+        "it was. Start Connect again from here."),
+    "state_expired": ("error",
+        "The login took longer than 5 minutes from Connect to the return, so "
+        "it was refused and the current Upstox connection was left as it was. "
+        "Start Connect again from here."),
     "no_code": ("error",
         "Upstox sent the browser back without a login code — the login was "
         "cancelled or declined on Upstox's side."),
@@ -131,6 +141,17 @@ def _journal_connect_failed(reason: str, detail: str) -> None:
         log.exception("could not journal UPSTOX_CONNECT_FAILED")
 
 
+#: Row S35 (owner 3 Dec: "5 minutes"): the longest a login may take from
+#: Connect to Upstox's return.
+OAUTH_STATE_MAX_AGE_S = 300
+
+
+def _clock() -> float:
+    """Wall-clock seconds for the login state's age (own name so a test can
+    move it without moving the session cookie's signer)."""
+    return time.time()
+
+
 @router.get("/upstox/login")
 def login(request: Request):
     """Redirect the user to Upstox's authorization dialog."""
@@ -143,8 +164,11 @@ def login(request: Request):
         return RedirectResponse("/?upstox_error=config_missing", status_code=303)
 
     # CSRF protection: store a random state in the session, verify on callback
+    # (row S35: with the time it was issued - the callback refuses one older
+    # than OAUTH_STATE_MAX_AGE_S)
     state = secrets.token_urlsafe(16)
     request.session["upstox_oauth_state"] = state
+    request.session["upstox_oauth_state_at"] = _clock()
     # 2026-09-26 (owner screenshot: raw Upstox JSON "UDAPI100016 Invalid
     # Credentials" on api-v2.upstox.com, nothing readable anywhere in the
     # app): ask Upstox first, from here, whether it accepts this app at all.
@@ -189,12 +213,33 @@ def callback(
             f"/?upstox_error={error or 'no_code'}", status_code=303,
         )
 
-    # CSRF check
+    # CSRF check. Row S35 (goal R05, owner "OK" + 3 Dec "5 minutes"): the
+    # state must be present on BOTH sides, match, and be at most 5 minutes
+    # old; it is used once (popped). Before, a missing state on either side
+    # went on to the token exchange and replaced the broker connection. A
+    # refused callback changes nothing.
     expected_state = request.session.pop("upstox_oauth_state", None)
-    if state and expected_state and state != expected_state:
+    issued_at = request.session.pop("upstox_oauth_state_at", None)
+    if not state or not expected_state:
+        log.warning("Upstox callback without state (callback %s, session %s)",
+                    bool(state), bool(expected_state))
+        _journal_connect_failed("state_missing", "OAuth state missing on the "
+                                + ("callback" if not state else "session") + " side")
+        return RedirectResponse("/?upstox_error=state_missing", status_code=303)
+    if not hmac.compare_digest(str(state), str(expected_state)):
         log.warning("Upstox callback state mismatch")
         _journal_connect_failed("state_mismatch", "OAuth state did not match")
         return RedirectResponse("/?upstox_error=state_mismatch", status_code=303)
+    try:
+        age = _clock() - float(issued_at)
+    except (TypeError, ValueError):
+        age = None
+    if age is None or age < 0 or age > OAUTH_STATE_MAX_AGE_S:
+        log.warning("Upstox callback state expired (age %s s)", age)
+        _journal_connect_failed("state_expired",
+                                f"OAuth state {'of unknown age' if age is None else f'{age:.0f} s old'}; "
+                                f"limit {OAUTH_STATE_MAX_AGE_S} s")
+        return RedirectResponse("/?upstox_error=state_expired", status_code=303)
 
     try:
         client = UpstoxClient.from_env()
