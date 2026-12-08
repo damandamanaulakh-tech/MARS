@@ -274,12 +274,37 @@ def test_intraday_limit_fills_before_cutoff_but_waits_after_it(book, monkeypatch
     clock[0] = DUE if late else ENTRY
     actions = orders.process_open_orders(e)
     if late:
-        assert actions == [] and order["status"] == "open"
-        assert "intraday_entry_deadline" in order["note"]
+        # 2026-12-08 (row S13, owner "Expire at 15:25"): a day order placed at
+        # 09:20 is EXPIRED at 15:25 - it used to stay open with the intraday
+        # note until the 15:25 expiry job reached it. Still no fill, no cash
+        # moved. The intraday deadline itself is pinned by the next test.
+        assert actions == [order["id"]] and order["status"] == "expired"
+        assert any(j.get("action") == "OWNER_ORDER_EXPIRED" and j.get("order_id") == order["id"]
+                   for j in e.portfolio.decision_journal)
         assert "LIMIT.NS" not in e.portfolio.positions and e.portfolio.cash == cash
     else:
         assert actions == [order["id"]] and order["status"] == "filled"
         assert e.portfolio.positions["LIMIT.NS"].mode == "intraday"
+
+
+def test_an_intraday_limit_placed_after_15_25_waits_on_the_intraday_deadline(book, monkeypatch):
+    """Row S13 kept this guard reachable: an intraday limit placed after 15:25
+    (the session is open to 15:30) is not a day order past its validity, so the
+    intraday entry deadline is what holds it - open, noted, nothing bought."""
+    from trading import orders
+    import trading.engine as engine_module
+    e, clock = book
+    placed = DUE + timedelta(seconds=30)                    # 15:25:30 IST
+    clock[0] = placed
+    monkeypatch.setattr(orders, "datetime", engine_module.datetime)
+    order = orders.place_limit(e.portfolio, ticker="LIMIT.NS", limit_price=101.,
+                               qty=10, mode="intraday", now=placed)
+    cash = e.portfolio.cash
+    monkeypatch.setattr("trading.quote_router.fetch_quotes", lambda *a, **k: {"LIMIT.NS": 100.})
+    clock[0] = DUE + timedelta(minutes=1)                   # 15:26 IST
+    assert orders.process_open_orders(e) == []
+    assert order["status"] == "open" and "intraday_entry_deadline" in order["note"]
+    assert "LIMIT.NS" not in e.portfolio.positions and e.portfolio.cash == cash
 
 
 def test_limit_quote_crossing_cutoff_cannot_open(book, monkeypatch):
@@ -294,8 +319,12 @@ def test_limit_quote_crossing_cutoff_cannot_open(book, monkeypatch):
         clock[0] = DUE+timedelta(seconds=1)
         return {"LIMIT.NS": 100.}
     monkeypatch.setattr("trading.quote_router.fetch_quotes", delayed)
-    assert orders.process_open_orders(e) == []
+    order = e.portfolio.pending_orders[-1]
+    acted = orders.process_open_orders(e)
     assert "LIMIT.NS" not in e.portfolio.positions
+    # 2026-12-08 (row S13, owner "Expire at 15:25"): the quote landed after
+    # 15:25, so the day order is expired rather than left open - never filled.
+    assert order["status"] == "expired" and acted == [order["id"]]
 
 
 def test_reopening_same_ticker_gets_a_new_deadline(book):

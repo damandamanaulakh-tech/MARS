@@ -223,3 +223,37 @@ def test_the_15_20_exit_check_is_registered(monkeypatch):
     assert kw["hour"] == 15 and kw["minute"] == 20 and kw["day_of_week"] == "mon-fri"
     assert jobs["session_refresh"][2]["minute"] == "*/30"
     monkeypatch.setattr(scheduler, "_SCHED", None)
+
+
+def test_a_scan_crossing_15_30_books_no_pick_and_is_not_counted_live(tmp_path, monkeypatch):
+    """The scan's pass checked the clock once, before quote fetches, rotation and
+    sizing. Now the booking loop re-checks it at its top: once the close passes,
+    no pick is re-fetched, sized or booked, each is skipped with the reason, and
+    the scan does not count as an in-hours (live) scan - so the boot catch-up
+    and the next session rescore it."""
+    from trading.tests.test_audit_s4_s9_2026_10_02 import _scan_engine
+    e = _scan_engine(tmp_path, monkeypatch, event=None)
+    e.cfg.category_budgets_enabled = False
+    e.portfolio.cash = 50_00_000.0                 # room for the pick; no rotation needed
+    open_ = {"v": True}
+    monkeypatch.setattr(e, "_trading_allowed", lambda now=None: open_["v"])
+    real = e._rotation_exits
+
+    def close_after_rotation(picks, now, **k):
+        out = real(picks, now, **k)
+        open_["v"] = False                          # the close passes right before booking
+        return out
+    monkeypatch.setattr(e, "_rotation_exits", close_after_rotation)
+    before_live = e.portfolio.last_scan_live
+    res = e.scan()
+    assert res.opened == []
+    assert "UPP.NS" not in e.portfolio.positions
+    held = [s for s in res.skipped if s.get("ticker") == "UPP.NS"]
+    assert held and held[-1]["reason"] == "market_closed_at_booking"
+    assert e.portfolio.last_scan_live == before_live
+
+    # the same scan inside the session buys the pick (the test is not vacuous)
+    open_["v"] = True
+    monkeypatch.setattr(e, "_rotation_exits", real)
+    res2 = e.scan()
+    assert "UPP.NS" in res2.opened

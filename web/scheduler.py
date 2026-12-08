@@ -1065,9 +1065,11 @@ def _check_pending_orders(where: str) -> None:
     from . import state
     try:
         from trading.orders import process_open_orders
-        filled = process_open_orders(state.engine())
-        if filled:
-            log.info("[orders:%s] filled: %s", where, ", ".join(filled))
+        acted = process_open_orders(state.engine())
+        if acted:
+            # Row S13: an order past its 15:25 day validity is expired here too,
+            # so the list is "filled or expired", not "filled".
+            log.info("[orders:%s] filled or expired: %s", where, ", ".join(acted))
     except Exception as e:
         log.exception("Pending-order pass failed (%s): %s", where, e)
 
