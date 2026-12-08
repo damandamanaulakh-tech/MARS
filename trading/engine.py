@@ -36,7 +36,7 @@ CA_REFETCH_DUE: set = set()
 from .config import Config, STUB_COMPONENTS
 from .costs import slippage_price
 from . import fees
-from .data import fetch_daily
+from .data import fetch_daily, fetch_daily_network
 from .quote_router import fetch_quotes as routed_fetch_quotes
 from .exits import check_exit
 from .paper import ClosedTrade, PaperPosition, Portfolio
@@ -2032,6 +2032,13 @@ class TradingEngine:
                 de.journal_exit(self.portfolio, de.exit_decision(pos, prices, datetime.utcnow(),
                     session=self._trading_allowed(datetime.utcnow())), "held", "quote_unavailable")
             marks = self._freshest_marks({}, {})
+            # Row S5 review (8 Dec): a day's close under the stop is a fact that
+            # needs no live price - flag it (journal + phone) even in an outage.
+            try:
+                self._stop_overdue_flags(fetch_daily(tickers, period="2y"), datetime.utcnow(),
+                                         not self._trading_allowed(datetime.utcnow()))
+            except Exception:
+                log.exception("stop-watch flags in the stale-data branch failed")
             if not already:
                 self.portfolio.decision_journal.append({
                     "ts": datetime.utcnow().isoformat(), "action": "DATA_STALE",
@@ -2147,6 +2154,10 @@ class TradingEngine:
             self._journal_once_a_day("VALUATION_PASS_FAILED", now, {
                 "why": "valuation re-target / re-mark raised; targets untouched this pass"})
 
+        # Row S5: which holdings closed their last session at or under the
+        # stop - judged for every holding, priced or not, so the flag reaches
+        # the journal and the phone even when no sale is possible now.
+        stop_flags = self._stop_overdue_flags(history, now, marking_only)
         exits: list[str] = list(deadline_exits) + early_stops
         no_quote_held: list[str] = []
         for ticker in list(self.portfolio.positions.keys()):
@@ -2263,14 +2274,14 @@ class TradingEngine:
                 # close only"): the last completed day closed at or under the
                 # stop in force then, and the holding was not sold - it is
                 # sold now, even if the price has recovered since.
-                late = sw.overdue(pos, history.get(ticker), datetime.utcnow(), xcfg)
+                late = stop_flags.get(ticker)
                 if late:
                     should_exit, reason = True, "STOP_OVERDUE"
                     de.put(decision, "stop_close", late["close"], late["stop"], passed=True,
                            role="exit_trigger",
                            reason=(f"Daily close on {late['date']} at or under the stop in force "
-                                   f"then, and not sold that day (owner 8 Dec: day's close only)"))
-                    self._journal_stop_overdue(ticker, late, now, marking_only)
+                                   f"then (₹{late['stop_then']:,.2f}) and now (₹{late['stop_now']:,.2f}), "
+                                   f"and not sold that day (owner 8 Dec: day's close only)"))
             if should_exit and marking_only:
                 # Owner order 2026-09-10: outside 09:15-15:30 the rule is SEEN
                 # and RECORDED, never executed — a fill after the close is a
@@ -5478,25 +5489,74 @@ class TradingEngine:
             except Exception:
                 log.exception("early stop context line failed for %s", r.get("ticker"))
 
-    def _journal_stop_overdue(self, ticker, late, now, marking_only) -> None:
-        """Row S5: one STOP_OVERDUE line per holding per closing day (phone
-        push reads it); never raises."""
+    # Row S5: at most this many held names a pass whose stored daily history
+    # lacks the judged session are fetched from Upstox (in session only).
+    STOP_WATCH_FETCH_MAX = 10
+
+    def _stop_overdue_flags(self, history: dict, now: datetime, marking_only: bool) -> dict:
+        """Row S5: {ticker: flag} for every holding whose last completed
+        session closed at or under its stop (stop_watch.overdue), with one
+        STOP_OVERDUE journal line per holding per closing day. In session, a
+        holding whose stored history lacks that session's bar (the morning
+        top-up failed for it) gets its daily bars fetched once, bounded.
+        Never raises: a failure here costs the flag, never the exit pass."""
+        flags: dict = {}
         try:
-            for r in self.portfolio.decision_journal[-400:]:
-                if (r.get("action") == "STOP_OVERDUE" and r.get("ticker") == ticker
-                        and r.get("close_date") == late["date"]):
-                    return
-            when = ("at the next in-session check (from 09:15 IST)" if marking_only
-                    else "now, at this check")
+            utc_now = datetime.utcnow()
+            frames = dict(history or {})
+            judged = []
+            for ticker, pos in list(self.portfolio.positions.items()):
+                xcfg = self._exit_cfg(pos, self.cfg)
+                judged.append((ticker, pos, xcfg))
+            if not marking_only:
+                missing = [t for t, pos, xcfg in judged
+                           if sw.needs_bar(pos, frames.get(t), utc_now, xcfg)]
+                if missing:
+                    asked = missing[:self.STOP_WATCH_FETCH_MAX]
+                    try:
+                        got = fetch_daily_network(asked, "1mo") or {}
+                    except Exception:
+                        log.exception("stop-watch daily fetch failed")
+                        got = {}
+                    frames.update({t: f for t, f in got.items() if t in asked})
+                    if len(missing) > len(asked):
+                        log.warning("stop watch: %d held name(s) lack the judged session's bar; "
+                                    "fetched %d this pass", len(missing), len(asked))
+            for ticker, pos, xcfg in judged:
+                try:
+                    late = sw.overdue(pos, frames.get(ticker), utc_now, xcfg)
+                except Exception:
+                    log.exception("stop-watch check failed for %s", ticker)
+                    continue
+                if late:
+                    flags[ticker] = late
+                    self._journal_stop_overdue(pos, late, now, marking_only)
+        except Exception:
+            log.exception("stop-watch pass failed")
+        return flags
+
+    def _journal_stop_overdue(self, pos, late, now, marking_only) -> None:
+        """Row S5: one STOP_OVERDUE line per holding per closing day (the phone
+        push reads it). The mark lives on the position's own record, so a long
+        journal or a trimmed one never writes it twice; never raises."""
+        try:
+            ev = de.ensure_trade(pos)
+            seen = ev.get("stop_overdue") if isinstance(ev.get("stop_overdue"), dict) else {}
+            if seen.get("close_date") == late["date"]:
+                return
+            when = ("at the first in-session check (from 09:15 IST)" if marking_only
+                    else "at this check if a fresh price is available, else at the next check")
             self.portfolio.decision_journal.append({
-                "ts": now.isoformat(), "action": "STOP_OVERDUE", "ticker": ticker,
+                "ts": now.isoformat(), "action": "STOP_OVERDUE", "ticker": pos.ticker,
                 "close_date": late["date"], "close": late["close"], "stop": late["stop"],
-                "why": (f"{ticker} closed at ₹{late['close']:,.2f} on {late['date']}, at or under its "
-                        f"stop ₹{late['stop']:,.2f}, and was not sold that day. Selling {when} "
+                "stop_then": late["stop_then"], "stop_now": late["stop_now"],
+                "why": (f"{pos.ticker} closed at ₹{late['close']:,.2f} on {late['date']}, at or under its "
+                        f"stop ₹{late['stop']:,.2f}, and was not sold that day. It is sold {when} "
                         f"(owner rule: a day's close under the stop sells)."),
             })
+            ev["stop_overdue"] = {"close_date": late["date"], "at": de.stamp(now)}
         except Exception:
-            log.exception("stop-overdue journal line failed for %s", ticker)
+            log.exception("stop-overdue journal line failed for %s", getattr(pos, "ticker", "?"))
 
     def _exit_cfg(self, pos, cfg: Config) -> Config:
         """The exit rules of the trade category this position was BOUGHT

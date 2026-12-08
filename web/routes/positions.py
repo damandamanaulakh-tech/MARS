@@ -307,7 +307,7 @@ def positions_view(
             "trail_level": _trail_level(pos, ltp if available else None, cur_score,
                                         cfg, exit_cfg_of),
             "rule_due": _rule_due(pos, ltp if available else None, cur_score, cfg, exit_cfg_of),
-            "stop_overdue": _overdue_for(stop_overdue.get(pos.ticker), pos),
+            "stop_overdue": _overdue_for(stop_overdue.get(pos.ticker), pos, cfg, exit_cfg_of),
             "price_kind": _price_kind(quote_ev, ltp_is_live,
                                       qe.executable(prices, pos.ticker) if available else False),
             "ltp": ltp,
@@ -401,19 +401,21 @@ def _max_hold_days(pos, cfg, exit_cfg_of):
 _OWNER_FILL_MAX_AGE = 30
 
 
-def _overdue_for(row, pos):
-    """Row S5: the STOP_OVERDUE line for this holding, when it was written for
-    this holding (after its entry) about the last completed session."""
+def _overdue_for(row, pos, cfg, exit_cfg_of):
+    """Row S5: the latest STOP_OVERDUE line for this holding, while it still
+    says what the next in-session check does (stop_watch.still_due): written
+    for this holding, about the session that check judges, and the close still
+    at or under the current stop - a stop lowered since, or restated by a
+    split, or a newer close deciding, ends it. Display only."""
     if not row:
         return None
     try:
-        from trading.calendars import is_trading_day
-        from trading.stop_watch import previous_session
+        from trading.stop_watch import still_due
         written = qe.utc(row.get("ts"))
         if written is None or written < qe.utc(pos.entry_date):
             return None
-        last = previous_session(_today_ist(), is_trading_day)
-        if str(row.get("close_date") or "") < last.isoformat():
+        xcfg = exit_cfg_of(pos, cfg) if exit_cfg_of else cfg
+        if not still_due(pos, row, datetime.utcnow(), xcfg):
             return None
         return {"date": row.get("close_date"), "close": float(row.get("close")),
                 "stop": float(row.get("stop"))}

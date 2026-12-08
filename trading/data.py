@@ -223,6 +223,21 @@ def _fetch_daily_upstox(tickers: list[str], period: str) -> Dict[str, pd.DataFra
     return out
 
 
+def fetch_daily_network(tickers: list[str], period: str = "1mo") -> Dict[str, pd.DataFrame]:
+    """Upstox daily candles for these names, skipping the store: row S5's
+    overdue-stop check needs the last session's own bar, and the store can run
+    a day behind for a name whose morning top-up failed. {} without a history
+    client; names Upstox cannot serve are left out (no Yahoo fallback - its
+    auto-adjusted closes are not the session's close)."""
+    if isinstance(tickers, str):
+        tickers = [tickers]
+    got = _fetch_daily_upstox(list(dict.fromkeys(tickers)), period)
+    for frame in got.values():
+        frame.attrs.update(interval='1d', source='upstox_daily', price_basis='provider_daily',
+                           received_at=pd.Timestamp.now(tz='UTC').isoformat())
+    return got
+
+
 def fetch_daily(tickers: list[str], period: str = "6mo") -> Dict[str, pd.DataFrame]:
     """{ticker: daily OHLCV DataFrame} for the requested period.
 

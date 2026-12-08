@@ -248,5 +248,20 @@ def at_risk(rows: list, near_stop_pct: float = NEAR_STOP_PCT, market_open: bool 
                             a["gap_to_sale_pct"] if a["gap_to_sale_pct"] is not None else 1e9,
                             a["pnl_pct"]))
     not_judged = sorted(r.get("ticker") for r in rows if not r.get("ltp_available"))
-    return {"rows": out, "not_judged": not_judged, "near_stop_pct": near_stop_pct,
+    # Row S5: a day's close under the stop is a fact that needs no live price,
+    # so a holding without one is still named, with what happens next.
+    overdue_no_price = []
+    for r in rows:
+        late = r.get("stop_overdue") if isinstance(r.get("stop_overdue"), dict) else None
+        if late and not r.get("ltp_available"):
+            overdue_no_price.append({
+                "ticker": r.get("ticker"),
+                "advice": (f"It closed at {_money(late['close'])} on {late['date']}, at or under "
+                           f"its stop ({_money(late['stop'])}), and was not sold that day. It has "
+                           f"no live price now: the first check with a fresh price sells it, or "
+                           f"sell it yourself with a price you type."),
+            })
+    overdue_no_price.sort(key=lambda a: a["ticker"] or "")
+    return {"rows": out, "not_judged": not_judged, "overdue_no_price": overdue_no_price,
+            "near_stop_pct": near_stop_pct,
             "time_exit_soon_days": TIME_EXIT_SOON_DAYS, "market_open": market_open}

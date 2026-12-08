@@ -237,7 +237,7 @@
 </div>
 {% endif %}
 
-{% if at_risk and (at_risk.rows or at_risk.not_judged) %}
+{% if at_risk and (at_risk.rows or at_risk.not_judged or at_risk.overdue_no_price) %}
 <div class="mb-6 bg-white border-2 border-rose-300 p-4 lg:p-5" data-at-risk="1"><!-- at_risk_marker -->
   <div class="font-black text-lg">🔻 At risk — open trades below their buy price, near their stop or trailing stop, or with a sale rule met</div>
   <div class="text-xs text-ink-soft mt-1">
@@ -265,6 +265,11 @@
     </div>
     {% endfor %}
   </div>
+  {% for o in at_risk.overdue_no_price %}
+  <div class="mt-2 border border-rose-400 bg-rose-50 p-3 text-xs" data-at-risk-row="{{ o.ticker }}" data-advice="stop_overdue_no_price">
+    <a href="/chart/{{ o.ticker }}" class="font-bold">{{ o.ticker }}</a> — <span class="font-semibold">day's close under the stop:</span> {{ o.advice }}
+  </div>
+  {% endfor %}
   {% if at_risk.not_judged %}
   <div class="mt-2 text-xs text-ink-faint">Not judged (no live price right now): {{ at_risk.not_judged | join(', ') }}.</div>
   {% endif %}

@@ -151,6 +151,10 @@ def send(title: str, message: str, priority: str = "default") -> bool:
         return False
 
 
+#: How many of the newest journal lines a push looks through for new events.
+PUSH_SCAN_LINES = 5000
+
+
 def push_journal_events() -> int:
     """Batch new push-worthy journal entries into one notification.
 
@@ -167,8 +171,12 @@ def push_journal_events() -> int:
     cursor = doc.get("last_push_ts", "")
     journal = state.portfolio().decision_journal
 
+    # Row S5 review (8 Dec): one exit pass over a ~200-holding book writes
+    # ~400 lines (a decision per holding), so a 300-line window lost a line
+    # written early in the pass before any push ran. The cursor still decides
+    # what is new; this only bounds how far back it looks.
     fresh = [
-        e for e in journal[-300:]
+        e for e in journal[-PUSH_SCAN_LINES:]
         if e.get("action") in PUSH_ACTIONS and str(e.get("ts", "")) > cursor
     ]
     if not fresh:
