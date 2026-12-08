@@ -199,7 +199,7 @@ def _row_markers(pos, decay_watch: bool, danger_tightened: bool) -> list:
 
 @router.get("/positions", response_class=HTMLResponse)
 def positions_view(
-    request: Request, error: str | None = None, seeded: str | None = None,
+    request: Request, error: str | None = None,
     removed: str | None = None, closed_all: str | None = None,
     no_price: str | None = None, sold: str | None = None,
 ):
@@ -367,13 +367,11 @@ def positions_view(
             "totals": totals,
             "quotes_live": quotes_live,
             "error": error,
-            "seeded": seeded,
             "removed": removed,
             "sold": sold,
             "closed_all": closed_all,
             "no_price": no_price,
             "quotes_age": state.marks_age(tickers),
-            "seed_count": len(_SEED_JUNE_2026),
             "segments": {segment: category_budgets.LABELS[segment]
                          for segment in category_budgets.OWNER_SEGMENTS},
             **_sector_event_context(p, cfg),
@@ -853,6 +851,60 @@ def update_notes(
     return RedirectResponse("/positions", status_code=303)
 
 
+# Row S12 (owner 8 Dec, "Sell anytime"): the owner's sale buttons do not wait
+# for a running scan or exit pass. Each name is sold under the book lock after
+# a re-check that it is still held; a name another pass sold first is skipped
+# and reported, never an error page, and a multi-name sale always finishes
+# with its journal line and save. Before any sale, today's split or bonus is
+# applied to the holdings first, as every engine pass does (BLSE class).
+_GONE = "position_gone"
+
+
+def _owner_close(p, eng, ticker, price, reason, decision_of, now):
+    """Sell one name for an owner button. Returns ("closed", None) or
+    (outcome, why) with outcome in already_sold / no_fresh_price / left_open.
+    Never raises for a name; the book lock is held only for the re-check and
+    the booking (no network inside it)."""
+    with p._lock:
+        pos = p.positions.get(ticker)
+        if pos is None:
+            return "already_sold", "sold by another check before this one"
+        decision = decision_of(pos)
+        try:
+            with de.capture(decision):
+                eng._close(ticker, float(price), reason, now)
+        except ValueError as exc:
+            why = str(exc)
+            if why.startswith(_GONE):
+                return "already_sold", "sold by another check before this one"
+            if why.startswith("quote_stale"):
+                return "no_fresh_price", why
+            return "left_open", why
+    return "closed", None
+
+
+def _absorb_first(eng):
+    """Apply today's split/bonus to held names before an owner sale - the
+    same step every engine pass takes first. Returns the tickers it changed.
+    Never raises; called before the book lock is taken."""
+    before = {t: len(getattr(pos, "ca_applied", None) or [])
+              for t, pos in list(eng.portfolio.positions.items())}
+    try:
+        eng._absorb_corporate_actions("owner_sale")
+    except Exception:                                   # noqa: BLE001
+        log.exception("corporate-action adjuster failed before an owner sale")
+    return {t for t, pos in list(eng.portfolio.positions.items())
+            if len(getattr(pos, "ca_applied", None) or []) > before.get(t, 0)}
+
+
+def _sold_today(p, ticker) -> bool:
+    today = datetime.utcnow().date()
+    for t in reversed(p.trades[-200:]):
+        if t.ticker == ticker and getattr(t, "exit_date", None) and t.exit_date.date() == today:
+            return True
+    return False
+
+
 @router.post("/positions/{ticker}/sell")
 async def sell_position(request: Request, ticker: str):
     """Owner-only: SELL this position. It lands in Closed Trades with real P&L.
@@ -868,18 +920,25 @@ async def sell_position(request: Request, ticker: str):
     An exit is NEVER blocked for want of a quote — the owner can always name
     their own fill. Which of the two was used is journaled, so the record says
     where the number came from.
+
+    Row S12: the work runs off the web server's event loop (a wait for the book
+    lock behind a save must never freeze every page, /healthz included).
     """
     user = auth.current_user(request)
     if not user or user.get("role") != "owner":
         return RedirectResponse("/positions?error=owner_only", status_code=303)
-    p = state.portfolio()
-    if ticker not in p.positions:
-        return RedirectResponse("/positions?error=not_found", status_code=303)
-
     form = await request.form()
     typed = (form.get("price") or "").strip()
-    price, source = None, ""
-    quote_ev = None
+    from starlette.concurrency import run_in_threadpool
+    return await run_in_threadpool(_sell_one, ticker, typed)
+
+
+def _sell_one(ticker: str, typed: str):
+    p = state.portfolio()
+    if ticker not in p.positions:
+        err = "already_sold" if _sold_today(p, ticker) else "not_found"
+        return RedirectResponse(f"/positions?error={err}&t={ticker}", status_code=303)
+    price, source, quote_ev = None, "", None
     if typed:
         try:
             price = float(typed)
@@ -888,6 +947,22 @@ async def sell_position(request: Request, ticker: str):
         except ValueError:
             return RedirectResponse(f"/positions?error=bad_price&t={ticker}",
                                     status_code=303)
+        if not math.isfinite(price):
+            return RedirectResponse(f"/positions?error=bad_price&t={ticker}",
+                                    status_code=303)
+
+    # Owner order 2026-09-10: no trades outside market hours, their own
+    # buttons included (asked directly, answered "yes all block").
+    _blocked = market_gate.trading_blocked(state.cfg())
+    if _blocked:
+        return market_gate.blocked_redirect("/positions", _blocked)
+
+    eng = state.engine()
+    if ticker in _absorb_first(eng) and typed:
+        # The screen the price was typed on showed the holding before today's
+        # split/bonus; booking that price on the restated quantity would be
+        # wrong. The owner sees the new quantity and sells again.
+        return RedirectResponse(f"/positions?error=split_applied&t={ticker}", status_code=303)
     if price is None:
         # Row X8 (owner 7 Dec, "60 seconds"): a sale fills on a price fetched
         # within the last 30 s here (the screen's cache keeps up to 120 s), so
@@ -898,34 +973,31 @@ async def sell_position(request: Request, ticker: str):
         if px and px > 0 and live and (not isinstance(prices, qe.QuoteBatch) or qe.executable(prices, ticker, live_only=True)):
             quote_ev = qe.observation(prices, ticker)
             price, source = float(px), quote_ev["source"]
-    if price is not None and not math.isfinite(price):
-        return RedirectResponse(f"/positions?error=bad_price&t={ticker}",
-                                status_code=303)
     if not price or price <= 0:
         # Not a refusal — the owner just has to name the fill, because no live
         # quote exists and this app does not invent one.
         return RedirectResponse(f"/positions?error=need_price&t={ticker}",
                                 status_code=303)
-
-    # Owner order 2026-09-10: no trades outside market hours, their own
-    # buttons included (asked directly, answered "yes all block").
-    _blocked = market_gate.trading_blocked(state.cfg())
+    _blocked = market_gate.trading_blocked(state.cfg())     # row S12: re-checked after the fetch
     if _blocked:
         return market_gate.blocked_redirect("/positions", _blocked)
 
     now = datetime.utcnow()
-    eng = state.engine()
-    decision = de.exit_decision(p.positions[ticker], {ticker: price}, now)
-    decision["quote"] = quote_ev
-    de.put(decision, "owner", "SELL", "explicit owner command", passed=True, role="exit_trigger")
-    de.put(decision, "quote", quote_ev, "owner price or real-time routed quote", passed=True)
-    try:
-        with de.capture(decision):
-            eng._close(ticker, float(price), "OWNER_SELL", now)
-    except ValueError as exc:
-        if not str(exc).startswith("quote_stale"):
-            raise
+
+    def decision_of(pos):
+        d = de.exit_decision(pos, {ticker: price}, now)
+        d["quote"] = quote_ev
+        de.put(d, "owner", "SELL", "explicit owner command", passed=True, role="exit_trigger")
+        de.put(d, "quote", quote_ev, "owner price or real-time routed quote", passed=True)
+        return d
+
+    outcome, why = _owner_close(p, eng, ticker, price, "OWNER_SELL", decision_of, now)
+    if outcome == "already_sold":
+        return RedirectResponse(f"/positions?error=already_sold&t={ticker}", status_code=303)
+    if outcome == "no_fresh_price":
         return RedirectResponse(f"/positions?error=price_too_old&t={ticker}", status_code=303)
+    if outcome == "left_open":
+        return RedirectResponse(f"/positions?error=not_sold&t={ticker}&why={why[:60]}", status_code=303)
     p.decision_journal.append({
         "ts": now.isoformat(),
         "action": "OWNER_SELL",
@@ -951,6 +1023,58 @@ def remove_position(request: Request, ticker: str):
                             status_code=303)
 
 
+def _owner_sell_many(p, eng, tickers, reason, put_owner_gate):
+    """Row S12: sell several names for an owner button. Each name is re-checked
+    under the book lock; one already sold is skipped, a market that closes
+    mid-way stops the rest, and nothing raises - the caller always writes its
+    journal line and saves. Returns (closed, already_sold, no_price, left_open)."""
+    closed, already_sold, no_price, left_open = [], [], [], []
+    prices, _live = state.marks(tickers, max_age=_OWNER_FILL_MAX_AGE)   # row X8
+    for t in tickers:
+        if market_gate.trading_blocked(state.cfg()):
+            left_open.append(f"{t}: market closed before it was reached")
+            continue
+        px = prices.get(t)
+        if not px or px <= 0:
+            no_price.append(t)          # never close at a stale/guessed price
+            continue
+        if isinstance(prices, qe.QuoteBatch) and not qe.executable(prices, t, live_only=True):
+            no_price.append(t)
+            continue
+        now = datetime.utcnow()
+
+        def decision_of(pos, _t=t):
+            d = de.exit_decision(pos, prices, now)
+            put_owner_gate(d)
+            return d
+
+        try:
+            outcome, why = _owner_close(p, eng, t, px, reason, decision_of, now)
+        except Exception as exc:                        # noqa: BLE001
+            log.exception("owner sale of %s failed", t)
+            outcome, why = "left_open", type(exc).__name__
+        if outcome == "closed":
+            closed.append(t)
+        elif outcome == "already_sold":
+            already_sold.append(t)
+        elif outcome == "no_fresh_price":
+            no_price.append(t)          # row X8: price over 60 s old - left open
+        else:
+            left_open.append(f"{t}: {why}")
+    return closed, already_sold, no_price, left_open
+
+
+def _many_redirect(closed, already_sold, no_price, left_open):
+    q = f"/positions?closed_all={len(closed)}"
+    if no_price:
+        q += f"&no_price={len(no_price)}"
+    if already_sold:
+        q += f"&already_sold={len(already_sold)}"
+    if left_open:
+        q += f"&left_open={len(left_open)}"
+    return RedirectResponse(q, status_code=303)
+
+
 @router.post("/positions/close-all")
 def close_all_positions(request: Request):
     """Owner order 2026-07-31: "close all positions right away / put in the
@@ -961,6 +1085,9 @@ def close_all_positions(request: Request):
     special-cased. If a live price is missing for a name it is NOT closed at a
     stale mark; it stays open and is reported. Closing at an invented price
     would be exactly the fault the owner is angry about.
+
+    Row S12: a name another check sold first is skipped and reported; the
+    CLOSE_ALL line and the save are always written.
     """
     user = auth.current_user(request)
     if not user or user.get("role") != "owner":
@@ -974,49 +1101,33 @@ def close_all_positions(request: Request):
 
     p = state.portfolio()
     eng = state.engine()
-    tickers = sorted(p.positions.keys())
+    _absorb_first(eng)
+    tickers = sorted(list(p.positions.keys()))
     if not tickers:
         return RedirectResponse("/positions?error=nothing_to_close", status_code=303)
 
-    prices, live = state.marks(tickers, max_age=_OWNER_FILL_MAX_AGE)   # row X8
-    closed, no_price = [], []
-    now = datetime.utcnow()
-    for t in tickers:
-        px = prices.get(t)
-        if not px or px <= 0:
-            no_price.append(t)          # never close at a stale/guessed price
-            continue
-        if isinstance(prices, qe.QuoteBatch) and not qe.executable(prices, t, live_only=True):
-            no_price.append(t)
-            continue
-        decision = de.exit_decision(p.positions[t], prices, now)
-        de.put(decision, "owner", "OWNER_CLOSE_ALL", "explicit owner command", passed=True, role="exit_trigger")
-        try:
-            with de.capture(decision):
-                eng._close(t, float(px), "OWNER_CLOSE_ALL", now)
-        except ValueError as exc:
-            if not str(exc).startswith("quote_stale"):
-                raise
-            no_price.append(t)          # row X8: price over 60 s old - left open
-            continue
-        closed.append(t)
-
-    p.decision_journal.append({
-        "ts": now.isoformat(),
-        "action": "CLOSE_ALL",
-        "closed": len(closed),
-        "skipped_no_live_price": no_price,
-        "why": ("Owner order 2026-07-31: close all positions. Exits taken at "
-                "live prices; names without a live quote were left open "
-                "rather than closed at a stale mark."),
-        "cash_after": round(p.cash, 2),
-    })
-    p.save()
-    if no_price:
-        return RedirectResponse(
-            f"/positions?closed_all={len(closed)}&no_price={len(no_price)}",
-            status_code=303)
-    return RedirectResponse(f"/positions?closed_all={len(closed)}", status_code=303)
+    closed, already_sold, no_price, left_open = [], [], [], []
+    try:
+        closed, already_sold, no_price, left_open = _owner_sell_many(
+            p, eng, tickers, "OWNER_CLOSE_ALL",
+            lambda d: de.put(d, "owner", "OWNER_CLOSE_ALL", "explicit owner command",
+                             passed=True, role="exit_trigger"))
+    finally:
+        p.decision_journal.append({
+            "ts": datetime.utcnow().isoformat(),
+            "action": "CLOSE_ALL",
+            "closed": len(closed),
+            "already_sold": already_sold,
+            "skipped_no_live_price": no_price,
+            "left_open": left_open,
+            "why": ("Owner order 2026-07-31: close all positions. Exits taken at "
+                    "live prices; names without a live quote were left open "
+                    "rather than closed at a stale mark; names another check "
+                    "sold first are listed as already sold."),
+            "cash_after": round(p.cash, 2),
+        })
+        p.save()
+    return _many_redirect(closed, already_sold, no_price, left_open)
 
 
 @router.post("/positions/sector-exit")
@@ -1039,30 +1150,37 @@ async def sector_exit(request: Request):
     Same exit path as every other sale (`eng._close`), so costs, slippage
     and Closed Trades are identical. A name with no live quote is LEFT OPEN
     and reported — closing at an invented price is the fault this app does
-    not commit.
+    not commit. Row S12: off the event loop; a name already sold is skipped
+    and reported; the journal line and save are always written.
     """
     user = auth.current_user(request)
     if not user or user.get("role") != "owner":
         return RedirectResponse("/positions?error=owner_only", status_code=303)
+    form = await request.form()
+    sector = (form.get("sector") or "").strip()
+    scope = (form.get("scope") or "flagged").strip()
+    from starlette.concurrency import run_in_threadpool
+    return await run_in_threadpool(_sector_exit, sector, scope)
 
+
+def _sector_exit(sector: str, scope: str):
     # Owner order 2026-09-10: no trades outside market hours — their
     # own buttons included ("yes all block").
     _blocked = market_gate.trading_blocked(state.cfg())
     if _blocked:
         return market_gate.blocked_redirect("/positions", _blocked)
-
-    form = await request.form()
-    sector = (form.get("sector") or "").strip()
-    scope = (form.get("scope") or "flagged").strip()
     if not sector:
         return RedirectResponse("/positions?error=no_sector", status_code=303)
 
     p, cfg = state.portfolio(), state.cfg()
+    eng = state.engine()
+    _absorb_first(eng)
     from trading.sector_events import sector_alerts
+    held = dict(list(p.positions.items()))
     # The SAME grouping the card printed, so a button closes exactly the
     # names listed under it (display labels; buying limits never read them).
-    alerts = sector_alerts(p.positions, (p.news_watch or {}).get("rows") or {},
-                           sector_labels.display_map(p.positions, cfg.sector_map))
+    alerts = sector_alerts(held, (p.news_watch or {}).get("rows") or {},
+                           sector_labels.display_map(held, cfg.sector_map))
     hit = next((a for a in alerts if a["sector"] == sector), None)
     if not hit:
         return RedirectResponse("/positions?error=sector_not_flagged",
@@ -1070,57 +1188,38 @@ async def sector_exit(request: Request):
 
     targets = (hit["held"] if scope == "sector"
                else [f["ticker"] for f in hit["flagged"]])
-    targets = [t for t in targets if t in p.positions]
+    targets = [t for t in targets if t in held]
     if not targets:
         return RedirectResponse("/positions?error=nothing_to_close",
                                 status_code=303)
 
-    eng = state.engine()
-    prices, _live = state.marks(targets, max_age=_OWNER_FILL_MAX_AGE)   # row X8
-    closed, no_price = [], []
-    now = datetime.utcnow()
-    for t in targets:
-        px = prices.get(t)
-        if not px or px <= 0:
-            no_price.append(t)
-            continue
-        if isinstance(prices, qe.QuoteBatch) and not qe.executable(prices, t, live_only=True):
-            no_price.append(t)
-            continue
-        decision = de.exit_decision(p.positions[t], prices, now)
-        de.put(decision, "owner", "OWNER_SECTOR_EXIT", "explicit owner command", passed=True, role="exit_trigger")
-        try:
-            with de.capture(decision):
-                eng._close(t, float(px), "OWNER_SECTOR_EXIT", now)
-        except ValueError as exc:
-            if not str(exc).startswith("quote_stale"):
-                raise
-            no_price.append(t)          # row X8: price over 60 s old - left open
-            continue
-        closed.append(t)
-
-    p.decision_journal.append({
-        "ts": now.isoformat(),
-        "action": "OWNER_SECTOR_EXIT",
-        "sector": sector,
-        "scope": scope,
-        "closed": closed,
-        "skipped_no_live_price": no_price,
-        "why": (f"Owner squared off {sector} after risk news named "
-                f"{hit['n_flagged']} of {hit['n_held']} holding(s) in that "
-                f"segment ({', '.join(f['ticker'] for f in hit['flagged'])}). "
-                f"Scope={scope}. Exits at live prices; names without a live "
-                f"quote were left open rather than closed at a stale mark. "
-                f"Owner-initiated — no news rule fires on its own."),
-        "cash_after": round(p.cash, 2),
-    })
-    p.save()
-    if no_price:
-        return RedirectResponse(
-            f"/positions?closed_all={len(closed)}&no_price={len(no_price)}",
-            status_code=303)
-    return RedirectResponse(f"/positions?closed_all={len(closed)}",
-                            status_code=303)
+    closed, already_sold, no_price, left_open = [], [], [], []
+    try:
+        closed, already_sold, no_price, left_open = _owner_sell_many(
+            p, eng, targets, "OWNER_SECTOR_EXIT",
+            lambda d: de.put(d, "owner", "OWNER_SECTOR_EXIT", "explicit owner command",
+                             passed=True, role="exit_trigger"))
+    finally:
+        p.decision_journal.append({
+            "ts": datetime.utcnow().isoformat(),
+            "action": "OWNER_SECTOR_EXIT",
+            "sector": sector,
+            "scope": scope,
+            "closed": closed,
+            "already_sold": already_sold,
+            "skipped_no_live_price": no_price,
+            "left_open": left_open,
+            "why": (f"Owner squared off {sector} after risk news named "
+                    f"{hit['n_flagged']} of {hit['n_held']} holding(s) in that "
+                    f"segment ({', '.join(f['ticker'] for f in hit['flagged'])}). "
+                    f"Scope={scope}. Exits at live prices; names without a live "
+                    f"quote were left open rather than closed at a stale mark; "
+                    f"names another check sold first are listed as already sold. "
+                    f"Owner-initiated — no news rule fires on its own."),
+            "cash_after": round(p.cash, 2),
+        })
+        p.save()
+    return _many_redirect(closed, already_sold, no_price, left_open)
 
 
 @router.post("/positions/purge-universe")
@@ -1205,7 +1304,14 @@ def add_manual_position(
     tags: str = Form(""),
     mode: str = Form(category_budgets.MOMENTUM),
 ):
-    """Manual position open — for real-world holdings you want to track here."""
+    """Manual position open — for real-world holdings you want to track here.
+
+    Row S12 (AUD-003, owner 8 Dec): the duplicate check, the cash check, the
+    debit, the new holding and its record are ONE operation - under the mode
+    lock (no scan or exit pass runs meanwhile; 30 s wait, then "busy, nothing
+    changed") and the book lock (a save never sees half of it). Two taps can no
+    longer debit twice, and a scan can no longer overwrite the holding.
+    Owner 8 Dec: refuse when cash is short ("Refuse if short")."""
     if not auth.current_user(request):
         return RedirectResponse("/login", status_code=303)
     p = state.portfolio()
@@ -1245,64 +1351,38 @@ def add_manual_position(
         entry_tags.append("manual_import")
     sec = (sector.strip() or cfg.sector_map.get(ticker)
            or _SECTOR_HINTS.get(ticker) or "Unknown")
-    p.cash -= notional
-    p.positions[ticker] = PaperPosition(
-        ticker=ticker, qty=qty, entry_price=float(entry_price),
-        entry_date=entry_dt, sector=sec, peak_price=float(entry_price),
-        entry_score=70.0, reasoning="Manual entry — real holding tracked here.",
-        entry_notes=entry_notes.strip(),
-        tags=entry_tags, mode=mode,
-    )
-    reported_at = datetime.utcnow()
-    d = de.new(ticker, mode, "owner_import", reported_at)
-    de.put(d, "owner", {"entry_date_reported": entry_dt, "qty": qty}, "Owner reported an existing holding", passed=True, role="authority")
-    de.put(d, "quote", state="unavailable", reason="Historical owner-reported price; no market quote was fetched")
-    d["fill"] = {"price": entry_price, "qty": qty, "notional": notional, "reported_entry_at": entry_dt.isoformat()}
-    d["quote"] = qe.make(entry_price, "owner_reported", reported_at, reason="Owner-entered historical holding, not a contemporaneous quote")
-    entry = de.finish(d, "imported", "Recorded existing holding; automatic selection gates were not run")
-    p.positions[ticker].trade_evidence = {"schema": 1, "trade_id": d["id"], "entry": entry, "amendments": [], "amendments_omitted": 0}
-    de.journal_decision(p, d, "imported", entry["reason"])
-    p.save()
+    from trading.modes import MODE_LOCK_WAIT_S, ModeBusy, holding_mode_lock
+    try:
+        with holding_mode_lock(timeout=MODE_LOCK_WAIT_S):
+            with p._lock:
+                if ticker in p.positions:
+                    return RedirectResponse("/positions?error=already_held", status_code=303)
+                if notional > p.cash:
+                    short = notional - max(p.cash, 0.0)
+                    return RedirectResponse(f"/positions?error=cash_short&short={short:.0f}",
+                                            status_code=303)
+                pos = PaperPosition(
+                    ticker=ticker, qty=qty, entry_price=float(entry_price),
+                    entry_date=entry_dt, sector=sec, peak_price=float(entry_price),
+                    entry_score=70.0, reasoning="Manual entry — real holding tracked here.",
+                    entry_notes=entry_notes.strip(),
+                    tags=entry_tags, mode=mode,
+                )
+                reported_at = datetime.utcnow()
+                d = de.new(ticker, mode, "owner_import", reported_at)
+                de.put(d, "owner", {"entry_date_reported": entry_dt, "qty": qty}, "Owner reported an existing holding", passed=True, role="authority")
+                de.put(d, "quote", state="unavailable", reason="Historical owner-reported price; no market quote was fetched")
+                d["fill"] = {"price": entry_price, "qty": qty, "notional": notional, "reported_entry_at": entry_dt.isoformat()}
+                d["quote"] = qe.make(entry_price, "owner_reported", reported_at, reason="Owner-entered historical holding, not a contemporaneous quote")
+                entry = de.finish(d, "imported", "Recorded existing holding; automatic selection gates were not run")
+                pos.trade_evidence = {"schema": 1, "trade_id": d["id"], "entry": entry, "amendments": [], "amendments_omitted": 0}
+                p.cash -= notional
+                p.positions[ticker] = pos
+                de.journal_decision(p, d, "imported", entry["reason"])
+            p.save()
+    except ModeBusy:
+        return RedirectResponse("/positions?error=add_busy", status_code=303)
     return RedirectResponse("/positions", status_code=303)
-
-
-# Your 5 holdings from 1-2 June 2026 (Upstox + Up app screenshots),
-# plus COALINDIA (the only YES timing-pass from the recent scan).
-_SEED_JUNE_2026 = [
-    # (ticker,        qty,  entry_price, entry_date,  sector,    notes)
-    ("COCHINSHIP.NS", 15,   1453.80,    "2026-06-01", "Defense", "From Upstox holdings"),
-    ("HDFCBANK.NS",   15,    745.55,    "2026-06-01", "Financial","From Upstox holdings"),
-    ("TCS.NS",        15,   2320.90,    "2026-06-01", "IT",      "From Upstox holdings"),
-    ("ATGL.NS",       51,    753.70,    "2026-06-01", "Energy",  "From Up app — Adani Total Gas"),
-    ("SBINEQWETF.NS", 101,    32.89,    "2026-06-01", "ETF",     "From Up app — SBI Nifty 50 ETF"),
-    ("COALINDIA.NS",  100,   472.60,    "2026-06-02", "Metal",   "Scan YES-timing pick (June 2)"),
-]
-
-
-@router.post("/positions/seed-mine")
-def seed_mine(request: Request):
-    """Idempotent: adds the 6 seed positions if not already present."""
-    if not auth.current_user(request):
-        return RedirectResponse("/login", status_code=303)
-    p = state.portfolio()
-    added = []
-    for ticker, qty, price, date_iso, sector, note in _SEED_JUNE_2026:
-        if ticker in p.positions:
-            continue
-        notional = qty * price
-        p.cash -= notional
-        p.positions[ticker] = PaperPosition(
-            ticker=ticker, qty=qty, entry_price=float(price),
-            entry_date=datetime.fromisoformat(date_iso),
-            sector=sector, peak_price=float(price),
-            entry_score=70.0,
-            reasoning=f"Seeded from real holding on {date_iso}.",
-            entry_notes=note, tags=["seed_june_2026", "real_holding"],
-        )
-        added.append(ticker)
-    if added:
-        p.save()
-    return RedirectResponse(f"/positions?seeded={len(added)}", status_code=303)
 
 
 @router.get("/trades/cost-comparison")

@@ -347,14 +347,19 @@ class Portfolio:
         return note
 
     def equity(self, prices: Dict[str, float]) -> float:
-        return self.cash + self.deployed_value(prices)
+        # Row S12 (owner 8 Dec, "Sell anytime"): an owner sale moves cash and
+        # the position together under the book lock while an exit pass may be
+        # reading. Read both under the same lock, or a sale landing between
+        # the two reads shows the book a whole position lower (the daily kill
+        # switch reads this number).
+        with self._lock:
+            return self.cash + self.deployed_value(prices)
 
     def deployed_value(self, prices: Dict[str, float]) -> float:
         from .portfolio_marks import valuation_price
-        return sum(
-            p.qty * valuation_price(p, prices)
-            for p in self.positions.values()
-        )
+        with self._lock:
+            held = list(self.positions.values())
+        return sum(p.qty * valuation_price(p, prices) for p in held)
 
     # ---------- persistence ----------
 

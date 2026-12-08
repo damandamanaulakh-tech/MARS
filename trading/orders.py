@@ -61,7 +61,18 @@ def place_limit(p, *, ticker: str, limit_price: float, qty: int = None,
 
 
 def cancel(p, order_id: str, why: str = "owner cancelled",
-           now: datetime = None) -> bool:
+           now: datetime = None, timeout: float = None) -> bool:
+    """Row S12 (owner 8 Dec, "Cancel waits its turn"): under the mode lock, so
+    a fill already under way finishes first and the cancel then finds the
+    order filled - an order is never both filled and cancelled. Raises
+    modes.ModeBusy when a pass still holds the lock after `timeout` seconds
+    (default MODE_LOCK_WAIT_S)."""
+    from .modes import MODE_LOCK_WAIT_S, holding_mode_lock
+    with holding_mode_lock(timeout=MODE_LOCK_WAIT_S if timeout is None else timeout):
+        return _cancel_locked(p, order_id, why, now)
+
+
+def _cancel_locked(p, order_id: str, why: str, now: datetime = None) -> bool:
     now = now or datetime.utcnow()
     for o in p.pending_orders:
         if o["id"] == order_id and o["status"] == "open":
@@ -137,6 +148,10 @@ def _fill_locked(engine, o: dict, price: float, now: datetime) -> None:
     """
     from .costs import slippage_price
     p = engine.portfolio
+    if o.get("status") != "open":
+        # Row S12: another check filled, cancelled or expired it while this
+        # one waited for the mode lock. Nothing to do; never overwrite it.
+        return
     if p.entry_block_reason():
         o["note"] = p.entry_block_reason()
         return  # keep the owner's instruction open for its normal retry/expiry
@@ -307,7 +322,14 @@ def process_open_orders(engine, now: datetime = None) -> list:
 
 
 def expire_day_orders(p, now: datetime = None) -> int:
-    """15:25 square-off moment: day validity ends — expire what's left."""
+    """15:25 square-off moment: day validity ends — expire what's left.
+    Row S12: under the mode lock, so a fill under way finishes first."""
+    from .modes import holding_mode_lock
+    with holding_mode_lock():
+        return _expire_locked(p, now)
+
+
+def _expire_locked(p, now: datetime = None) -> int:
     now = now or datetime.utcnow()
     n = 0
     for o in getattr(p, "pending_orders", []) or []:

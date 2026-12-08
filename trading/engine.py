@@ -2299,6 +2299,8 @@ class TradingEngine:
                     with de.capture(decision):
                         self._close(ticker, price, reason, datetime.utcnow())
                 except ValueError as exc:
+                    if str(exc).startswith("position_gone"):
+                        continue        # row S12: the owner sold it meanwhile
                     if not str(exc).startswith("quote_stale"):
                         raise
                     de.journal_exit(self.portfolio, decision, "held", str(exc))
@@ -2343,7 +2345,9 @@ class TradingEngine:
             try:
                 from .pyramid import pyramid_plan, apply_pyramid
                 for ticker in list(self.portfolio.positions.keys()):
-                    pos = self.portfolio.positions[ticker]
+                    pos = self.portfolio.positions.get(ticker)
+                    if pos is None:
+                        continue        # row S12: sold by the owner meanwhile
                     if ir.is_due(pos, datetime.utcnow()):
                         continue  # pending square-off cannot grow its position
                     if not qe.executable(prices, ticker, now):
@@ -2412,7 +2416,10 @@ class TradingEngine:
         if (self.risk.kill_switch and not getattr(cfg, "disable_exits", False)
                 and not marking_only):
             for ticker in list(self.portfolio.positions.keys()):
-                if ir.is_due(self.portfolio.positions[ticker], now):
+                held = self.portfolio.positions.get(ticker)
+                if held is None:
+                    continue  # row S12: sold by the owner meanwhile
+                if ir.is_due(held, now):
                     continue  # deadline recovery owns the fresh quote/retry
                 price = prices.get(ticker)
                 if not price or price <= 0:
@@ -2422,7 +2429,10 @@ class TradingEngine:
                                                also=list(self.portfolio.positions))
                 if price is None:
                     continue
-                decision = de.exit_decision(self.portfolio.positions[ticker], prices, datetime.utcnow())
+                held = self.portfolio.positions.get(ticker)
+                if held is None:
+                    continue  # row S12: sold by the owner meanwhile
+                decision = de.exit_decision(held, prices, datetime.utcnow())
                 de.put(decision, "kill_switch", {"daily_pnl_pct": self.risk.daily_pnl_pct(current_eq),
                        "latched": self.risk.kill_switch, "baseline": self.risk.day_start_equity},
                        cfg.daily_loss_halt_pct, passed=True, role="exit_trigger")
@@ -2430,6 +2440,8 @@ class TradingEngine:
                     with de.capture(decision):
                         self._close(ticker, price, "KILL_SWITCH", now)
                 except ValueError as exc:
+                    if str(exc).startswith("position_gone"):
+                        continue        # row S12
                     if not str(exc).startswith("quote_stale"):
                         raise
                     de.journal_exit(self.portfolio, decision, "held", str(exc))
@@ -2441,8 +2453,8 @@ class TradingEngine:
         # mode. Rules (owner order 2026-10-02) live in _update_drawdown.
         if not marking_only:
             self._freshen_for_fill(prices, list(self.portfolio.positions))   # row X8
-        executable = qe.select(prices, lambda t, px: t in self.portfolio.positions
-                      and not ir.is_due(self.portfolio.positions[t], now)
+        executable = qe.select(prices, lambda t, px: self.portfolio.positions.get(t) is not None
+                      and not ir.is_due(self.portfolio.positions.get(t), now)
                       and qe.fill_fresh(prices, t, datetime.utcnow()))
         exits.extend(self._update_drawdown(executable, now,
                                            cut_allowed=not marking_only,
@@ -3226,7 +3238,10 @@ class TradingEngine:
             df = history.get(ticker)
             if not price or price <= 0 or df is None or len(df) < 60:
                 continue                # no quote / thin history = no action
-            danger_decision = de.exit_decision(self.portfolio.positions[ticker], prices, now)
+            held = self.portfolio.positions.get(ticker)
+            if held is None:
+                continue                # row S12: sold by the owner meanwhile
+            danger_decision = de.exit_decision(held, prices, now)
             danger_decision["bar"] = de.bar_context(df)
             danger_decision['external_context'] = de.clean(getattr((ext_map or {}).get(ticker), 'context', {}))
             with de.capture(danger_decision):
@@ -3242,7 +3257,9 @@ class TradingEngine:
             if reading.action == "NONE":
                 de.journal_exit(self.portfolio, danger_decision, "held", "No danger action")
                 continue
-            pos = self.portfolio.positions[ticker]
+            pos = self.portfolio.positions.get(ticker)
+            if pos is None:
+                continue                # row S12: sold by the owner meanwhile
             # OWNER ORDER 2026-09-16: the danger layer may tighten a stop, but
             # never tighter than the stop the owner chose.
             #
@@ -3318,6 +3335,8 @@ class TradingEngine:
                                             danger.describe(reading, auto, leash_pct=leash), now)
                         entry["action"] = "DANGER_EXIT_HALF"
                     except ValueError as exc:
+                        if str(exc).startswith("position_gone"):
+                            continue    # row S12: sold by the owner meanwhile
                         if not str(exc).startswith("quote_stale"):
                             raise
                         entry["action"] = "DANGER_EXIT_HALF_WAITING"
@@ -3822,7 +3841,7 @@ class TradingEngine:
                 for c in members:
                     self._rotation_sell(c, live, datetime.utcnow(), fresh, min_prog, cash_floor, rotated)
             except ValueError as exc:
-                if not str(exc).startswith("quote_stale"):
+                if not str(exc).startswith(("quote_stale", "position_gone")):
                     raise
                 log.warning("rotation sale held: %s", exc)
                 break
@@ -4330,6 +4349,12 @@ class TradingEngine:
         """Sell half the position at the live price (full close if qty==1).
         Same slippage/cost model as _close; the sold half becomes a real
         ClosedTrade — nothing vanishes from the record."""
+        if ticker not in self.portfolio.positions:
+            # Row S12 (owner 8 Dec, "Sell anytime"): the owner's Sell buttons
+            # sell under the book lock without waiting for a running pass, so a
+            # name can be sold by either side first. The other side is told
+            # here, under the same lock, and skips the name.
+            raise ValueError("position_gone")
         self._guard_delayed_exit(ticker, raw_price)
         pos = self.portfolio.positions[ticker]
         if pos.mode == "intraday" and not ir.in_session(datetime.utcnow()):
@@ -4370,6 +4395,12 @@ class TradingEngine:
 
     @_book_lock
     def _close(self, ticker: str, raw_price: float, reason: str, now: datetime) -> None:
+        if ticker not in self.portfolio.positions:
+            # Row S12 (owner 8 Dec, "Sell anytime"): the owner's Sell buttons
+            # sell under the book lock without waiting for a running pass, so a
+            # name can be sold by either side first. The other side is told
+            # here, under the same lock, and skips the name.
+            raise ValueError("position_gone")
         self._guard_delayed_exit(ticker, raw_price)
         if (getattr(self.portfolio.positions[ticker], "mode", "") == "intraday"
                 and not ir.in_session(datetime.utcnow())):
@@ -5421,7 +5452,7 @@ class TradingEngine:
                         with de.capture(decision):
                             self._close(ticker, price, reason, clock)
                     except ValueError as exc:
-                        if not str(exc).startswith(("quote_stale", "intraday_quote_expired")):
+                        if not str(exc).startswith(("quote_stale", "intraday_quote_expired", "position_gone")):
                             raise
                         continue   # the full loop re-fetches and decides (row X8)
                     sold.append(ticker)
@@ -5698,22 +5729,29 @@ class TradingEngine:
 
         if pending and cut_allowed and pending["remaining_count"] > 0:
             priced = [t for t in pending["eligible"]
-                      if prices.get(t) is not None
+                      if prices.get(t) is not None and p.positions.get(t) is not None
                       and math.isfinite(prices[t]) and prices[t] > 0]
-            by_pnl = sorted(
-                priced,
-                key=lambda t: prices[t] / p.positions[t].entry_price,
-            )
+            entry_px = {}
+            for t in priced:
+                held = p.positions.get(t)          # row S12: may be sold meanwhile
+                if held is not None and held.entry_price:
+                    entry_px[t] = held.entry_price
+            by_pnl = sorted(entry_px, key=lambda t: prices[t] / entry_px[t])
             for ticker in by_pnl[:pending["remaining_count"]]:
                 if not qe.executable(prices, ticker, datetime.utcnow()):
                     continue
-                decision = de.exit_decision(p.positions[ticker], prices, now)
+                held = p.positions.get(ticker)
+                if held is None:
+                    continue            # row S12: sold by the owner meanwhile
+                decision = de.exit_decision(held, prices, now)
                 de.put(decision, "drawdown", {"snapshot": gov.snapshot(), "pending": copy.deepcopy(pending)},
                        DRAWDOWN_LEVELS, passed=True, role="exit_trigger")
                 try:
                     with de.capture(decision):
                         self._close(ticker, prices[ticker], "DRAWDOWN_LADDER", now)
                 except ValueError as exc:
+                    if str(exc).startswith("position_gone"):
+                        continue        # row S12
                     if not str(exc).startswith("quote_stale"):   # row X8
                         raise
                     de.journal_exit(p, decision, "held", str(exc))
