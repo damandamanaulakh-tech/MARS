@@ -17,7 +17,10 @@ from web.tests.test_owner_book_writes_2026_12_08 import _client, _fresh, _hold, 
 
 def _close_at_booking(monkeypatch, eng, after=0):
     """The engine's clock reads the market open for the first `after` bookings,
-    then closed - the close passes between the page's check and the booking."""
+    then closed - the close passes between the page's check and the booking.
+    The shared engine's once-a-day memory of MARKET_CLOSED_AT_BOOKING lines is
+    cleared so an earlier test cannot hide this test's line."""
+    monkeypatch.setattr(eng, "_mcab_seen", None, raising=False)
     calls = {"n": 0}
 
     def allowed(now=None):
@@ -33,11 +36,13 @@ def test_a_sell_reaching_its_booking_after_the_close_books_nothing(book, monkeyp
     eng = state.engine()
     monkeypatch.setattr(state, "marks", lambda t, **k: _fresh(t))
     _close_at_booking(monkeypatch, eng)
-    r = _client().post("/positions/LATE.NS/sell", data={"price": ""}, follow_redirects=False)
+    c = _client()
+    n_trades, n_journal = len(p.trades), len(p.decision_journal)   # the shared book keeps earlier tests' rows
+    r = c.post("/positions/LATE.NS/sell", data={"price": ""}, follow_redirects=False)
     assert r.status_code == 303
     assert "error=market_closed" in r.headers["location"] and "state=after_close" in r.headers["location"]
-    assert "LATE.NS" in p.positions and not any(t.ticker == "LATE.NS" for t in p.trades)
-    lines = [j for j in p.decision_journal if j.get("ticker") == "LATE.NS"]
+    assert "LATE.NS" in p.positions and len(p.trades) == n_trades
+    lines = [j for j in p.decision_journal[n_journal:] if j.get("ticker") == "LATE.NS"]
     assert [j["action"] for j in lines] == ["MARKET_CLOSED_AT_BOOKING"]
     assert lines[0]["side"] == "SELL"
 
@@ -49,13 +54,15 @@ def test_close_all_stops_at_the_close_and_still_journals_and_saves(book, monkeyp
     eng = state.engine()
     monkeypatch.setattr(state, "marks", lambda t, **k: _fresh(t))
     _close_at_booking(monkeypatch, eng, after=1)          # A1 books, the close reaches B2
-    r = _client().post("/positions/close-all", follow_redirects=False)
+    c = _client()
+    n_journal = len(p.decision_journal)
+    r = c.post("/positions/close-all", follow_redirects=False)
     assert r.status_code == 303 and "closed_all=1" in r.headers["location"]
     assert "left_open=2" in r.headers["location"]
     assert "A1.NS" not in p.positions and "B2.NS" in p.positions and "C3.NS" in p.positions
-    mcab = [j for j in p.decision_journal if j.get("action") == "MARKET_CLOSED_AT_BOOKING"]
+    mcab = [j for j in p.decision_journal[n_journal:] if j.get("action") == "MARKET_CLOSED_AT_BOOKING"]
     assert [j["ticker"] for j in mcab] == ["B2.NS"]           # C3 is never attempted
-    line = [j for j in p.decision_journal if j.get("action") == "CLOSE_ALL"][-1]
+    line = [j for j in p.decision_journal[n_journal:] if j.get("action") == "CLOSE_ALL"][-1]
     assert line["closed"] == 1 and len(line["left_open"]) == 2
     assert all("market closed" in s for s in line["left_open"])
     assert saves
@@ -67,17 +74,19 @@ def test_an_owner_buy_reaching_its_booking_after_the_close_books_nothing(book, m
     from web.tests.test_order_ticket import _mock_quotes
     _mock_quotes(monkeypatch, 500.0)
     calls = _close_at_booking(monkeypatch, eng)
-    r = _client().post("/scan/buy", data={"ticker": "TCS", "qty": "3"}, follow_redirects=False)
+    c = _client()
+    n_journal = len(p.decision_journal)
+    r = c.post("/scan/buy", data={"ticker": "TCS", "qty": "3"}, follow_redirects=False)
     assert r.status_code == 303
     assert r.headers["location"] == "/scan?error=market_closed&state=after_close"
     assert calls["n"] >= 1                            # the booking itself asked the clock
     assert "TCS.NS" not in p.positions
-    lines = [j for j in p.decision_journal if j.get("action") == "MARKET_CLOSED_AT_BOOKING"]
+    lines = [j for j in p.decision_journal[n_journal:] if j.get("action") == "MARKET_CLOSED_AT_BOOKING"]
     assert [(j["ticker"], j["side"]) for j in lines] == [("TCS.NS", "BUY")]
 
     # inside the session the same buy books (the test is not vacuous)
     monkeypatch.setattr(eng, "_trading_allowed", lambda now=None: True)
-    r = _client().post("/scan/buy", data={"ticker": "TCS", "qty": "3"}, follow_redirects=False)
+    r = c.post("/scan/buy", data={"ticker": "TCS", "qty": "3"}, follow_redirects=False)
     assert "TCS.NS" in p.positions and p.positions["TCS.NS"].qty == 3
 
 
