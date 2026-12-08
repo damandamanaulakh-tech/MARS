@@ -58,6 +58,22 @@ Atlas, not in any repo — repo moves never touch money or memory.
   OWN-BATCH-01) · after a squash merge the stop hook calls the pre-squash commits "unpushed": reset the local branch
   to the remote, never push them · the size-audit workflow (2 readers + 2 skeptics) and the S51 review (3 lenses x 3
   skeptics) ran clean on the session model; Workflow agents are capped at 2 at a time here.
+- **SEALED RESEARCH INPUTS (8 Dec, learned on X2 / PR #251): `trading/exits.py`, `trading/fees.py`,
+  `trading/calendars.py`, `trading/intraday_bars.py`, `trading/targets.py`, `trading/modes.py` and
+  `requirements.txt` are hashed by three frozen studies (sizing, re-entry, profit protection, 16 Nov). ANY byte
+  change - even adding a helper - fails `sizing-research`, `reentry-research` and the profit-protection step of
+  `test` with `sealed_inputs_changed`; the repair workflow forbids re-sealing ("a changed input needs a new study
+  and a new untouched holdout"). Put new code beside them (X2: `trading/exit_levels.py`, compared with
+  `check_exit` by test) and check `git diff --quiet origin/main -- <those files>` before every push. Locally:
+  `python -m research.<study>.study verify` (sizing needs CI's pinned packages). Also 8 Dec: GitHub left the push
+  run for b1fdd46 queued for 8 h with no jobs and never created its pull_request run; a stuck run cannot be
+  cancelled ("not queued yet") - a commit with real content restarts both.
+- **8 DEC 09:30 IST STATE:** PR #251 = X2 parts 1-2 (stop checked before re-scoring; At-risk list), 4 commits
+  plus the sealed-file fix; full local suite 4,557 passed; three review rounds (all upheld findings fixed).
+  X8 (60 s fill rule) is built on top in scratchpad worktree `x8b` (local/x8b, head 9a5525a): full suite 4,591
+  passed, review fixes in (rotation never sells below its rehearsed price, etc.); its PR opens after #251 merges,
+  and the owner is shown the change list first. S5 (overdue-stop watchdog) is next after X8, starting with one
+  question to the owner: does "under its stop" mean the day's close, or also a dip during the day that recovered?
 - **3 DEC 03:13 IST (read first): PR #245 = OWN-BATCH-01 (row S37, a strategy batch keeps the owner's Intraday
   switch) MERGED 03:12 IST on the owner's "ship S37 once all 12 checks pass" = main `c14d169`, LIVE 03:13 IST
   (`/healthz build_commit`, book save 03:13:28, write_error None, intraday_buying false). Branch restarted from main.

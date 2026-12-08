@@ -15,6 +15,7 @@ import copy
 import logging
 import math
 import time
+import uuid
 from contextlib import contextmanager
 from functools import wraps
 from dataclasses import dataclass
@@ -2020,6 +2021,14 @@ class TradingEngine:
             summary["exits_this_refresh"] = deadline_exits
             return summary
 
+        # OWNER ORDER 2026-12-02 (row X2 part 1, "Stop will also be checked"):
+        # every stop loss is checked on these fresh quotes BEFORE the history
+        # load and re-scoring below. A delayed (1-minute) quote expires while
+        # those run, and the loop then held a position already under its stop
+        # ("quote_expired_during_rescoring"). Same stop rule, checked earlier.
+        early_stops, early_sold = (self._stop_sweep(prices)
+                                   if self._trading_allowed(datetime.utcnow()) else ([], []))
+
         now = datetime.utcnow()
         # 2y, not 1y: the momentum ruler needs 252 bars and one calendar
         # year is only ~248-252 trading days — on the short side every
@@ -2035,6 +2044,7 @@ class TradingEngine:
         refresh_context = ci.prepare(tickers, cfg, datetime.utcnow(), interval='1d')
         intraday_context = (ci.prepare(intraday_names, cfg, datetime.utcnow(), client=self.broker, interval='5m')
                             if intraday_names else None)
+        self._journal_early_stop_context(early_sold, history, bench, refresh_context)
         # Recover deadlines crossed during history retrieval with a new quote
         # lookup; never turn an old pre-fetch clock into an after-hours fill.
         deadline_exits.extend(self.square_off_intraday())
@@ -2114,7 +2124,7 @@ class TradingEngine:
             self._journal_once_a_day("VALUATION_PASS_FAILED", now, {
                 "why": "valuation re-target / re-mark raised; targets untouched this pass"})
 
-        exits: list[str] = list(deadline_exits)
+        exits: list[str] = list(deadline_exits) + early_stops
         no_quote_held: list[str] = []
         for ticker in list(self.portfolio.positions.keys()):
             pos = self.portfolio.positions.get(ticker)
@@ -5136,6 +5146,121 @@ class TradingEngine:
                     f"Kill switch re-armed at "
                     f"{self.cfg.daily_loss_halt_pct * 100:.1f}% of that."),
         })
+
+    def _stop_sweep(self, prices) -> tuple[list[str], list[dict]]:
+        """Row X2 part 1: sell every position whose stop loss is hit on its
+        fresh, executable quote, before the slow part of the exit pass.
+
+        Only the stop loss (owner: "stop means stop loss"); target, trail,
+        score decay, max-hold and the valuation target stay in the full loop.
+        Same rule as check_exit (exit_levels.stop_hit), same sale path (_close), same
+        evidence, plus `stop_checked_before_rescoring` on the decision. A name
+        without an executable quote, or due for its intraday square-off, is
+        left to the full loop exactly as before. Never raises: a fault here
+        leaves every position to the full loop.
+
+        NOTHING IS READ BEFORE THE SALE (review of 7 Dec). The full loop's stop
+        sale carried a same-window market context, which needs history and
+        sector reads; reading them here first would put back the very delay
+        this check removes. So the sale records that the context was not yet
+        loaded (ci.unavailable, reason stop_sold_before_context_load) and the
+        refresh appends one EXIT_CONTEXT journal line per sale, linked by
+        trade and decision id, and adds `market_context_after_sale` to the
+        trade's exit evidence, once the context is read in the same pass
+        (_journal_early_stop_context). The sale's journal row is never
+        rewritten. Returns (sold tickers, sale records for that line)."""
+        from .exit_levels import stop_hit
+        sold: list[str] = []
+        records: list[dict] = []
+        try:
+            for ticker in list(self.portfolio.positions.keys()):
+                pos = self.portfolio.positions.get(ticker)
+                if pos is None:
+                    continue
+                clock = datetime.utcnow()
+                price = prices.get(ticker)
+                if (not price or price <= 0 or not qe.executable(prices, ticker, clock)
+                        or ir.is_due(pos, clock)):
+                    continue
+                xcfg = self._exit_cfg(pos, self.cfg)
+                if not stop_hit(pos, price, xcfg):
+                    continue
+                decision = de.exit_decision(pos, prices, clock, session=True)
+                decision["score_available"] = False
+                decision["stop_checked_before_rescoring"] = True
+                decision["market_context"] = ci.unavailable(
+                    ticker, clock, "stop_sold_before_context_load")
+                with de.capture(decision):
+                    should_exit, reason = check_exit(pos, price, pos.entry_score, xcfg, clock)
+                clock = datetime.utcnow()
+                if (should_exit and reason == "STOP_LOSS" and qe.executable(prices, ticker, clock)
+                        and self._trading_allowed(clock)):
+                    with de.capture(decision):
+                        self._close(ticker, price, reason, clock)
+                    sold.append(ticker)
+                    trade = self.portfolio.trades[-1] if self.portfolio.trades else None
+                    ev = (getattr(trade, "trade_evidence", None) or {}) if trade is not None and trade.ticker == ticker else {}
+                    records.append({"ticker": ticker, "pos": pos, "xcfg": xcfg,
+                                    "trade_id": ev.get("trade_id"),
+                                    "decision_id": (ev.get("exit") or {}).get("id")})
+        except Exception:
+            log.exception("early stop check failed; the full exit loop still runs")
+        return sold, records
+
+    def _journal_early_stop_context(self, records, history, bench, refresh_context) -> None:
+        """Row X2: the same-window market context for each early stop sale,
+        read in this same pass just after it, from the DAILY inputs the pass
+        has already loaded for every name held at its start (history, the
+        benchmark, the 1-day context). No extra read: an intraday name sold
+        early is not added to the 5-minute fetch (that would delay the rest of
+        the book's exits by up to the fetch budgets), so its context is the
+        daily one and says so.
+
+        Two records, both written once and never rewritten: an EXIT_CONTEXT
+        journal line (what the market-context page reads), and the trade's own
+        exit evidence gains `market_context_after_sale` beside the honest
+        `market_context` marker, so the trade screens and the trade evidence
+        archive carry it (review of 7 Dec). Never raises."""
+        for r in records or []:
+            try:
+                ticker, pos, xcfg = r["ticker"], r["pos"], r["xcfg"]
+                intraday = getattr(pos, "mode", "") == "intraday"
+                frame = (history or {}).get(ticker)
+                now = datetime.utcnow()
+                context = (ci.observation(refresh_context, ticker, frame, bench, xcfg, now)
+                           if refresh_context is not None
+                           else ci.unavailable(ticker, now, "context_inputs_unavailable"))
+                context = de.clean(context)
+                context["read_after_sale"] = True
+                if intraday:
+                    context["interval_note"] = ("daily context: the 5-minute context is not "
+                                                "read for a name already sold")
+                for t in reversed(self.portfolio.trades):
+                    ev = getattr(t, "trade_evidence", None) or {}
+                    if ev.get("trade_id") == r.get("trade_id") and (ev.get("exit") or {}).get("id") == r.get("decision_id"):
+                        ev["exit"].setdefault("market_context_after_sale", context)
+                        break
+                self.portfolio.decision_journal.append({
+                    "ts": now.isoformat(), "action": "EXIT_CONTEXT", "ticker": ticker,
+                    # linked, not "decision_id": /decisions/<id> must keep
+                    # finding the SELL row itself
+                    "for_trade_id": r.get("trade_id"), "for_decision_id": r.get("decision_id"),
+                    "evidence": de.clean({"ticker": ticker, "mode": getattr(pos, "mode", "") or "",
+                                 # its own path: the market-context page lists the
+                                 # latest row per (ticker, mode, path), so the sale
+                                 # row stays listed beside this one
+                                 "path": "exit_context", "id": uuid.uuid4().hex,
+                                 "for_decision_id": r.get("decision_id"),
+                                 "for_trade_id": r.get("trade_id"),
+                                 "at": de.stamp(now), "market_context": context,
+                                 "bar": de.bar_context(frame),
+                                 "benchmark": {"ticker": self.cfg.benchmark, **de.bar_context(bench)},
+                                 "context_for": "STOP_LOSS sold before the context read"}),
+                    "why": ("Same-window market context for the stop sale above, read just "
+                            "after the sale so the stop never waited for it."),
+                })
+            except Exception:
+                log.exception("early stop context line failed for %s", r.get("ticker"))
 
     def _exit_cfg(self, pos, cfg: Config) -> Config:
         """The exit rules of the trade category this position was BOUGHT

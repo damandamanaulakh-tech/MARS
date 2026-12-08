@@ -227,7 +227,7 @@ def positions_view(
         t = e.get("ticker")
         if t and t not in latest_score and e.get("current_score") is not None:
             try:
-                latest_score[t] = float(e["current_score"])
+                latest_score[t] = (float(e["current_score"]), e.get("ts"))
             except (TypeError, ValueError):
                 pass
         if (t and t not in buy_components and e.get("action") == "BUY"
@@ -240,6 +240,12 @@ def positions_view(
     rows = []
     tot_invested = tot_value = 0.0
     sec_index = sector_labels.nse_index()
+    # Row X2 part 2: each holding's own time limit (its segment's exit
+    # settings, as the exit pass reads them) for the At-risk list.
+    try:
+        exit_cfg_of = state.engine()._exit_cfg
+    except Exception:
+        exit_cfg_of = None
     for pos in p.positions.values():
         # Owner pick 2026-12-01 "Show only": the label stored at the buy (or
         # the app's map) as before; a name both leave "Unknown" shows NSE's
@@ -271,7 +277,9 @@ def positions_view(
         pnl_pct = (ltp / pos.entry_price - 1) * 100 if pos.entry_price else 0.0
         tot_invested += invested
         tot_value += value
-        cur_score = latest_score.get(pos.ticker)
+        # Row X2 review (7 Dec): a score journaled before this position was
+        # bought belongs to an earlier holding of the same name - not used.
+        cur_score = _score_since_entry(latest_score.get(pos.ticker), pos.entry_date)
         decay_floor = _decay_floor_for(pos, cfg, floor_cache)
         decay_watch = cur_score is not None and cur_score <= decay_floor + 5
         # Item 38: days held = today (IST) minus the entry DAY. A future-dated
@@ -289,6 +297,13 @@ def positions_view(
             "markers": _row_markers(pos, decay_watch,
                                     pos.ticker in danger_tightened),
             "entry_price": pos.entry_price,
+            "max_hold_days": _max_hold_days(pos, cfg, exit_cfg_of),
+            "mode": getattr(pos, "mode", "") or "",
+            "trail_level": _trail_level(pos, ltp if available else None, cur_score,
+                                        cfg, exit_cfg_of),
+            "rule_due": _rule_due(pos, ltp if available else None, cur_score, cfg, exit_cfg_of),
+            "price_kind": _price_kind(quote_ev, ltp_is_live,
+                                      qe.executable(prices, pos.ticker) if available else False),
             "ltp": ltp,
             "ltp_live": ltp_is_live,
             "ltp_available": available,
@@ -361,8 +376,114 @@ def positions_view(
             "segments": {segment: category_budgets.LABELS[segment]
                          for segment in category_budgets.OWNER_SEGMENTS},
             **_sector_event_context(p, cfg),
+            "at_risk": _at_risk_context(rows),
         },
     )
+
+
+def _max_hold_days(pos, cfg, exit_cfg_of):
+    """The holding's own time limit in days (None when it cannot be read)."""
+    try:
+        days = (exit_cfg_of(pos, cfg) if exit_cfg_of else cfg).max_hold_days
+        return int(days) if days is not None else None
+    except Exception:
+        return None
+
+
+def _score_since_entry(entry, entry_date):
+    """(score, journal ts) -> the score, or None when it was journaled before
+    the position's entry (an earlier holding of the same name)."""
+    if not entry:
+        return None
+    score, ts = entry
+    try:
+        when = qe.utc(ts) if ts else None
+        if when is not None and when < qe.utc(entry_date):
+            return None
+    except Exception:
+        pass
+    return score
+
+
+def _entry_score_comparable(pos) -> bool:
+    """check_exit only compares an intraday score with its entry score when
+    the entry was scored on the same 5-minute frame (engine.refresh)."""
+    if getattr(pos, "mode", "") != "intraday":
+        return True
+    entry_bar = (((getattr(pos, "trade_evidence", None) or {}).get("entry") or {})
+                 .get("bar") or {})
+    return entry_bar.get("interval") == "5m" and entry_bar.get("status") == "ready"
+
+
+def _rule_due(pos, ltp, cur_score, cfg, exit_cfg_of):
+    """Row X2 review (7 Dec): which sale rule the exit pass would fire at this
+    price - check_exit itself on a copy of the position (it moves the peak;
+    the copy keeps the real one untouched), then the valuation target as the
+    engine applies it. None = no rule met, or no price. Display only."""
+    if not ltp:
+        return None
+    try:
+        import copy as _copy
+        from trading.exits import check_exit
+        xcfg = exit_cfg_of(pos, cfg) if exit_cfg_of else cfg
+        ctx = {"score_available": cur_score is not None,
+               "entry_score_comparable": _entry_score_comparable(pos)}
+        with de.capture(ctx):
+            hit, reason = check_exit(_copy.copy(pos), float(ltp),
+                                     cur_score if cur_score is not None else pos.entry_score,
+                                     xcfg, datetime.utcnow())
+        if (reason != "STOP_LOSS"
+                and (getattr(pos, "val_target", None) or {}).get("exit_due")
+                and bool(getattr(cfg, "valuation_exit_enabled", True))
+                and not getattr(xcfg, "disable_exits", False)):
+            return "VAL_TARGET_DOWN"
+        return reason if hit else None
+    except Exception:
+        return None
+
+
+def _trail_level(pos, ltp, cur_score, cfg, exit_cfg_of):
+    """Row X2 review (7 Dec): the price at which the holding's own trailing
+    stop sells it (exit_levels.trail_level, the check_exit rule), for the At-risk
+    advice. None when there is no price, the trail is not armed, or it cannot
+    be read. Display only."""
+    if not ltp:
+        return None
+    try:
+        from trading.exit_levels import trail_level
+        xcfg = exit_cfg_of(pos, cfg) if exit_cfg_of else cfg
+        return trail_level(pos, ltp, cur_score, xcfg,
+                           score_available=cur_score is not None,
+                           entry_score_comparable=_entry_score_comparable(pos))
+    except Exception:
+        return None
+
+
+def _price_kind(quote_ev, live, tradable=False) -> str:
+    """live / delayed (a 1-minute candle the engine would trade on now) /
+    delayed_expired (a candle it would not) / daily_close (yfinance close,
+    never tradable) / unknown, for the At-risk card's wording."""
+    if live:
+        return "live"
+    src = (quote_ev or {}).get("source")
+    if src == "upstox_1min_delayed":
+        return "delayed" if tradable else "delayed_expired"
+    if src == "yf_close":
+        return "daily_close"
+    return "unknown"
+
+
+def _at_risk_context(rows) -> dict:
+    """Row X2 part 2 (owner 2 Dec): holdings below their buy price or near
+    their stop, under Event watch. Display only; a broken panel hides, never
+    takes the page down (the /positions 500 lesson)."""
+    try:
+        from ..at_risk import at_risk
+        from trading.calendars import is_market_open
+        return at_risk(rows, market_open=is_market_open())
+    except Exception:
+        log.exception("at-risk panel failed")
+        return {"rows": [], "not_judged": [], "near_stop_pct": None, "time_exit_soon_days": None}
 
 
 def _sector_event_context(p, cfg) -> dict:

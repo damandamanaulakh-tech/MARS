@@ -231,6 +231,40 @@
 </div>
 {% endif %}
 
+{% if at_risk and (at_risk.rows or at_risk.not_judged) %}
+<div class="mb-6 bg-white border-2 border-rose-300 p-4 lg:p-5" data-at-risk="1"><!-- at_risk_marker -->
+  <div class="font-black text-lg">🔻 At risk — open trades below their buy price, near their stop or trailing stop, or with a sale rule met</div>
+  <div class="text-xs text-ink-soft mt-1">
+    {% if at_risk.rows %}{{ at_risk.rows | length }} holding{{ '' if at_risk.rows | length == 1 else 's' }}: a rule already met first, then closest to the next sale level (stop or trailing stop).{% else %}No holding with a price to judge is below its buy price or near its stop.{% endif %}{% if at_risk.market_open is false %} <strong>Markets are closed:</strong> nothing is sold before the next in-session check (from 09:15 IST).{% endif %}
+    "Near" = within {{ '%.0f' % at_risk.near_stop_pct }}% above the stop or trailing stop (a display setting, not a rule — tell me another number if you prefer).
+    <strong>Nothing here sells by itself:</strong> each line says what the app's own rules will do next.
+  </div>
+  <div class="mt-3 space-y-2">
+    {% for a in at_risk.rows %}
+    <div class="border border-line p-3 {% if a.due %}bg-rose-50 border-rose-400{% elif a.near_stop or a.near_trail %}bg-amber-50{% endif %}" data-at-risk-row="{{ a.ticker }}" data-advice="{{ a.advice_key }}">
+      <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <a href="/chart/{{ a.ticker }}" class="font-bold">{{ a.ticker }}</a>
+        <span class="text-xs text-ink-faint">{{ a.category }}{% if a.sector %} · {{ a.sector }}{% endif %}</span>
+        <span class="text-sm font-semibold {% if a.pnl_pct < 0 %}text-rose-700{% else %}text-emerald-700{% endif %}">{{ '%+.2f' % a.pnl_pct }}%{% if a.pnl is not none %} ({{ '−' if a.pnl < 0 else '+' }}₹{{ '{:,.0f}'.format(a.pnl | abs) }}){% endif %}</span>
+        {% for m in a.markers %}<span class="text-[10px] uppercase tracking-wide text-ink-faint">{{ m }}</span>{% endfor %}
+      </div>
+      <div class="mt-1 grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-1 text-xs">
+        <div>Qty <strong>{{ a.qty }}</strong> · bought {{ a.entry_date }}</div>
+        <div>Buy <strong>{{ '₹{:,.2f}'.format(a.entry_price) }}</strong> · now <strong>{{ '₹{:,.2f}'.format(a.ltp) }}</strong>{% if a.price_note %} <span class="text-ink-faint">{{ a.price_note | trim }}</span>{% endif %}</div>
+        <div>Stop <strong>{{ '₹{:,.2f}'.format(a.stop_price) }}</strong>{% if a.gap_to_stop_pct is not none %} · {% if a.gap_to_stop_pct > 0 %}{{ '%.1f' % a.gap_to_stop_pct }}% away{% else %}<span class="text-rose-700 font-semibold">reached</span>{% endif %}{% endif %}{% if a.trail_level %}<br>Trailing stop <strong>{{ '₹{:,.2f}'.format(a.trail_level) }}</strong> · {% if a.gap_to_trail_pct > 0 %}{{ '%.1f' % a.gap_to_trail_pct }}% away{% else %}<span class="text-rose-700 font-semibold">reached</span>{% endif %}{% endif %}</div>
+        <div>Target {% if a.target_price %}<strong>{{ '₹{:,.2f}'.format(a.target_price) }}</strong>{% else %}—{% endif %}{% if a.days_left is not none %} · day {{ a.days_held }} of {{ a.max_hold_days }}{% endif %}</div>
+      </div>
+      <div class="mt-1 text-xs"><span class="font-semibold">What happens next:</span> {{ a.advice }}</div>
+      <div class="mt-0.5 text-[11px] text-ink-faint">{{ a.facts | join(' · ') }}</div>
+    </div>
+    {% endfor %}
+  </div>
+  {% if at_risk.not_judged %}
+  <div class="mt-2 text-xs text-ink-faint">Not judged (no live price right now): {{ at_risk.not_judged | join(', ') }}.</div>
+  {% endif %}
+</div>
+{% endif %}
+
 {% if rows %}
 <div class="bg-white border border-line p-3 lg:p-4 mb-3 text-xs"><!-- marker_legend_marker -->
   <div class="text-[10px] tracking-widest text-ink-faint uppercase mb-2">Markers on this page — what each one means</div>
