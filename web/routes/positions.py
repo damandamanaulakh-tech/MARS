@@ -860,15 +860,19 @@ def update_notes(
 _GONE = "position_gone"
 
 
-def _owner_close(p, eng, ticker, price, reason, decision_of, now):
+def _owner_close(p, eng, ticker, price, reason, decision_of, now, expect_qty=None):
     """Sell one name for an owner button. Returns ("closed", None) or
-    (outcome, why) with outcome in already_sold / no_fresh_price / left_open.
-    Never raises for a name; the book lock is held only for the re-check and
-    the booking (no network inside it)."""
+    (outcome, why) with outcome in already_sold / no_fresh_price / left_open /
+    changed. Never raises for a name; the book lock is held only for the
+    re-check and the booking (no network inside it). `expect_qty`: the
+    quantity the owner's page showed - a different one now (a split/bonus
+    applied since, by any check) refuses a typed price ("changed")."""
     with p._lock:
         pos = p.positions.get(ticker)
         if pos is None:
             return "already_sold", "sold by another check before this one"
+        if expect_qty is not None and int(pos.qty) != int(expect_qty):
+            return "changed", f"quantity {expect_qty} on the page, {pos.qty} now"
         decision = decision_of(pos)
         try:
             with de.capture(decision):
@@ -930,11 +934,12 @@ async def sell_position(request: Request, ticker: str):
         return RedirectResponse("/positions?error=owner_only", status_code=303)
     form = await request.form()
     typed = (form.get("price") or "").strip()
+    shown = (form.get("shown_qty") or "").strip()
     from starlette.concurrency import run_in_threadpool
-    return await run_in_threadpool(_sell_one, ticker, typed)
+    return await run_in_threadpool(_sell_one, ticker, typed, shown)
 
 
-def _sell_one(ticker: str, typed: str):
+def _sell_one(ticker: str, typed: str, shown: str = ""):
     p = state.portfolio()
     if ticker not in p.positions:
         err = "already_sold" if _sold_today(p, ticker) else "not_found"
@@ -995,7 +1000,12 @@ def _sell_one(ticker: str, typed: str):
         de.put(d, "quote", quote_ev, "owner price or real-time routed quote", passed=True)
         return d
 
-    outcome, why = _owner_close(p, eng, ticker, price, "OWNER_SELL", decision_of, now)
+    expect = None
+    if typed and shown.isdigit():
+        expect = int(shown)     # a typed price belongs to the quantity the page showed
+    outcome, why = _owner_close(p, eng, ticker, price, "OWNER_SELL", decision_of, now, expect_qty=expect)
+    if outcome == "changed":
+        return RedirectResponse(f"/positions?error=split_applied&t={ticker}", status_code=303)
     if outcome == "already_sold":
         return RedirectResponse(f"/positions?error=already_sold&t={ticker}", status_code=303)
     if outcome == "no_fresh_price":
@@ -1381,7 +1391,9 @@ def add_manual_position(
                 entry = de.finish(d, "imported", "Recorded existing holding; automatic selection gates were not run")
                 pos.trade_evidence = {"schema": 1, "trade_id": d["id"], "entry": entry, "amendments": [], "amendments_omitted": 0}
                 p.cash -= notional
-                p.positions[ticker] = pos
+                # Row S12 review: replace the holdings dict, never change it in
+                # place (a pass may be iterating the old one).
+                p.positions = {**p.positions, ticker: pos}
                 de.journal_decision(p, d, "imported", entry["reason"])
             p.save()
     except ModeBusy:

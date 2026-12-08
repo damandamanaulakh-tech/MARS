@@ -116,3 +116,42 @@ Mutation runs: each of 14 guards removed one at a time fails a test (the re-chec
   carries the ticker, not the trade).
 - Manual add still turns a bad date into today and stamps a made-up score of 70 (ROOT-ROUTE-14
   residuals).
+
+## Review, 8 Dec 16:00 IST
+
+The full suite on the first cut: 4,645 passed, 11 failed. Two were real, and both are fixed:
+
+- Sell had lost the "finite price" check on a fetched live price.
+- The split-first step could raise on an unusual engine object.
+
+The other nine: a test stand-in book without the lock, and limit-order fixtures without a status
+(an order without a status now reads as open).
+
+An independent review (two lenses, two skeptics per finding) upheld 10 findings; 4 were refuted.
+Most come from "Sell anytime": an owner sale no longer waits for a running pass, so a pass must
+never meet a holding that vanished under it. Fixed:
+
+1. **The root cause** (high): `_close` and `_open` now REPLACE the holdings dict instead of
+   changing it in place, as does manual add. A pass iterating the book keeps the dict it started
+   with and never meets "dictionary changed size during iteration". That covers the scan's
+   per-holding loops, `risk.can_open`'s sums, intraday recovery, the drawdown map and
+   `portfolio_marks`. Only these three writers ever change the dict during trading.
+2. **A scan stopped with KeyError when the owner sold a name the same pass had just bought**
+   (high, found twice). The entry record is now captured right after each open
+   (`_entry_record`, which falls back to the closed trade), and the bookkeeping reads that.
+3. **A pyramid add could debit cash for a holding the owner sold** (high). Inside the book lock the
+   holding is checked to still be the one planned; a sale during the re-fetch skips that name only.
+4. **The split refusal depended on which check applied the split** (high). The Sell form now
+   carries the quantity the page showed (`shown_qty`). A typed price is refused when the quantity
+   has changed since, whoever changed it.
+5. **A filled limit order could be flipped to "cancelled" by a second order check** (medium, found
+   twice). The "already held" check before the mode lock is removed. It runs only inside the lock,
+   after the status check.
+6. **Direct holding reads were left in the valuation pass, the valuation re-target and rotation
+   sales** (medium and low). They now skip a sold name (rotation: `position_gone`).
+7. **The book-value test also passed on the old code** (low). It now holds an owner sale on the
+   book while the value is read.
+
+Mutation runs after the review: 22 guards removed one at a time. 21 fail a test. The remaining one
+is equivalent: the order status check before the lock, which the check inside it covers.
+

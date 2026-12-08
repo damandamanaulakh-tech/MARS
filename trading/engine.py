@@ -1069,6 +1069,7 @@ class TradingEngine:
             pass
 
         opened: List[str] = []
+        opened_entry: dict = {}     # row S12: entry records captured at each open
         skipped: List[dict] = [
             {"ticker": t, "reason": "intraday_data_" + info["reason"]}
             for t, info in intraday_details.items()
@@ -1587,6 +1588,9 @@ class TradingEngine:
                         continue
                     raise
                 opened.append(pick["ticker"])
+                # Row S12 review: the entry record is captured now - the owner
+                # may sell this holding before the bookkeeping below runs.
+                opened_entry[pick["ticker"]] = self._entry_record(pick["ticker"])
         self._journal_budget_full(skipped, now)
         self._journal_intraday_off(skipped, now)
         self._journal_loss_halt(skipped, now)
@@ -1631,7 +1635,7 @@ class TradingEngine:
         self.portfolio.last_scan_picks = [
             {
                 "ticker": r["ticker"], "score": r["score"],
-                "decision_id": (self.portfolio.positions[r["ticker"]].trade_evidence.get("entry", {}).get("id") if r["ticker"] in opened else r["decision"]["id"]),
+                "decision_id": (opened_entry.get(r["ticker"], {}).get("id") if r["ticker"] in opened else r["decision"]["id"]),
                 "reasoning": r["reasoning"], "last_close": r["last_close"],
                 "timing_pass": r["timing_pass"],
                 "bar": de.bar_context(signal_history.get(r["ticker"])),
@@ -1656,9 +1660,9 @@ class TradingEngine:
             failures = [k for k, v in d["gates"].items() if v["state"] == "failed"]
             unavailable = [k for k, v in d["gates"].items() if v["state"] == "unavailable"]
             reason = skip_reasons.get(ticker) or (failures[0] if failures else unavailable[0] if unavailable else "not selected")
-            bought_here = ticker in opened and (self.portfolio.positions[ticker].trade_evidence.get("entry") or {}).get("id") == d["id"]
+            bought_here = ticker in opened and opened_entry.get(ticker, {}).get("id") == d["id"]
             outcome = "bought" if bought_here else "blocked" if ticker in skip_reasons or failures else "unavailable" if unavailable else "not_selected"
-            observed = self.portfolio.positions[ticker].trade_evidence["entry"] if bought_here else d
+            observed = opened_entry[ticker] if bought_here else d
             de.journal_decision(self.portfolio, observed, outcome, "Entry executed" if bought_here else reason)
 
         # 🎹 Parameter Piano — the FULL scan hit-map, every ticker × every real
@@ -1676,7 +1680,7 @@ class TradingEngine:
             "volume_gates": self._volume_gate_summary(ranked, skipped, cfg),
             "rows": {
                 r["ticker"]: {
-                    "decision_id": (self.portfolio.positions[r["ticker"]].trade_evidence.get("entry", {}).get("id") if r["ticker"] in opened else r["decision"]["id"]),
+                    "decision_id": (opened_entry.get(r["ticker"], {}).get("id") if r["ticker"] in opened else r["decision"]["id"]),
                     "c": {k: round(float(v), 1)
                           for k, v in (r.get("components") or {}).items()},
                     "score": round(float(r["score"]), 1),
@@ -2363,11 +2367,16 @@ class TradingEngine:
                         continue
                     add_qty, notional = plan
                     fill = slippage_price(ltp, "BUY", cfg)
-                    next_basis = fees.add_basis(pos, add_qty, fill, now)
+                    try:
+                        next_basis = fees.add_basis(pos, add_qty, fill, now)
+                    except ValueError:
+                        continue    # row S12: e.g. the owner sold it during the re-fetch
                     buy_cost = next_basis["orders"][-1]["fee"]["total"]
                     if add_qty * fill + buy_cost > self.portfolio.cash + 1e-8:
                         continue
                     with self.portfolio._lock:
+                        if self.portfolio.positions.get(ticker) is not pos:
+                            continue    # row S12: the owner sold it before the book was free
                         if not qe.fill_fresh(prices, ticker, datetime.utcnow()):
                             continue    # row X8: aged past 60 s waiting for the book
                         if self.portfolio.entry_block_reason():
@@ -2648,7 +2657,7 @@ class TradingEngine:
         # Snapshot the trade category + exit levels at entry so the position
         # carries its own stop/target (the daily scan rotates cfg.mode across
         # intraday/short/swing/positional, so the live cfg won't match later).
-        self.portfolio.positions[pick["ticker"]] = PaperPosition(
+        new_pos = PaperPosition(
             ticker=pick["ticker"], qty=qty, entry_price=fill_price,
             entry_date=now, sector=cfg.sector_map.get(pick["ticker"], "Unknown"),
             peak_price=fill_price, entry_score=pick["score"],
@@ -2669,6 +2678,10 @@ class TradingEngine:
             # Item 19: where the target came from (valuation base or k x ATR)
             val_target=copy.deepcopy(pick.pop("val_target", None) or {}),
         )
+        # Row S12 review (8 Dec): the holdings dict is REPLACED, never changed in
+        # place, so a pass reading the old one (owner sales run anytime) never
+        # meets "dictionary changed size during iteration".
+        self.portfolio.positions = {**self.portfolio.positions, pick["ticker"]: new_pos}
         pm.remember(self.portfolio.positions[pick["ticker"]], fill_price,
                     "entry_fill", now, asof=now.date().isoformat())
         ir.ensure(self.portfolio.positions[pick["ticker"]], now)
@@ -2836,7 +2849,9 @@ class TradingEngine:
         if retarget:
             self._valuation_retarget(VE, today, now, prices)
         for ticker in list(self.portfolio.positions.keys()):
-            pos = self.portfolio.positions[ticker]
+            pos = self.portfolio.positions.get(ticker)
+            if pos is None:
+                continue                # row S12: sold by the owner meanwhile
             vt = getattr(pos, "val_target", None) or {}
             if vt.get("source") not in VE.SOURCE_SET:
                 continue
@@ -2887,7 +2902,9 @@ class TradingEngine:
     def _valuation_retarget_one(self, VE, t: str, rec, today, now: datetime,
                                 price=None) -> None:
         """A3 for one held position (see _valuation_retarget)."""
-        pos = self.portfolio.positions[t]
+        pos = self.portfolio.positions.get(t)
+        if pos is None:
+            return                      # row S12: sold by the owner meanwhile
         target, diag = VE.target_from_record(rec, pos.entry_price, today)
         if target is None:
             return
@@ -3873,7 +3890,9 @@ class TradingEngine:
         """Book one planned rotation sale and its journal line."""
         s, px = c["s"], c["px"]
         t = s["ticker"]
-        pos = self.portfolio.positions[t]
+        pos = self.portfolio.positions.get(t)
+        if pos is None:
+            raise ValueError("position_gone")   # row S12: the owner sold it meanwhile
         fund = c["fund"]
         short_of = self._rotation_short_of(c)
         partners = c.get("together_with") or []
@@ -4393,6 +4412,17 @@ class TradingEngine:
             "evidence": copy.deepcopy(trade_ev["exit"]), "exit_reason": reason})
         pos.qty -= half
 
+    def _entry_record(self, ticker: str) -> dict:
+        """Row S12 review: a just-opened holding's entry record - from the book,
+        or from its closed trade when the owner sold it straight away."""
+        pos = self.portfolio.positions.get(ticker)
+        if pos is not None:
+            return ((getattr(pos, "trade_evidence", None) or {}).get("entry")) or {}
+        for tr in reversed(self.portfolio.trades[-50:]):
+            if tr.ticker == ticker:
+                return ((getattr(tr, "trade_evidence", None) or {}).get("entry")) or {}
+        return {}
+
     @_book_lock
     def _close(self, ticker: str, raw_price: float, reason: str, now: datetime) -> None:
         if ticker not in self.portfolio.positions:
@@ -4414,7 +4444,9 @@ class TradingEngine:
         gross = (exit_price - pos.entry_price) * pos.qty
         cost_ev, cost_basis, dp_change = fees.prepare_exit(self.portfolio, pos, pos.qty, exit_price, now, self.cfg)
         costs = cost_ev["total"]
-        self.portfolio.positions.pop(ticker)
+        # Row S12 review (8 Dec): replace the holdings dict instead of changing it
+        # in place - a pass iterating the old dict is never disturbed.
+        self.portfolio.positions = {k: v for k, v in self.portfolio.positions.items() if k != ticker}
         self.portfolio.cash += cost_ev["cash_credit"]
         fees.commit_exit_state(self.portfolio, pos, cost_basis, dp_change)
         net_pnl = gross - costs

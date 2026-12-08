@@ -356,3 +356,32 @@ def test_cancelling_an_order_that_already_filled_says_so(book):
         assert "error=order_not_open" in r.headers["location"] and o["status"] == "filled"
     finally:
         p.pending_orders.remove(o)
+
+
+def test_a_typed_price_is_refused_when_the_quantity_changed_since_the_page(book, monkeypatch):
+    # review of 8 Dec: the split refusal only fired when the button's own call
+    # applied the split; a split applied by the 09:20 job first slipped through.
+    p, _ = book
+    _hold(p, "SPLIT.NS", qty=20, entry=500.0)      # already restated to 20 by another check
+    eng = state.engine()
+    monkeypatch.setattr(eng, "_absorb_corporate_actions", lambda where: None)
+    c = _client()
+    r = c.post("/positions/SPLIT.NS/sell", data={"price": "990", "shown_qty": "10"}, follow_redirects=False)
+    assert "error=split_applied" in r.headers["location"] and "SPLIT.NS" in p.positions
+    r = c.post("/positions/SPLIT.NS/sell", data={"price": "495", "shown_qty": "20"}, follow_redirects=False)
+    assert "sold=SPLIT.NS" in r.headers["location"] and p.trades[-1].qty == 20
+    _hold(p, "SHOWN.NS", qty=7)
+    assert 'name="shown_qty" value="7"' in c.get("/positions").text
+
+
+def test_a_filled_order_is_never_flipped_to_cancelled_by_a_second_check(book):
+    p, _ = book
+    o = _order(p, status="filled")
+    _hold(p, "LIM.NS")
+    try:
+        orders._fill(state.engine(), o, 99.0, datetime.utcnow())
+        assert o["status"] == "filled"
+        assert not [j for j in p.decision_journal if j.get("action") == "OWNER_ORDER_CANCELLED"
+                    and j.get("order_id") == o["id"]]
+    finally:
+        p.pending_orders.remove(o)

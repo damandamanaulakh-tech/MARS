@@ -117,13 +117,11 @@ def _fill(engine, o: dict, price: float, now: datetime) -> None:
     entry path — the segment saved on the owner ticket."""
     p = engine.portfolio
     cfg = engine.cfg
-    tkr = o["ticker"]
-    if tkr in p.positions:
-        o["status"] = "cancelled"
-        o["note"] = "already held when limit touched"
-        _journal(p, {"ts": now.isoformat(), "action": "OWNER_ORDER_CANCELLED",
-                     "ticker": tkr, "order_id": o["id"], "why": o["note"]})
-        return
+    if o.get("status", "open") != "open":
+        return      # row S12 review: another check filled, cancelled or expired it
+    # Row S12 review: the "already held" check runs only inside the lock
+    # (_fill_locked), after the status check - before the lock it could
+    # cancel an order another check had just filled.
 
     # AUDIT S-6: held under the shared mode lock so a fill never interleaves
     # with a scan pass (it reads cash and the book the pass is changing).

@@ -80,16 +80,95 @@ def test_the_kill_switch_skips_a_name_the_owner_sold(eng, monkeypatch):
 
 
 def test_the_book_value_is_read_with_cash_and_holdings_together(eng):
+    # review of 8 Dec: the first version of this test also passed on the
+    # pre-S12 code. Here an owner sale holds the book while the value is read:
+    # without the lock around BOTH reads, the cash is read before the sale and
+    # the holdings after it - a whole position missing.
+    import time
     p = eng.portfolio
     _hold(eng, "A.NS")
     before = p.cash + 100 * 100.0
-    got = []
-    p._lock.acquire()                              # an owner sale is booking
-    th = threading.Thread(target=lambda: got.append(p.equity({"A.NS": 100.0})))
+    holding = threading.Event()
+
+    def owner_sale():
+        with p._lock:
+            holding.set()
+            time.sleep(0.3)                       # the value read starts meanwhile
+            p.positions = {k: v for k, v in p.positions.items() if k != "A.NS"}
+            p.cash += 100 * 100.0
+    th = threading.Thread(target=owner_sale)
     th.start()
-    th.join(0.3)
-    p.positions.pop("A.NS")                        # the sale: holding out, cash in
-    p.cash += 100 * 100.0
-    p._lock.release()
+    holding.wait(2)
+    got = p.equity({"A.NS": 100.0})
     th.join(2)
-    assert got and abs(got[0] - before) < 1e-6     # never cash-before + holdings-after
+    assert abs(got - before) < 1e-6                 # never cash-before + holdings-after
+
+
+def test_a_sale_replaces_the_holdings_dict_so_a_running_loop_is_never_disturbed(eng):
+    for t in ("A.NS", "B.NS", "C.NS"):
+        _hold(eng, t)
+    seen = []
+    for t, pos in eng.portfolio.positions.items():        # a pass iterating the book
+        seen.append(t)
+        if t == "A.NS":
+            eng._close("B.NS", 100.0, "OWNER_SELL", datetime.utcnow())   # the owner's sale
+    assert seen == ["A.NS", "B.NS", "C.NS"]                # no RuntimeError mid-loop
+    assert "B.NS" not in eng.portfolio.positions
+
+
+def test_a_rotation_sale_of_a_name_the_owner_sold_is_refused_by_name(eng):
+    with pytest.raises(ValueError, match="position_gone"):
+        eng._rotation_sell({"s": {"ticker": "NOPE.NS"}, "px": 100.0, "fund": {}}, {}, datetime.utcnow(),
+                           [], 0.9, 0.0, [])
+
+
+def test_the_valuation_pass_skips_a_name_the_owner_sold(eng):
+    eng._valuation_retarget_one(None, "NOPE.NS", {}, datetime.utcnow().date(), datetime.utcnow())   # no KeyError
+
+
+def test_a_scan_survives_the_owner_selling_a_name_it_just_bought(tmp_path, monkeypatch):
+    # review of 8 Dec: the scan's bookkeeping read every opened name from the
+    # book and raised KeyError when the owner had sold it straight away.
+    from trading.tests.test_audit_s4_s9_2026_10_02 import _scan_engine
+    e = _scan_engine(tmp_path, monkeypatch)
+    e.portfolio.positions.pop("OLD.NS", None)
+    e.portfolio.cash = 50_000_000.0
+    monkeypatch.setattr(e.portfolio, "save", lambda *a, **k: True)
+    real_open = e._open
+
+    def open_then_owner_sells(pick, *a, **k):
+        real_open(pick, *a, **k)
+        with e.portfolio._lock:               # the owner's Close all lands now
+            e._close(pick["ticker"], 100.0, "OWNER_CLOSE_ALL", datetime.utcnow())
+    monkeypatch.setattr(e, "_open", open_then_owner_sells)
+    r = e.scan()                               # does not raise
+    assert r.opened
+    picks = {x["ticker"]: x for x in e.portfolio.last_scan_picks}
+    for t in r.opened:
+        assert picks[t]["decision_id"]         # the entry record, read from the closed trade
+    assert e.portfolio.last_scan_opened == r.opened         # the pass finished its bookkeeping
+
+
+def test_a_pyramid_add_never_debits_for_a_holding_the_owner_sold(eng, monkeypatch):
+    from trading import fees
+    pos = _hold(eng, "A.NS")
+    eng._frames["A.NS"] = _frame(99.0)
+    eng._live["A.NS"] = 120.0                  # a winner below its 130 target
+    eng.cfg.pyramid_enabled = True
+    monkeypatch.setattr("trading.pyramid.pyramid_plan", lambda pos, ltp, cash, cfg: (10, 1300.0))
+    real_basis = fees.add_basis
+
+    reached = []
+
+    def basis_then_owner_sells(p_, *a, **k):
+        reached.append(1)
+        out = real_basis(p_, *a, **k)
+        with eng.portfolio._lock:              # the owner's Sell lands before the book is free
+            eng._close("A.NS", 130.0, "OWNER_SELL", datetime.utcnow())
+        return out
+    monkeypatch.setattr("trading.engine.fees.add_basis", basis_then_owner_sells)
+    eng.refresh()
+    assert reached                             # the pyramid step really ran
+    cash_after_sale = [t for t in eng.portfolio.trades if t.ticker == "A.NS"]
+    assert cash_after_sale and not any(j.get("action") == "PYRAMID_ADD" for j in eng.portfolio.decision_journal)
+    assert "A.NS" not in eng.portfolio.positions and pos.pyramid_adds == 0
