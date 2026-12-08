@@ -124,7 +124,7 @@ def test_positions_page_renders_the_alert(monkeypatch):
     # keep the render offline: /positions marks to market, and an unpatched
     # mark reaches for live quotes
     monkeypatch.setattr(state, "marks",
-                        lambda ts: ({t: 120.0 for t in ts}, True))
+                        lambda ts, **_k: ({t: 120.0 for t in ts}, True))
     r = _client().get("/positions")
     assert r.status_code == 200
     body = r.text
@@ -138,7 +138,7 @@ def test_positions_page_renders_the_alert(monkeypatch):
 def test_sector_exit_closes_only_the_named_names(monkeypatch):
     p = _seed_book()
     monkeypatch.setattr(state, "marks",
-                        lambda ts: ({t: 120.0 for t in ts}, True))
+                        lambda ts, **_k: ({t: 120.0 for t in ts}, True))
     r = _client().post("/positions/sector-exit",
                        data={"sector": "Metal", "scope": "flagged"},
                        follow_redirects=False)
@@ -153,7 +153,7 @@ def test_sector_exit_closes_only_the_named_names(monkeypatch):
 def test_sector_scope_closes_the_whole_segment(monkeypatch):
     p = _seed_book()
     monkeypatch.setattr(state, "marks",
-                        lambda ts: ({t: 120.0 for t in ts}, True))
+                        lambda ts, **_k: ({t: 120.0 for t in ts}, True))
     _client().post("/positions/sector-exit",
                    data={"sector": "Metal", "scope": "sector"},
                    follow_redirects=False)
@@ -165,7 +165,7 @@ def test_a_name_without_a_live_quote_is_left_open(monkeypatch):
     p = _seed_book()
     monkeypatch.setattr(
         state, "marks",
-        lambda ts: ({t: (0.0 if t == "TATASTEEL.NS" else 120.0) for t in ts},
+        lambda ts, **_k: ({t: (0.0 if t == "TATASTEEL.NS" else 120.0) for t in ts},
                     True))
     _client().post("/positions/sector-exit",
                    data={"sector": "Metal", "scope": "flagged"},

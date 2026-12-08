@@ -1034,6 +1034,16 @@ def owner_buy(request: Request, ticker: str = Form(...),
     try:
         if tkr in p.positions:
             return RedirectResponse("/scan?error=already_held", status_code=303)
+        if not qe.fill_fresh(prices, tkr, datetime.utcnow()):
+            # Row X8 (owner 7 Dec, "60 seconds"): waiting for the book can
+            # age the price past 60 s - fetch it again before sizing; still
+            # not fresh = the buy is not placed.
+            prices = fetch_quotes([tkr], upstox_client=eng.broker)
+            price = prices.get(tkr)
+            decision["quote"] = qe.observation(prices, tkr, datetime.utcnow())
+            if not price or not qe.fill_fresh(prices, tkr, datetime.utcnow()):
+                return refuse("quote_older_than_60s", "quote_age", decision["quote"],
+                              f"Real-time price at most {qe.FILL_MAX_AGE_SECONDS} s old", True)
         cfg = eng.mode_cfg(selected_mode)
         marks = {pos.ticker: pos.entry_price for pos in p.positions.values()}
         equity = p.equity(marks)
@@ -1092,7 +1102,7 @@ def owner_buy(request: Request, ticker: str = Form(...),
                 gate = decision.get("gates", {}).get("category_budget_final", {})
                 return refuse(str(exc), "category_budget_final",
                               gate.get("value"), gate.get("threshold"))
-            if str(exc).startswith(("intraday_", "costs_", "portfolio_save_")):
+            if str(exc).startswith(("intraday_", "costs_", "portfolio_save_", "quote_stale")):
                 return refuse(str(exc), "portfolio_save" if str(exc).startswith("portfolio_save_") else "entry_data_final", unavailable=True)
             raise
         # AUDIT FIX A4 (2026-08-09): an owner's deliberate pick is never

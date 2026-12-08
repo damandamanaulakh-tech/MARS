@@ -227,7 +227,7 @@ def _fill_locked(engine, o: dict, price: float, now: datetime) -> None:
                    gate.get("threshold"), state="failed", reason=o["note"])
             de.journal_decision(p, decision, "waiting", o["note"])
             return
-        if not str(exc).startswith(("intraday_", "costs_", "portfolio_save_")):
+        if not str(exc).startswith(("intraday_", "costs_", "portfolio_save_", "quote_stale")):
             raise
         o["note"] = str(exc)
         de.put(decision, "portfolio_save" if o["note"].startswith("portfolio_save_") else "entry_data_final",

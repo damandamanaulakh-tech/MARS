@@ -91,7 +91,7 @@ def _pos(ticker, entry, stop):
 def test_the_positions_page_lists_them_under_event_watch(monkeypatch):
     live = {"LOSE.NS": 98.0, "NEAR.NS": 96.0, "WIN.NS": 110.0}
     batch = qe.QuoteBatch(live, evidence={t: qe.make(px, "upstox") for t, px in live.items()})
-    monkeypatch.setattr(state, "marks", lambda tickers: (qe.select(batch, lambda t, px: t in tickers), True))
+    monkeypatch.setattr(state, "marks", lambda tickers, **_k: (qe.select(batch, lambda t, px: t in tickers), True))
     p = state.portfolio()
     saved = dict(p.positions)
     p.positions = {"LOSE.NS": _pos("LOSE.NS", 100.0, 90.0), "NEAR.NS": _pos("NEAR.NS", 100.0, 95.0),
@@ -115,7 +115,7 @@ def test_the_positions_page_lists_them_under_event_watch(monkeypatch):
 def test_no_card_when_nothing_is_at_risk(monkeypatch):
     live = {"WIN.NS": 110.0}
     batch = qe.QuoteBatch(live, evidence={t: qe.make(px, "upstox") for t, px in live.items()})
-    monkeypatch.setattr(state, "marks", lambda tickers: (batch, True))
+    monkeypatch.setattr(state, "marks", lambda tickers, **_k: (batch, True))
     p = state.portfolio()
     saved = dict(p.positions)
     p.positions = {"WIN.NS": _pos("WIN.NS", 100.0, 95.0)}
@@ -192,7 +192,7 @@ def test_rows_sort_by_the_nearest_sale_level():
 
 def _page(monkeypatch, positions, live):
     batch = qe.QuoteBatch(live, evidence={t: qe.make(px, "upstox") for t, px in live.items()})
-    monkeypatch.setattr(state, "marks", lambda tickers: (qe.select(batch, lambda t, px: t in tickers), True))
+    monkeypatch.setattr(state, "marks", lambda tickers, **_k: (qe.select(batch, lambda t, px: t in tickers), True))
     p = state.portfolio()
     saved = dict(p.positions)
     p.positions = positions

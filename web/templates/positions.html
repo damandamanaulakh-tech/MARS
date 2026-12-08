@@ -103,6 +103,11 @@
 <div class="bg-red-50 border border-red-300 text-red-900 p-3 mb-4 text-sm">
   Enter a finite numeric price — nothing was sold.
 </div>
+{% elif error == 'price_too_old' %}
+<div class="bg-amber-50 border border-amber-300 text-amber-900 p-3 mb-4 text-sm" data-price-too-old="1">
+  The price for <strong>{{ request.query_params.get('t') }}</strong> was more than 60 seconds old by the
+  time the sale was booked, so nothing was sold. Press SELL again for a fresh price.
+</div>
 {% elif error == 'bad_manual_values' %}
 <div class="bg-red-50 border border-red-300 text-red-900 p-3 mb-4 text-sm">
   Enter a quantity and price greater than zero, with a finite total value. No holding was added.
@@ -138,8 +143,9 @@
 <div class="bg-emerald-50 border border-emerald-300 text-emerald-900 p-3 mb-4 text-sm">
   ✅ Closed <strong>{{ closed_all }}</strong> position(s) at live prices — they are now in
   <a href="/trades" class="underline font-semibold">Closed Trades</a> with real P&amp;L.
-  {% if no_price %}<br>⚠ <strong>{{ no_price }}</strong> left OPEN because no live quote was
-  available — they were not closed at a stale price. Reconnect Upstox and run it again.{% endif %}
+  {% if no_price %}<br>⚠ <strong>{{ no_price }}</strong> left OPEN because no live price (one at most
+  60 seconds old) was available — they were not closed at a stale price. Run it again; if it repeats,
+  reconnect Upstox.{% endif %}
 </div>
 {% endif %}
 

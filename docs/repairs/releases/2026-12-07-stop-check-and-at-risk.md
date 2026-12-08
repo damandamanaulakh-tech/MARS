@@ -178,3 +178,16 @@ The change kept `check_exit`'s behaviour, but not its bytes: `check_exit` called
   check_exit's arithmetic, and the existing tests compare it with `check_exit` itself (four stop
   cases; the trailing grid over five segments, Ocean or not, two scores, four peaks, eight prices);
 - no seal was re-made and no study re-run.
+
+## Deployment
+
+PR #251 was squash-merged on 8 Dec 2026 at 15:49 IST, on the owner's "ship X2 once all 12 checks
+pass" and "ok, merge X2 after 15:35".
+- Before the merge: all twelve CI checks were green on b307467, the live book's last save was
+  confirmed (15:48:10 IST), nothing was pending, and the rotation was complete.
+- Main and deployed revision: f42ebdf009482c2951bd198cee73f89a3ccc2bbc.
+- `/healthz` at 15:50 IST: `build_commit` f42ebdf, book save confirmed 15:50:22 IST, `write_error`
+  None, `entry_block_reason` None, `pending_exports` 0, `db.book_doc` 11.03 MiB of 16.
+- Runtime proof still owed:
+  - a stop sale whose evidence carries `stop_checked_before_rescoring`;
+  - the At-risk card on the live Positions page.

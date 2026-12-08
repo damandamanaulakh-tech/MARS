@@ -584,7 +584,7 @@
 <div class="bg-amber-50 border border-amber-300 text-amber-900 p-3 mb-4 text-sm"><!-- scan_busy_marker -->
   ⏳ A scan pass is running right now, so that action did not run — a buy or a price refresh while the engine is switching between categories could use the wrong stop or target. <strong>Nothing changed</strong>; tap again in a minute or two.
 </div>
-{% elif error in ('owner_only','blocklisted','already_held','no_quote','insufficient_cash','bad_ticket','bad_segment','category_budget_full','intraday_entry_deadline','intraday_quote_expired_before_booking') %}
+{% elif error in ('owner_only','blocklisted','already_held','no_quote','insufficient_cash','bad_ticket','bad_segment','category_budget_full','intraday_entry_deadline','intraday_quote_expired_before_booking','quote_older_than_60s','quote_stale_before_booking') %}
 <div class="bg-amber-50 border border-amber-300 text-amber-900 p-3 mb-4 text-sm">
   🟢 BUY not placed:
   <strong>
@@ -595,6 +595,7 @@
     {% elif error == 'bad_segment' %}choose Momentum, Intraday, Short, Swing or Positional
     {% elif error == 'intraday_entry_deadline' %}intraday entry time has ended for today (15:25 IST); existing intraday positions are due for closing
     {% elif error == 'intraday_quote_expired_before_booking' %}the delayed quote expired while the order was being checked; no position was opened. A fresh completed quote is needed
+    {% elif error in ('quote_older_than_60s','quote_stale_before_booking') %}<span data-buy-price-too-old="1">the price was more than 60 seconds old by the time the order was booked, and no fresh price came back; nothing was bought - tap BUY again</span>
     {% elif error == 'blocklisted' %}that ticker is on your blocklist
     {% elif error == 'bad_ticket' %}check the numbers — qty must be a positive whole number; limit, stop and target must be finite positive numbers
     {% else %}owner login required{% endif %}</strong>.

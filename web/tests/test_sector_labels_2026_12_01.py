@@ -153,7 +153,7 @@ def _client() -> TestClient:
 
 def _offline(monkeypatch):
     monkeypatch.setattr(state, "marks",
-                        lambda ts: ({t: 110.0 for t in ts}, True))
+                        lambda ts, **_k: ({t: 110.0 for t in ts}, True))
 
 
 def test_positions_rows_show_the_nse_label_and_the_cap_map_is_untouched(monkeypatch):

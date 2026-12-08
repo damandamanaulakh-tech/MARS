@@ -332,7 +332,7 @@ def test_the_strip_shows_reserved_and_free_to_buy_and_the_short_warning(monkeypa
     try:
         p.positions.clear()
         p.positions["A.NS"] = _pos("A.NS", 100, 1000.0, "swing")
-        monkeypatch.setattr(state, "marks", lambda ts: ({t: 1000.0 for t in ts}, True))
+        monkeypatch.setattr(state, "marks", lambda ts, **_k: ({t: 1000.0 for t in ts}, True))
         cfg.cash_reserve_pct = 0.0
         page = _client().get("/").text
         assert 'data-fund-tile="reserved"' in page and 'data-fund-tile="free"' in page

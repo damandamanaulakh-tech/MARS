@@ -1546,6 +1546,15 @@ class TradingEngine:
                 if why:
                     skipped.append({"ticker": pick["ticker"], "reason": why})
                     continue
+                clock = datetime.utcnow()
+                if (self._active_strategy_batch() is None
+                        and qe.executable(live_fill_px, pick["ticker"], clock)
+                        and not qe.fill_fresh(live_fill_px, pick["ticker"], clock)):
+                    # (an owner strategy batch fetches each pick again itself)
+                    # Row X8: this pick's price is older than 60 s - fetch the
+                    # remaining picks again in one call (not one per pick).
+                    self._refetch_quotes([pick["ticker"]] + [pk["ticker"] for pk in cleared],
+                                         live_fill_px)
                 plan = self._plan_entry(
                     pick, cfg=cfg, quotes=live_fill_px, marks=marks, mk=mk,
                     ifr_snapshot=ifr_snapshot, regime=regime, now=now,
@@ -1571,7 +1580,7 @@ class TradingEngine:
                 try:
                     self._open(pick, qty, fill, entry_now, initial_stop=initial_stop)
                 except ValueError as exc:
-                    if str(exc).startswith(("intraday_", "costs_", "portfolio_save_", "category_budget_", "strategy_batch_")):
+                    if str(exc).startswith(("intraday_", "costs_", "portfolio_save_", "category_budget_", "strategy_batch_", "quote_stale")):
                         skipped.append({"ticker": pick["ticker"], "reason": str(exc),
                                         "category": self._loss_halt_category(pick, cfg)})
                         continue
@@ -1942,6 +1951,19 @@ class TradingEngine:
             decision = de.exit_decision(pos, prices, now)
             de.put(decision, "square_off", de.stamp(now), record.get("deadline"), passed=True, role="exit_trigger")
             record["last_quote"] = qe.observation(prices, ticker, now)
+            if price is not None and qe.executable(prices, ticker, now) and not qe.fill_fresh(prices, ticker, now):
+                # Row X8: an earlier holding's save can take this quote past
+                # 60 s - fetch it again before the square-off books.
+                fresh_px = self._fresh_fill_price(ticker, prices)
+                if fresh_px is None:
+                    record.update(status="waiting_quote", last_error="quote_older_than_60s")
+                    self._journal_intraday_pending(pos, now)
+                    de.journal_exit(p, decision, "held", "square_off_quote_older_than_60s")
+                    continue
+                price = fresh_px
+                decision = de.exit_decision(pos, prices, datetime.utcnow())
+                de.put(decision, "square_off", de.stamp(now), record.get("deadline"), passed=True, role="exit_trigger")
+                record["last_quote"] = qe.observation(prices, ticker, datetime.utcnow())
             if price is None or not qe.executable(prices, ticker, now):
                 record.update(status="waiting_quote", last_error=quote_error or ("quote_non_executable_or_unavailable" if price is not None else None))
                 self._journal_intraday_pending(pos, now)
@@ -2187,6 +2209,18 @@ class TradingEngine:
                 # this earlier quote using the pre-scoring clock.
                 exits.extend(self.square_off_intraday())
                 continue
+            if not marking_only and qe.executable(prices, ticker, datetime.utcnow()):
+                # Row X8 (owner 7 Dec, "60 seconds"): re-scoring the earlier
+                # names can take this name's real-time price past 60 s. Fetch
+                # the book again in one call; no fresh price = the sale (if
+                # any) waits for the next check.
+                fresh_px = self._fresh_fill_price(ticker, prices,
+                                                  also=list(self.portfolio.positions))
+                if fresh_px is None:
+                    de.journal_exit(self.portfolio, de.exit_decision(pos, prices, datetime.utcnow(), session=True),
+                                    "held", "quote_older_than_60s_no_fresh_price")
+                    continue
+                price = fresh_px
             xcfg = self._exit_cfg(pos, cfg)
             decision = de.exit_decision(pos, prices, datetime.utcnow(), session=not marking_only)
             decision["score_available"] = score_available
@@ -2236,8 +2270,14 @@ class TradingEngine:
                             f"It will fire on the next in-session pass."),
                 })
             elif should_exit and qe.executable(prices, ticker, datetime.utcnow()):
-                with de.capture(decision):
-                    self._close(ticker, price, reason, datetime.utcnow())
+                try:
+                    with de.capture(decision):
+                        self._close(ticker, price, reason, datetime.utcnow())
+                except ValueError as exc:
+                    if not str(exc).startswith("quote_stale"):
+                        raise
+                    de.journal_exit(self.portfolio, decision, "held", str(exc))
+                    continue
                 exits.append(ticker)
             elif ticker not in held_today:
                 # WHY-RETAINED journal entry — why we kept it today
@@ -2283,7 +2323,12 @@ class TradingEngine:
                         continue  # pending square-off cannot grow its position
                     if not qe.executable(prices, ticker, now):
                         continue
-                    ltp = prices[ticker]
+                    # Row X8: a pyramid add is a buy - a price at most 60 s
+                    # old (one re-fetch of the book) or no add this pass.
+                    ltp = self._fresh_fill_price(ticker, prices,
+                                                 also=list(self.portfolio.positions))
+                    if ltp is None:
+                        continue
                     plan = pyramid_plan(pos, ltp, self.portfolio.cash, cfg)
                     if plan is None:
                         continue
@@ -2294,6 +2339,8 @@ class TradingEngine:
                     if add_qty * fill + buy_cost > self.portfolio.cash + 1e-8:
                         continue
                     with self.portfolio._lock:
+                        if not qe.fill_fresh(prices, ticker, datetime.utcnow()):
+                            continue    # row X8: aged past 60 s waiting for the book
                         if self.portfolio.entry_block_reason():
                             self._journal_once_a_day("PORTFOLIO_SAVE_ENTRY_HALT", now, {
                                 "why": "Pyramid buys paused until the current book save is acknowledged; exits remain active.",
@@ -2345,22 +2392,33 @@ class TradingEngine:
                 price = prices.get(ticker)
                 if not price or price <= 0:
                     continue
-                if not qe.executable(prices, ticker, datetime.utcnow()):
+                # Row X8: a fresh price (<= 60 s) or the sale waits.
+                price = self._fresh_fill_price(ticker, prices,
+                                               also=list(self.portfolio.positions))
+                if price is None:
                     continue
-                decision = de.exit_decision(self.portfolio.positions[ticker], prices, now)
+                decision = de.exit_decision(self.portfolio.positions[ticker], prices, datetime.utcnow())
                 de.put(decision, "kill_switch", {"daily_pnl_pct": self.risk.daily_pnl_pct(current_eq),
                        "latched": self.risk.kill_switch, "baseline": self.risk.day_start_equity},
                        cfg.daily_loss_halt_pct, passed=True, role="exit_trigger")
-                with de.capture(decision):
-                    self._close(ticker, price, "KILL_SWITCH", now)
+                try:
+                    with de.capture(decision):
+                        self._close(ticker, price, "KILL_SWITCH", now)
+                except ValueError as exc:
+                    if not str(exc).startswith("quote_stale"):
+                        raise
+                    de.journal_exit(self.portfolio, decision, "held", str(exc))
+                    continue
                 exits.append(ticker)
 
         # P1/F3: drawdown-ladder crash brake — sells the worst positions when
         # the book falls -10% / -15% / -20% from its peak. Runs EVEN in hold
         # mode. Rules (owner order 2026-10-02) live in _update_drawdown.
+        if not marking_only:
+            self._freshen_for_fill(prices, list(self.portfolio.positions))   # row X8
         executable = qe.select(prices, lambda t, px: t in self.portfolio.positions
                       and not ir.is_due(self.portfolio.positions[t], now)
-                      and qe.executable(prices, t, datetime.utcnow()))
+                      and qe.fill_fresh(prices, t, datetime.utcnow()))
         exits.extend(self._update_drawdown(executable, now,
                                            cut_allowed=not marking_only,
                                            marks=marks))
@@ -2464,6 +2522,22 @@ class TradingEngine:
             pick.setdefault("decision", de.new(pick["ticker"], cfg.mode,
                             "ocean" if pick.get("ocean") else "scan", now, pick.get("history")))
             self._strategy_batch_decision(pick["decision"])
+        quote = pick.get("quote_evidence") or {}
+        if quote.get("source") == "upstox":
+            # Row X8: the final booking boundary - a real-time price at most
+            # 60 s old by its receipt time (a wait for the book lock behind a
+            # save can age it). The caller skips the buy. After the strategy
+            # batch's own request-bound check, which names its refusal first.
+            fresh = qe.evidence_fill_fresh(quote, pick["ticker"], datetime.utcnow())
+            if pick.get("decision"):
+                de.put(pick["decision"], "quote_age_final",
+                       qe.observation(qe.QuoteBatch({pick["ticker"]: quote.get("price")},
+                                                    evidence={pick["ticker"]: quote}),
+                                      pick["ticker"], datetime.utcnow()),
+                       f"Real-time price at most {qe.FILL_MAX_AGE_SECONDS} s old at booking",
+                       passed=fresh)
+            if not fresh:
+                raise ValueError("quote_stale_before_booking")
         decision = copy.deepcopy(pick.get("decision") or de.new(pick["ticker"], cfg.mode, pick.get("entry_path", "direct"), now, pick.get("history")))
         decision.setdefault("market_context", ci.unavailable(pick["ticker"], now))
         de.put(decision, "entry_deadline_final", ir.utc(now).isoformat(), "Before intraday square-off deadline", passed=True,
@@ -3207,11 +3281,25 @@ class TradingEngine:
                 decision = danger_decision
                 de.put(decision, "danger", {"fired": reading.fired, "action": reading.action, "automatic": auto},
                        {"leash": leash, "exit_half": ">=2 verified triggers with automatic mode active"}, passed=True, role="exit_trigger")
-                with de.capture(decision):
-                    self._exit_half(ticker, price,
-                                    danger.describe(reading, auto, leash_pct=leash), now)
-                entry["action"] = "DANGER_EXIT_HALF"
+                fresh_px = self._fresh_fill_price(ticker, prices)          # row X8
+                if fresh_px is None:
+                    entry["action"] = "DANGER_EXIT_HALF_WAITING"
+                    entry["why"] += " (no price within 60 s: the half exit waits for the next check)"
+                else:
+                    decision["quote"] = qe.observation(prices, ticker, datetime.utcnow())
+                    try:
+                        with de.capture(decision):
+                            self._exit_half(ticker, fresh_px,
+                                            danger.describe(reading, auto, leash_pct=leash), now)
+                        entry["action"] = "DANGER_EXIT_HALF"
+                    except ValueError as exc:
+                        if not str(exc).startswith("quote_stale"):
+                            raise
+                        entry["action"] = "DANGER_EXIT_HALF_WAITING"
+                        entry["why"] += " (price older than 60 s at booking: waits for the next check)"
             self.portfolio.decision_journal.append(entry)
+            if entry.get("action") == "DANGER_EXIT_HALF_WAITING":
+                continue        # row X8: not done - the next check retries it
             # Record the action where the journal's byte cap cannot evict it.
             if ticker not in seen_today:
                 seen_today.add(ticker)
@@ -3684,11 +3772,35 @@ class TradingEngine:
                 break
             if not self._trading_allowed(clock):
                 break
+            # Row X8: the rehearsals can take these prices past 60 s - fetch
+            # the group again; every member needs a fresh price or none sells.
+            self._freshen_for_fill(live, [c["s"]["ticker"] for c in members])
+            clock = datetime.utcnow()
             if any(c["s"]["ticker"] not in self.portfolio.positions
-                   or not qe.executable(live, c["s"]["ticker"], clock) for c in members):
+                   or not qe.fill_fresh(live, c["s"]["ticker"], clock) for c in members):
+                break
+            # The rehearsal proved the buy opens on THESE proceeds; a lower
+            # fresh price could leave it short, so the group then waits for
+            # the next check (review of 8 Dec). A higher one only adds cash.
+            lower = [c["s"]["ticker"] for c in members if float(live[c["s"]["ticker"]]) < c["px"]]
+            if lower:
+                self.portfolio.decision_journal.append({
+                    "ts": datetime.utcnow().isoformat(), "action": "ROTATION_PRICE_FELL",
+                    "tickers": lower,
+                    "why": ("The fresh price is below the price the buy was rehearsed on, so "
+                            "the sale waits for the next check (row X8)."),
+                })
                 break
             for c in members:
-                self._rotation_sell(c, live, now, fresh, min_prog, cash_floor, rotated)
+                c["rehearsed_px"], c["px"] = c["px"], float(live[c["s"]["ticker"]])
+            try:
+                for c in members:
+                    self._rotation_sell(c, live, datetime.utcnow(), fresh, min_prog, cash_floor, rotated)
+            except ValueError as exc:
+                if not str(exc).startswith("quote_stale"):
+                    raise
+                log.warning("rotation sale held: %s", exc)
+                break
             i += len(members)
         return rotated
 
@@ -3729,6 +3841,7 @@ class TradingEngine:
                "enables": c["enables"], "refused_before": c["refused_before"],
                "fund_ticker": fund, "short_of": short_of, "buys_more": c["gain"],
                "together_with": partners,
+               "rehearsed_price": c.get("rehearsed_px"), "sale_price": c["px"],
                "cash_floor_pct": (round(cash_floor * 100, 2) if c.get("cash_floor") else None)},
                {"min_progress": min_prog, "rule": "sell only when the rehearsed buy opens"},
                passed=True, role="exit_trigger")
@@ -3922,6 +4035,17 @@ class TradingEngine:
             except ValueError as exc:
                 return _refused({"ticker": pick["ticker"], "reason": str(exc),
                                 "category": self._loss_halt_category(pick, cfg)})
+        if (not dry_run and qe.executable(entry_quotes, pick["ticker"], datetime.utcnow())
+                and not qe.fill_fresh(entry_quotes, pick["ticker"], datetime.utcnow())):
+            # Row X8 (owner 7 Dec, "60 seconds"): the opening loop has just
+            # fetched the remaining picks again in one call when this pick's
+            # price was older than 60 s; if it is still not fresh, the buy is
+            # skipped. Rehearsals (dry_run) keep the scan's quote.
+            de.put(pick["decision"], "quote_age", qe.observation(entry_quotes, pick["ticker"], datetime.utcnow()),
+                   f"Real-time price at most {qe.FILL_MAX_AGE_SECONDS} s old at the fill",
+                   passed=False, reason="No fresh price after one re-fetch; the buy is skipped")
+            return _refused({"ticker": pick["ticker"], "reason": "quote_older_than_60s",
+                             "category": self._loss_halt_category(pick, cfg)})
         live_px = entry_quotes.get(pick["ticker"])
         quote_ev = qe.observation(entry_quotes, pick["ticker"], datetime.utcnow())
         pick["quote_evidence"] = quote_ev
@@ -4094,13 +4218,86 @@ class TradingEngine:
 
     @staticmethod
     def _guard_delayed_exit(ticker: str, raw_price: float) -> None:
-        """Last booking boundary for evidence-bearing delayed price exits."""
+        """Last booking boundary for evidence-bearing price exits: a delayed
+        candle must still be executable, and (row X8, owner 7 Dec: "60
+        seconds") a real-time Upstox price at most 60 s old by its receipt
+        time. Every sale caller fetches a fresh price first; this only bites
+        when the book lock waited behind a save. Raises quote_stale_before_exit
+        and the caller holds the sale for the next check."""
         decision = de.current() or {}
         quote = decision.get("quote") or {}
         if quote.get("source") == "upstox_1min_delayed":
             batch = qe.QuoteBatch({ticker: raw_price}, evidence={ticker: quote})
             if not qe.executable(batch, ticker, datetime.utcnow()):
                 raise ValueError("intraday_quote_expired_before_exit")
+        if (quote.get("source") == "upstox"
+                and not qe.evidence_fill_fresh({**quote, "price": raw_price}, ticker, datetime.utcnow())):
+            raise ValueError("quote_stale_before_exit")
+
+    def _refetch_quotes(self, tickers, prices):
+        """Row X8: fetch these names again in ONE batched call and merge the
+        fresh quotes into `prices` in place. Never raises; a failed call leaves
+        `prices` as it was."""
+        names = [t for t in dict.fromkeys(tickers or []) if t]
+        if not names:
+            return prices
+        try:
+            fresh = routed_fetch_quotes(names, upstox_client=self.broker)
+        except Exception as exc:
+            log.warning("X8 quote re-fetch failed: %s", type(exc).__name__)
+            return prices
+        fresh = qe.select(fresh or {}, lambda t, v: pm.positive_price(v) is not None)
+        if isinstance(prices, qe.QuoteBatch) and isinstance(fresh, qe.QuoteBatch):
+            # Only names that came back priced replace their quote AND its
+            # evidence together (review of 8 Dec: an unpriced name's
+            # 'unavailable' evidence used to overwrite a kept old price's).
+            qe.merge(prices, qe.QuoteBatch(dict(fresh), evidence={
+                t: fresh.evidence[t] for t in fresh if t in fresh.evidence}))
+        else:
+            prices.update(fresh)
+        clock = time.monotonic()
+        tried = self.__dict__.setdefault("_x8_unrefreshed", {})
+        for t in names:
+            if qe.fill_fresh(prices, t, datetime.utcnow()):
+                tried.pop(t, None)
+            else:
+                tried[t] = clock
+        return prices
+
+    def _refetch_recently_failed(self, ticker) -> bool:
+        """Row X8 (review of 8 Dec): a name a re-fetch could not freshen in
+        the last 30 s is not fetched again on every later name of the same
+        pass (a provider outage used to cost one full-book call per name)."""
+        when = (self.__dict__.get("_x8_unrefreshed") or {}).get(ticker)
+        return when is not None and time.monotonic() - when < qe.FILL_MAX_AGE_SECONDS / 2
+
+    def _freshen_for_fill(self, prices, tickers) -> None:
+        """Row X8: when any of `tickers` has an executable real-time price
+        older than 60 s, fetch all of them again in one call."""
+        clock = datetime.utcnow()
+        stale = [t for t in tickers
+                 if qe.executable(prices, t, clock) and not qe.fill_fresh(prices, t, clock)]
+        if stale and not all(self._refetch_recently_failed(t) for t in stale):
+            self._refetch_quotes(tickers, prices)
+
+    def _fresh_fill_price(self, ticker, prices, *, also=()):
+        """Row X8: the price a sale may fill at now, or None.
+
+        Not executable at all -> None (unchanged: the caller's existing hold).
+        Fresh (a real-time price at most 60 s old, or a valid delayed candle)
+        -> that price. Executable but older than 60 s -> one re-fetch of this
+        name (and `also`, in the same call) and re-check; still not fresh ->
+        None, and the owner's rule applies: the sale waits for the next check."""
+        clock = datetime.utcnow()
+        if not qe.executable(prices, ticker, clock):
+            return None
+        if not qe.fill_fresh(prices, ticker, clock):
+            if self._refetch_recently_failed(ticker):
+                return None
+            self._refetch_quotes([ticker, *also], prices)
+            if not qe.fill_fresh(prices, ticker, datetime.utcnow()):
+                return None
+        return pm.positive_price(prices.get(ticker))
 
     @_book_lock
     def _exit_half(self, ticker: str, raw_price: float, reason: str,
@@ -5195,8 +5392,13 @@ class TradingEngine:
                 clock = datetime.utcnow()
                 if (should_exit and reason == "STOP_LOSS" and qe.executable(prices, ticker, clock)
                         and self._trading_allowed(clock)):
-                    with de.capture(decision):
-                        self._close(ticker, price, reason, clock)
+                    try:
+                        with de.capture(decision):
+                            self._close(ticker, price, reason, clock)
+                    except ValueError as exc:
+                        if not str(exc).startswith(("quote_stale", "intraday_quote_expired")):
+                            raise
+                        continue   # the full loop re-fetches and decides (row X8)
                     sold.append(ticker)
                     trade = self.portfolio.trades[-1] if self.portfolio.trades else None
                     ev = (getattr(trade, "trade_evidence", None) or {}) if trade is not None and trade.ticker == ticker else {}
@@ -5389,8 +5591,14 @@ class TradingEngine:
                 decision = de.exit_decision(p.positions[ticker], prices, now)
                 de.put(decision, "drawdown", {"snapshot": gov.snapshot(), "pending": copy.deepcopy(pending)},
                        DRAWDOWN_LEVELS, passed=True, role="exit_trigger")
-                with de.capture(decision):
-                    self._close(ticker, prices[ticker], "DRAWDOWN_LADDER", now)
+                try:
+                    with de.capture(decision):
+                        self._close(ticker, prices[ticker], "DRAWDOWN_LADDER", now)
+                except ValueError as exc:
+                    if not str(exc).startswith("quote_stale"):   # row X8
+                        raise
+                    de.journal_exit(p, decision, "held", str(exc))
+                    continue
                 closed.append(ticker)
                 pending["eligible"].pop(ticker)
                 pending["remaining_count"] -= 1
