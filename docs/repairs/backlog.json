@@ -6186,5 +6186,33 @@
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""
+  },
+  {
+    "id": "OWN-STOP-02",
+    "priority": "P1",
+    "area": "Money path",
+    "finding": "A holding could close a day under its stop between two 30-minute checks (or on a day a check was held for want of a price) and open above it the next day; the stop then never fired and nothing flagged it (KALYANKJIL closed under its stop 17-19 Nov, sold 20 Nov; JUSTDIAL opened under its stop 26 Oct).",
+    "impact": "EXIT RULE - a holding whose last completed day closed at or under the stop in force then is sold at the next in-session check (STOP_OVERDUE), even if the price recovered; journal + phone alert + the At-risk list.",
+    "source_severity": "HIGH",
+    "source_status": "OWNER REQUEST 2026-12-02",
+    "updated_state": "LOCAL_TESTED",
+    "review_note": "Owner 2 Dec on table row S5: \"Sell at the next pass.\" 8 Dec: \"day's close only\".",
+    "draft_state": "BUILT",
+    "proposed_fix": "trading/stop_watch.overdue (last completed daily close vs the stop in force then; not intraday, not buy-and-hold); engine exit loop sells STOP_OVERDUE with a stop_close gate and one STOP_OVERDUE journal line per closing day (pushed); trade check, measured record and At-risk list read it.",
+    "effort": "S-M",
+    "source_evidence": "Owner's 163-trade export (5 Oct-1 Dec 2026); trading/engine.py refresh exit loop.",
+    "source_origin": "MARS Upgrade Table row S5",
+    "owner_decision": "Owner 2 Dec: sell at the next pass; 8 Dec: day's close only.",
+    "owner_note": "",
+    "current_evidence": "docs/repairs/releases/2026-12-08-stop-overdue-watchdog.md",
+    "related_id": "OWN-STOP-01",
+    "acceptance": "A holding whose last completed day closed at or under its stop (in force at that close) and is still held is sold as STOP_OVERDUE at the next in-session check; a stop raised after the close, a close before a split, intraday and buy-and-hold do not count; then observed live: a STOP_OVERDUE line and sale.",
+    "workflow": "LOCAL_TESTED",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": ""
   }
 ]

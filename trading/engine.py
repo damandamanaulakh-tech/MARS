@@ -46,6 +46,7 @@ from . import decision_evidence as de
 from . import quote_evidence as qe
 from . import intraday_bars as ib, intraday_data as idata, intraday_scoring as isc
 from . import context_inputs as ci
+from . import stop_watch as sw
 from .calendars import is_market_open, market_state
 from .candles import candle_assessment
 from .risk import RiskState, can_open
@@ -2257,6 +2258,19 @@ class TradingEngine:
                     and bool(getattr(cfg, "valuation_exit_enabled", True))
                     and not getattr(xcfg, "disable_exits", False)):
                 should_exit, reason = True, "VAL_TARGET_DOWN"
+            if not should_exit:
+                # Row S5 (owner 2 Dec "Sell at the next pass"; 8 Dec "day's
+                # close only"): the last completed day closed at or under the
+                # stop in force then, and the holding was not sold - it is
+                # sold now, even if the price has recovered since.
+                late = sw.overdue(pos, history.get(ticker), datetime.utcnow(), xcfg)
+                if late:
+                    should_exit, reason = True, "STOP_OVERDUE"
+                    de.put(decision, "stop_close", late["close"], late["stop"], passed=True,
+                           role="exit_trigger",
+                           reason=(f"Daily close on {late['date']} at or under the stop in force "
+                                   f"then, and not sold that day (owner 8 Dec: day's close only)"))
+                    self._journal_stop_overdue(ticker, late, now, marking_only)
             if should_exit and marking_only:
                 # Owner order 2026-09-10: outside 09:15-15:30 the rule is SEEN
                 # and RECORDED, never executed — a fill after the close is a
@@ -5463,6 +5477,26 @@ class TradingEngine:
                 })
             except Exception:
                 log.exception("early stop context line failed for %s", r.get("ticker"))
+
+    def _journal_stop_overdue(self, ticker, late, now, marking_only) -> None:
+        """Row S5: one STOP_OVERDUE line per holding per closing day (phone
+        push reads it); never raises."""
+        try:
+            for r in self.portfolio.decision_journal[-400:]:
+                if (r.get("action") == "STOP_OVERDUE" and r.get("ticker") == ticker
+                        and r.get("close_date") == late["date"]):
+                    return
+            when = ("at the next in-session check (from 09:15 IST)" if marking_only
+                    else "now, at this check")
+            self.portfolio.decision_journal.append({
+                "ts": now.isoformat(), "action": "STOP_OVERDUE", "ticker": ticker,
+                "close_date": late["date"], "close": late["close"], "stop": late["stop"],
+                "why": (f"{ticker} closed at ₹{late['close']:,.2f} on {late['date']}, at or under its "
+                        f"stop ₹{late['stop']:,.2f}, and was not sold that day. Selling {when} "
+                        f"(owner rule: a day's close under the stop sells)."),
+            })
+        except Exception:
+            log.exception("stop-overdue journal line failed for %s", ticker)
 
     def _exit_cfg(self, pos, cfg: Config) -> Config:
         """The exit rules of the trade category this position was BOUGHT

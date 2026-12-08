@@ -47,6 +47,8 @@ PUSH_ACTIONS = {
     "SELL": "🔴",
     "DANGER_ALERT": "🚨",
     "DANGER_TIGHTEN": "🚨",
+    # Row S5 (owner 2 Dec): a day closed under its stop with no sale.
+    "STOP_OVERDUE": "⏰",
 
     "SCAN_FAILED": "⚠️",
     "DATA_STALE": "⚠️",

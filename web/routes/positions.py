@@ -223,6 +223,9 @@ def positions_view(
     # up (engine._danger_pass) — the only record that says WHY custom_levels
     # is True on a name the owner never touched.
     danger_tightened: set[str] = set()
+    # Row S5: the latest STOP_OVERDUE line per ticker (a day closed under the
+    # stop with no sale); shown while it is about the last completed session.
+    stop_overdue: dict[str, dict] = {}
     for e in reversed(p.decision_journal or []):
         t = e.get("ticker")
         if t and t not in latest_score and e.get("current_score") is not None:
@@ -235,6 +238,8 @@ def positions_view(
             buy_components[t] = e["components"]
         if t and e.get("action") == "DANGER_TIGHTEN":
             danger_tightened.add(t)
+        if t and t not in stop_overdue and e.get("action") == "STOP_OVERDUE":
+            stop_overdue[t] = e
 
     today = _today_ist()
     rows = []
@@ -302,6 +307,7 @@ def positions_view(
             "trail_level": _trail_level(pos, ltp if available else None, cur_score,
                                         cfg, exit_cfg_of),
             "rule_due": _rule_due(pos, ltp if available else None, cur_score, cfg, exit_cfg_of),
+            "stop_overdue": _overdue_for(stop_overdue.get(pos.ticker), pos),
             "price_kind": _price_kind(quote_ev, ltp_is_live,
                                       qe.executable(prices, pos.ticker) if available else False),
             "ltp": ltp,
@@ -393,6 +399,26 @@ def _max_hold_days(pos, cfg, exit_cfg_of):
 # Row X8: the owner's sale buttons read a price at most this old (seconds), so
 # it is still within the 60 s fill limit when the sale is booked.
 _OWNER_FILL_MAX_AGE = 30
+
+
+def _overdue_for(row, pos):
+    """Row S5: the STOP_OVERDUE line for this holding, when it was written for
+    this holding (after its entry) about the last completed session."""
+    if not row:
+        return None
+    try:
+        from trading.calendars import is_trading_day
+        from trading.stop_watch import previous_session
+        written = qe.utc(row.get("ts"))
+        if written is None or written < qe.utc(pos.entry_date):
+            return None
+        last = previous_session(_today_ist(), is_trading_day)
+        if str(row.get("close_date") or "") < last.isoformat():
+            return None
+        return {"date": row.get("close_date"), "close": float(row.get("close")),
+                "stop": float(row.get("stop"))}
+    except Exception:
+        return None
 
 
 def _score_since_entry(entry, entry_date):
