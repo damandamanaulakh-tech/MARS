@@ -106,32 +106,63 @@ def entered_at(position) -> Optional[datetime]:
 
 def stop_at(position, when: datetime, cfg) -> Optional[float]:
     """The stop in force at `when` (UTC): the current stop walked back through
-    every recorded amendment made after `when`. None when the record cannot
-    tell - an amendment made after `when` may have been trimmed from the
-    position's tail, or a split/bonus applied after `when` has no restatement
-    on record."""
+    every recorded change made after `when` - first the trade's own small log
+    of stop and entry changes (`stop_moves`, complete from `stop_moves_since`),
+    then, for any earlier part, the amendment tail. None when the record cannot
+    tell: a change after `when` may have been trimmed, or a split/bonus applied
+    after `when` has no restatement on record."""
     ev = getattr(position, "trade_evidence", None) or {}
-    rows = [a for a in (ev.get("amendments") or []) if isinstance(a, dict)]
+    if not isinstance(ev, dict):
+        ev = {}
     stop = getattr(position, "stop_price", 0.0)
     entry = getattr(position, "entry_price", 0.0)
     restated_after = False
-    oldest_kept = None
-    for a in reversed(rows):
-        at = _utc(a.get("at"))
-        if at is None:
+
+    def walk(rows, upto=None):
+        # Walk rows newest first back to `when`; rows at or after `upto` are
+        # skipped (already walked in the log). Returns (stop, entry, oldest
+        # walked time, reached `when`, restated) or None for a broken row.
+        nonlocal stop, entry, restated_after
+        oldest, reached = None, False
+        for a in reversed([r for r in rows if isinstance(r, dict)]):
+            at = _utc(a.get("at"))
+            if at is None:
+                return None
+            if upto is not None and at >= upto:
+                continue
+            oldest = at
+            if at <= when:
+                reached = True
+                break
+            before = a.get("before") or {}
+            if not isinstance(before, dict) or "stop" not in before:
+                return None
+            stop = before.get("stop")
+            entry = before.get("entry") if before.get("entry") is not None else entry
+            if a.get("reason") == "CORPORATE_ACTION":
+                restated_after = True
+        return oldest, reached
+
+    since = _utc(ev.get("stop_moves_since"))
+    if since is not None:
+        got = walk(ev.get("stop_moves") or [])
+        if got is None:
             return None
-        oldest_kept = at
-        if at <= when:
-            break
-        before = a.get("before") or {}
-        if "stop" not in before:
+        oldest, reached = got
+        if int(ev.get("stop_moves_omitted") or 0) and not reached and (oldest is None or oldest > when):
+            return None                 # the log's own trimmed rows may be after `when`
+    if since is None or since > when:
+        # The part before the log began lives in the amendment tail only.
+        got = walk(ev.get("amendments") or [], upto=since)
+        if got is None:
             return None
-        stop, entry = before.get("stop"), before.get("entry", entry)
-        if a.get("reason") == "CORPORATE_ACTION":
-            restated_after = True
-    omitted = int(ev.get("amendments_omitted") or 0)
-    if omitted and (oldest_kept is None or oldest_kept > when):
-        return None                     # a trimmed amendment may be after `when`
+        oldest, reached = got
+        if int(ev.get("amendments_omitted") or 0) and not reached:
+            # A trimmed amendment may sit between `when` and the oldest kept one.
+            kept = [r for r in (ev.get("amendments") or []) if isinstance(r, dict)]
+            first = _utc(kept[0].get("at")) if kept else None
+            if first is None or first > when:
+                return None
     when_day = when.astimezone(IST).date()
     for key in getattr(position, "ca_applied", None) or []:
         m = _ISO_DAY.search(str(key))
@@ -144,6 +175,19 @@ def stop_at(position, when: datetime, cfg) -> Optional[float]:
         if ex > when_day and not restated_after:
             return None                 # stop restated by a split with no record of the old one
     return _implied(stop, entry, cfg)
+
+
+def can_judge(position, now, cfg, is_trading_day=None) -> bool:
+    """The rule applies to this holding for the judged session: not intraday,
+    exits on, in the book at that close, and its stop then is on record."""
+    if getattr(cfg, "disable_exits", False) or getattr(position, "mode", "") == "intraday":
+        return False
+    day = judged_session(now, is_trading_day)
+    close_at = datetime.combine(day, CLOSE_TIME, IST).astimezone(timezone.utc)
+    entered = entered_at(position)
+    if entered is not None and close_at <= entered:
+        return False
+    return stop_at(position, close_at, cfg) is not None
 
 
 def session_close(frame, day: date) -> Optional[float]:
@@ -208,12 +252,14 @@ def next_check_session(now, is_trading_day=None) -> date:
 
 
 def needs_bar(position, frame, now, cfg, is_trading_day=None) -> Optional[date]:
-    """The session date when the rule applies to this holding but the frame
-    has no bar for it (so the caller may fetch it), else None."""
-    if getattr(cfg, "disable_exits", False) or getattr(position, "mode", "") == "intraday":
-        return None
+    """The session date when the rule can judge this holding but the frame has
+    no bar for it (so the caller may fetch it), else None. A holding the rule
+    cannot judge anyway (entered after that close, stop then unknown, intraday)
+    never asks for a fetch."""
     day = judged_session(now, is_trading_day)
-    return day if session_close(frame, day) is None else None
+    if session_close(frame, day) is not None:
+        return None
+    return day if can_judge(position, now, cfg, is_trading_day) else None
 
 
 def overdue(position, frame, now, cfg, is_trading_day=None) -> Optional[dict]:

@@ -5492,6 +5492,8 @@ class TradingEngine:
     # Row S5: at most this many held names a pass whose stored daily history
     # lacks the judged session are fetched from Upstox (in session only).
     STOP_WATCH_FETCH_MAX = 10
+    # ...and each name is asked at most this many times a session.
+    STOP_WATCH_FETCH_TRIES = 3
 
     def _stop_overdue_flags(self, history: dict, now: datetime, marking_only: bool) -> dict:
         """Row S5: {ticker: flag} for every holding whose last completed
@@ -5508,9 +5510,23 @@ class TradingEngine:
             for ticker, pos in list(self.portfolio.positions.items()):
                 xcfg = self._exit_cfg(pos, self.cfg)
                 judged.append((ticker, pos, xcfg))
+            # Bars fetched for this session are kept for later passes (the
+            # store stays behind until the next top-up), and each pass asks
+            # for the names tried fewest times first, so a gap wider than one
+            # pass's bound is worked through, never the same names forever.
+            session = sw.judged_session(utc_now)
+            cache = getattr(self, "_stop_watch_bars", None)
+            if not cache or cache.get("session") != session:
+                cache = {"session": session, "frames": {}, "tries": {}}
+                self._stop_watch_bars = cache
+            for t, f in cache["frames"].items():
+                if sw.session_close(frames.get(t), session) is None:
+                    frames[t] = f
             if not marking_only:
                 missing = [t for t, pos, xcfg in judged
-                           if sw.needs_bar(pos, frames.get(t), utc_now, xcfg)]
+                           if sw.needs_bar(pos, frames.get(t), utc_now, xcfg)
+                           and cache["tries"].get(t, 0) < self.STOP_WATCH_FETCH_TRIES]
+                missing.sort(key=lambda t: cache["tries"].get(t, 0))      # stable: book order within a count
                 if missing:
                     asked = missing[:self.STOP_WATCH_FETCH_MAX]
                     try:
@@ -5518,7 +5534,12 @@ class TradingEngine:
                     except Exception:
                         log.exception("stop-watch daily fetch failed")
                         got = {}
-                    frames.update({t: f for t, f in got.items() if t in asked})
+                    for t in asked:
+                        cache["tries"][t] = cache["tries"].get(t, 0) + 1
+                        f = got.get(t)
+                        if f is not None and sw.session_close(f, session) is not None:
+                            cache["frames"][t] = f
+                            frames[t] = f
                     if len(missing) > len(asked):
                         log.warning("stop watch: %d held name(s) lack the judged session's bar; "
                                     "fetched %d this pass", len(missing), len(asked))
@@ -5554,7 +5575,11 @@ class TradingEngine:
                         f"stop ₹{late['stop']:,.2f}, and was not sold that day. It is sold {when} "
                         f"(owner rule: a day's close under the stop sells)."),
             })
-            ev["stop_overdue"] = {"close_date": late["date"], "at": de.stamp(now)}
+            # The screen reads this mark, not the journal line: one exit pass
+            # over a large book writes more than the journal keeps in memory.
+            ev["stop_overdue"] = {"close_date": late["date"], "close": late["close"],
+                                  "stop": late["stop"], "stop_then": late["stop_then"],
+                                  "stop_now": late["stop_now"], "at": de.stamp(now)}
         except Exception:
             log.exception("stop-overdue journal line failed for %s", getattr(pos, "ticker", "?"))
 

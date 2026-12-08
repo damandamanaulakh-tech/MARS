@@ -223,9 +223,6 @@ def positions_view(
     # up (engine._danger_pass) — the only record that says WHY custom_levels
     # is True on a name the owner never touched.
     danger_tightened: set[str] = set()
-    # Row S5: the latest STOP_OVERDUE line per ticker (a day closed under the
-    # stop with no sale); shown while it is about the last completed session.
-    stop_overdue: dict[str, dict] = {}
     for e in reversed(p.decision_journal or []):
         t = e.get("ticker")
         if t and t not in latest_score and e.get("current_score") is not None:
@@ -238,8 +235,6 @@ def positions_view(
             buy_components[t] = e["components"]
         if t and e.get("action") == "DANGER_TIGHTEN":
             danger_tightened.add(t)
-        if t and t not in stop_overdue and e.get("action") == "STOP_OVERDUE":
-            stop_overdue[t] = e
 
     today = _today_ist()
     rows = []
@@ -307,7 +302,7 @@ def positions_view(
             "trail_level": _trail_level(pos, ltp if available else None, cur_score,
                                         cfg, exit_cfg_of),
             "rule_due": _rule_due(pos, ltp if available else None, cur_score, cfg, exit_cfg_of),
-            "stop_overdue": _overdue_for(stop_overdue.get(pos.ticker), pos, cfg, exit_cfg_of),
+            "stop_overdue": _overdue_for(pos, cfg, exit_cfg_of),
             "price_kind": _price_kind(quote_ev, ltp_is_live,
                                       qe.executable(prices, pos.ticker) if available else False),
             "ltp": ltp,
@@ -401,24 +396,26 @@ def _max_hold_days(pos, cfg, exit_cfg_of):
 _OWNER_FILL_MAX_AGE = 30
 
 
-def _overdue_for(row, pos, cfg, exit_cfg_of):
-    """Row S5: the latest STOP_OVERDUE line for this holding, while it still
-    says what the next in-session check does (stop_watch.still_due): written
-    for this holding, about the session that check judges, and the close still
-    at or under the current stop - a stop lowered since, or restated by a
-    split, or a newer close deciding, ends it. Display only."""
-    if not row:
+def _overdue_for(pos, cfg, exit_cfg_of):
+    """Row S5: the holding's own flag (trade_evidence["stop_overdue"], written
+    by the exit pass with its STOP_OVERDUE line) while it still says what the
+    next in-session check does (stop_watch.still_due): about the session that
+    check judges, the holding in the book at that close, and the close still at
+    or under the current stop - a stop lowered since, or restated by a split,
+    or a newer close deciding, ends it. The mark, not the journal line: one
+    exit pass over a large book writes more than the journal keeps in memory.
+    Display only."""
+    ev = getattr(pos, "trade_evidence", None) or {}
+    mark = ev.get("stop_overdue") if isinstance(ev, dict) else None
+    if not isinstance(mark, dict) or mark.get("close") is None:
         return None
     try:
         from trading.stop_watch import still_due
-        written = qe.utc(row.get("ts"))
-        if written is None or written < qe.utc(pos.entry_date):
-            return None
         xcfg = exit_cfg_of(pos, cfg) if exit_cfg_of else cfg
-        if not still_due(pos, row, datetime.utcnow(), xcfg):
+        if not still_due(pos, mark, datetime.utcnow(), xcfg):
             return None
-        return {"date": row.get("close_date"), "close": float(row.get("close")),
-                "stop": float(row.get("stop"))}
+        return {"date": mark.get("close_date"), "close": float(mark.get("close")),
+                "stop": float(mark.get("stop"))}
     except Exception:
         return None
 

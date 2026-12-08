@@ -20,9 +20,14 @@ on 27 Oct. Nothing flagged a holding sitting under its stop with no sale.
   exactly that session counts (`session_close`): a bar dated today (maybe still forming) never counts,
   and a store running a day behind never makes an older close decide.
 - **The level** is the lower of two stops: the one in force at that close and the one in force now.
-  - The stop then (`stop_at`) is the current stop walked back through every recorded amendment made
-    after the close: danger tightening, owner levels, boot re-tag, split/bonus restatement. A stored
-    stop of 0 means check_exit's segment percentage from the entry of that time.
+  - The stop then (`stop_at`) is the current stop walked back through every recorded change made after
+    the close: danger tightening, owner levels, boot re-tag, split/bonus restatement. A stored stop of
+    0 means check_exit's segment percentage from the entry of that time.
+  - The changes are read from a small log of their own (`trade_evidence.stop_moves`). Every amendment
+    now also writes its stop and entry there, about 150 bytes a row, 64 rows kept. The amendment tail
+    itself is byte-capped at 8 KB, and one danger tightening with its full decision is about 5.5 KB,
+    so a second one trims the first. For the part before a trade's log began (positions opened before
+    this change), the amendment tail is read.
   - Taking the lower of the two means: a stop raised after the close (the danger layer, earlier in the
     same pass) still sells a close that was under the old stop. A stop the owner lowered since does not
     sell. Across a split the comparison can only miss a sale, never invent one, whether the stored
@@ -40,11 +45,17 @@ Engine (`refresh`):
 
 - **Before the exit loop**, after the danger and valuation passes, `_stop_overdue_flags` judges every
   holding, priced or not, and writes one `STOP_OVERDUE` journal line per holding per closing day.
-  - The once-per-day mark is kept on the position's own record (`trade_evidence.stop_overdue`), so a
-    long or trimmed journal never writes it twice.
+  - The flag is kept on the position's own record (`trade_evidence.stop_overdue`: date, close, both
+    stops), so a long or trimmed journal never writes it twice and the screen reads it from there.
   - In session, a holding whose stored history lacks the judged session's bar (its morning top-up
-    failed) gets its daily bars fetched once from Upstox (`data.fetch_daily_network`), at most
-    `STOP_WATCH_FETCH_MAX = 10` names a pass. Outside the session nothing is fetched.
+    failed) gets its daily bars fetched from Upstox (`data.fetch_daily_network`):
+    - at most `STOP_WATCH_FETCH_MAX = 10` names a pass;
+    - names tried fewest times first;
+    - each name at most `STOP_WATCH_FETCH_TRIES = 3` times a session;
+    - fetched bars kept for the rest of the session.
+
+    So a gap wider than one pass is worked through. A holding the rule cannot judge anyway is never
+    fetched. Outside the session nothing is fetched.
   - The stale-data branch (no live quote for any name) writes the flags too.
 - **In the loop**, when no other rule fires, a flagged holding is sold with reason `STOP_OVERDUE`:
   - the sale uses the fresh price (row X8), even if the price has recovered above the stop since -
@@ -57,15 +68,18 @@ Engine (`refresh`):
 Elsewhere:
 
 - **Phone.** The 30-minute check now pushes its events, as the scans and the 15:35 pass already did.
-  The push reads the last 5,000 journal lines, not 300: one exit pass over a ~200-holding book writes
-  about 400 lines. The cursor still decides what is new.
+  - The push reads the last 5,000 journal lines, not 300.
+  - It also reads the push-worthy lines a save moved out of memory since the last push
+    (`paper.JOURNAL_TRIM_HOOKS`, called by both journal trims). One exit pass over a ~200-holding
+    book writes about 2.3 MB of journal against the 2 MiB kept in memory.
+  - The cursor still decides what is new.
 - **Measured record.** `STOP_OVERDUE` counts in the measured-Kelly record, a verdict on the trade like
   `STOP_LOSS`.
 - **Trade-check page.** It reads `STOP_OVERDUE` as met when the recorded close is at or under the
   recorded level.
 - **At-risk list (row X2).** It shows a flagged holding as due ("It closed at Rs X on D, at or under
   its stop (Rs S), and was not sold that day; the next in-session check sells it").
-  - It reads the latest `STOP_OVERDUE` line only while `stop_watch.still_due` holds: the line is about
+  - It reads the holding's own flag (not the journal line) only while `stop_watch.still_due` holds: the line is about
     the session the next in-session check judges (after 15:30 that is today's close, so an older line
     drops), the holding entered before that close, and the close is still at or under the current stop.
   - A flagged holding with no live price is named with what happens next.
@@ -77,7 +91,7 @@ flags) now reach the phone every 30 minutes instead of at the next scheduled pus
 
 ## Tests
 
-- `trading/tests/test_stop_overdue_2026_12_08.py` (29). Every test runs on a fixed date (Tue 8 Dec
+- `trading/tests/test_stop_overdue_2026_12_08.py` (36). Every test runs on a fixed date (Tue 8 Dec
   2026, 10:00 IST) with the engine clock frozen.
   - The session judged: weekends, holidays, after 15:30, the next check's session.
   - The rule:
@@ -106,7 +120,7 @@ flags) now reach the phone every 30 minutes instead of at the next scheduled pus
     - the fetch is bounded per pass;
     - no fetch outside the session;
     - a danger tightening before the check does not erase the sale.
-- `web/tests/test_stop_overdue_card_2026_12_08.py` (6):
+- `web/tests/test_stop_overdue_card_2026_12_08.py` (9):
   - the card lists a flagged holding as due;
   - an older day's line is not shown;
   - a stop lowered under the close ends the flag;
@@ -158,5 +172,30 @@ Accepted, stated:
 - **A split after an under-stop close can miss that sale.** When the stored close is not split-adjusted,
   it is compared with the restated (lower) stop and does not sell. The next close is judged on the new
   basis. This is the safe direction: a wrong sale is never made.
-- **A store gap larger than 10 held names in one pass** is fetched over the following passes (10 a
-  pass, every 30 minutes).
+- **A store gap larger than 10 held names** is worked through 10 a pass, every 30 minutes, names
+  never tried first. A name Upstox will not serve three times in a session is not judged that day.
+
+## Review, round 2 (8 Dec 14:00 IST)
+
+Full suite on the round-1 fixes: 4,625 passed, 0 failed. A fresh independent review (two lenses, two
+skeptics per finding) upheld 3 findings and refuted 10. All 3 are fixed and pinned:
+
+1. **The bounded fetch starved** (high). The same first 10 missing names were fetched every pass and
+   never kept, so an 11th name under its stop was never judged. The accepted limit written in round 1
+   ("fetched over the following passes") was false. Fixed: fetched bars are kept for the session,
+   untried names come first, and each name is tried at most 3 times.
+2. **Review fault 2 came back through the amendment tail's byte cap** (high). One real danger
+   tightening is about 5.5 KB against the 8 KB tail, so a second one trimmed the first. The stop then
+   became unknown, and a close under both stops was not sold. The round-1 test appended small rows and
+   never met the cap. Fixed: the small `stop_moves` log, tested through `de.amendment` with real-sized
+   rows.
+3. **The 2 MiB journal cap, not the line window, decided what was pushed and shown** (medium).
+   - A stop-loss sale written early in a long pass was moved out of memory before the push read it.
+   - A flagged holding with no price lost its card line after one pass.
+
+   Fixed: trimmed lines reach the push, and the card reads the holding's own flag.
+
+Mutation runs after round 2: 31 guards removed one at a time.
+- 30 fail a test (the rotation test was added for the one that first survived).
+- The remaining one is equivalent: it walks the amendment rows the small log already covers a second
+  time, which ends on the same stop.

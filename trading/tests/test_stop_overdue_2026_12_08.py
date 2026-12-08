@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from trading import quote_evidence as qe, stop_watch as sw
+from trading import decision_evidence as de, quote_evidence as qe, stop_watch as sw
 from trading.config import Config
 from trading.engine import TradingEngine
 from trading.paper import PaperPosition, Portfolio
@@ -145,6 +145,54 @@ def test_a_trimmed_amendment_tail_that_may_hide_the_old_stop_is_not_judged():
                                                 "reason": "RETAG_EXITS", "before": {"stop": 96.0},
                                                 "after": {"stop": 95.0}})
     assert _late(pos, _frame(94.0))
+
+
+def _real_tighten(pos, new_stop, at, portfolio):
+    """A danger tightening recorded the production way: de.amendment with a
+    ~5.5 KB decision in its details, so the byte-capped tail trims."""
+    before = de.protection(pos)
+    pos.stop_price = new_stop
+    big = {"decision": {"gates": {f"g{i}": {"state": "passed", "value": "x" * 180} for i in range(26)}}}
+    de.amendment(pos, before, "DANGER_TIGHTEN", at, portfolio=portfolio, details=big)
+
+
+def test_two_real_danger_tightenings_still_read_the_stop_at_the_close():
+    # review of 8 Dec (second round): each row is ~5.5 KB against the 8 KB
+    # tail, so the second tightening trims the first from the tail.
+    p = Portfolio.fresh(Config(mode="swing"))
+    pos = _pos()
+    _real_tighten(pos, 95.5, _close_utc(date(2026, 12, 3)) + timedelta(hours=1), p)     # Thursday
+    _real_tighten(pos, 96.0, NOW - timedelta(minutes=45), p)                             # this morning
+    ev = pos.trade_evidence
+    assert ev["amendments_omitted"] >= 1 and len(ev["stop_moves"]) == 2
+    late = _late(pos, _frame(94.0))
+    assert late and late["stop_then"] == 95.5 and late["stop_now"] == 96.0 and late["stop"] == 95.5
+    assert _late(pos, _frame(95.7)) is None      # under today's stop, above Monday's
+
+
+def test_the_log_and_the_older_tail_join_up():
+    # A position whose small log began after the close: the change made before
+    # the log began (but after the close) is read from the amendment tail.
+    p = Portfolio.fresh(Config(mode="swing"))
+    pos = _pos()
+    _amend(pos, "OWNER_LEVELS", 95.0, 97.0, NOW - timedelta(hours=2))      # tail only (old record)
+    pos.trade_evidence.pop("stop_moves", None)
+    _real_tighten(pos, 98.0, NOW - timedelta(minutes=30), p)              # log begins here
+    late = _late(pos, _frame(94.0))
+    assert late and late["stop_then"] == 95.0 and late["stop_now"] == 98.0
+    assert _late(pos, _frame(96.0)) is None      # above the 95 in force at Monday's close
+
+
+def test_a_trimmed_small_log_that_may_hide_the_old_stop_is_not_judged():
+    pos = _pos()
+    pos.trade_evidence = {"schema": 1, "trade_id": "t", "entry": {}, "amendments": [],
+                          "amendments_omitted": 0, "stop_moves_omitted": 5,
+                          "stop_moves_since": (NOW - timedelta(days=30)).astimezone(timezone.utc).isoformat(),
+                          "stop_moves": [{"at": (NOW - timedelta(minutes=30)).astimezone(timezone.utc).isoformat(),
+                                          "reason": "DANGER_TIGHTEN", "before": {"stop": 95.0, "entry": 100.0},
+                                          "after": {"stop": 96.0, "entry": 100.0}}]}
+    pos.stop_price = 96.0
+    assert _late(pos, _frame(94.0)) is None
 
 
 def test_a_holding_entered_after_that_close_is_not_judged():
@@ -341,6 +389,72 @@ def test_the_fetch_is_bounded_per_pass(eng):
         eng._frames[t] = _frame(99.0, last_day=FRI)
     eng.refresh()
     assert len(eng._asked) == TradingEngine.STOP_WATCH_FETCH_MAX
+
+
+def test_a_gap_wider_than_one_pass_is_worked_through(eng):
+    # review of 8 Dec (second round): the same first names were fetched every
+    # pass and the rest never judged.
+    n = TradingEngine.STOP_WATCH_FETCH_MAX + 5
+    for i in range(n):
+        t = f"N{i:02d}.NS"
+        _hold(eng, t)
+        eng._frames[t] = _frame(99.0, last_day=FRI)
+        eng._live[t] = 97.0
+        eng._net[t] = _frame(94.0 if i == n - 2 else 98.0)
+    eng.refresh()
+    first = list(eng._asked)
+    assert len(first) == TradingEngine.STOP_WATCH_FETCH_MAX
+    assert not eng.portfolio.trades
+    eng.refresh()                                            # the next names, not the same ones
+    second = eng._asked[len(first):]
+    assert set(second).isdisjoint(first) and len(second) == 5
+    assert eng.portfolio.trades[-1].ticker == f"N{n - 2:02d}.NS"
+    assert eng.portfolio.trades[-1].reason == "STOP_OVERDUE"
+    eng.refresh()                                            # fetched bars are kept: nothing asked again
+    assert len(eng._asked) == len(first) + len(second)
+
+
+def test_names_never_tried_come_before_names_that_failed(eng):
+    # The first ten fetches fail; the next pass asks the five untried names
+    # before trying those ten again.
+    n = TradingEngine.STOP_WATCH_FETCH_MAX + 5
+    for i in range(n):
+        t = f"N{i:02d}.NS"
+        _hold(eng, t)
+        eng._frames[t] = _frame(99.0, last_day=FRI)
+        eng._live[t] = 97.0
+        if i >= TradingEngine.STOP_WATCH_FETCH_MAX:
+            eng._net[t] = _frame(94.0 if i == n - 1 else 98.0)
+    eng.refresh()
+    eng.refresh()
+    second = eng._asked[TradingEngine.STOP_WATCH_FETCH_MAX:]
+    assert second[:5] == [f"N{i:02d}.NS" for i in range(TradingEngine.STOP_WATCH_FETCH_MAX, n)]
+    assert eng.portfolio.trades[-1].ticker == f"N{n - 1:02d}.NS"
+
+
+def test_a_name_whose_fetch_keeps_failing_is_asked_a_bounded_number_of_times(eng):
+    _hold(eng)
+    eng._frames["A.NS"] = _frame(99.0, last_day=FRI)
+    eng._live["A.NS"] = 97.0
+    for _ in range(TradingEngine.STOP_WATCH_FETCH_TRIES + 2):
+        eng.refresh()
+    assert eng._asked.count("A.NS") == TradingEngine.STOP_WATCH_FETCH_TRIES
+
+
+def test_a_holding_the_rule_cannot_judge_is_never_fetched(eng):
+    _hold(eng, entry_date=NOW_UTC - timedelta(minutes=5))   # bought after Monday's close
+    eng._frames["A.NS"] = _frame(99.0, last_day=FRI)
+    eng._live["A.NS"] = 99.0
+    eng.refresh()
+    assert eng._asked == []
+
+
+def test_the_flag_is_kept_on_the_holding_for_the_screen(eng):
+    pos = _hold(eng)
+    eng._frames["A.NS"] = _frame(94.0)
+    eng.refresh()                                            # no price: flagged, not sold
+    mark = pos.trade_evidence["stop_overdue"]
+    assert mark["close_date"] == "2026-12-07" and mark["close"] == 94.0 and mark["stop"] == 95.0
 
 
 def test_a_danger_tightening_before_the_check_does_not_erase_the_sale(eng):
