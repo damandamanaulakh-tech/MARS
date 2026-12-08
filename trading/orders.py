@@ -148,7 +148,7 @@ def _fill_locked(engine, o: dict, price: float, now: datetime) -> None:
     """
     from .costs import slippage_price
     p = engine.portfolio
-    if o.get("status") != "open":
+    if o.get("status", "open") != "open":
         # Row S12: another check filled, cancelled or expired it while this
         # one waited for the mode lock. Nothing to do; never overwrite it.
         return

@@ -887,14 +887,15 @@ def _absorb_first(eng):
     """Apply today's split/bonus to held names before an owner sale - the
     same step every engine pass takes first. Returns the tickers it changed.
     Never raises; called before the book lock is taken."""
-    before = {t: len(getattr(pos, "ca_applied", None) or [])
-              for t, pos in list(eng.portfolio.positions.items())}
     try:
+        before = {t: len(getattr(pos, "ca_applied", None) or [])
+                  for t, pos in list(eng.portfolio.positions.items())}
         eng._absorb_corporate_actions("owner_sale")
+        return {t for t, pos in list(eng.portfolio.positions.items())
+                if len(getattr(pos, "ca_applied", None) or []) > before.get(t, 0)}
     except Exception:                                   # noqa: BLE001
         log.exception("corporate-action adjuster failed before an owner sale")
-    return {t for t, pos in list(eng.portfolio.positions.items())
-            if len(getattr(pos, "ca_applied", None) or []) > before.get(t, 0)}
+        return set()
 
 
 def _sold_today(p, ticker) -> bool:
@@ -973,6 +974,9 @@ def _sell_one(ticker: str, typed: str):
         if px and px > 0 and live and (not isinstance(prices, qe.QuoteBatch) or qe.executable(prices, ticker, live_only=True)):
             quote_ev = qe.observation(prices, ticker)
             price, source = float(px), quote_ev["source"]
+    if price is not None and not math.isfinite(price):
+        return RedirectResponse(f"/positions?error=bad_price&t={ticker}",
+                                status_code=303)
     if not price or price <= 0:
         # Not a refusal — the owner just has to name the fill, because no live
         # quote exists and this app does not invent one.
