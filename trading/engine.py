@@ -1596,7 +1596,8 @@ class TradingEngine:
         self._journal_loss_halt(skipped, now)
 
         if side_pass:
-            self._finish_side_pass(decisions, ranked, everest_picks, opened, skipped, now)
+            self._finish_side_pass(decisions, ranked, everest_picks, opened, skipped, now,
+                                   opened_entry=opened_entry)
             self.square_off_intraday()  # a long pass may have crossed 15:25
             self._record_equity(marks, datetime.utcnow())
             self.portfolio.save()
@@ -1837,7 +1838,8 @@ class TradingEngine:
         out["gate2"]["stopped"] = sum(1 for row in skipped if row.get("reason") == "volume_spike")
         return out
 
-    def _finish_side_pass(self, decisions, ranked, cleared_score, opened, skipped, now) -> None:
+    def _finish_side_pass(self, decisions, ranked, cleared_score, opened, skipped, now,
+                          opened_entry=None) -> None:
         """Record a 5-minute Intraday pass without touching the shared
         screens. One INTRADAY_PASS line always; a full SCAN_DECISION record
         only for a stock that cleared its score and was then bought or
@@ -1861,12 +1863,16 @@ class TradingEngine:
             unavailable = [k for k, v in d["gates"].items() if v["state"] == "unavailable"]
             reason = skip_reasons.get(ticker) or (
                 failures[0] if failures else unavailable[0] if unavailable else "not selected")
-            pos = self.portfolio.positions.get(ticker)
-            bought_here = ticker in opened and pos is not None and (
-                pos.trade_evidence.get("entry") or {}).get("id") == d["id"]
+            # Row S12 review (round 2): the entry record captured at the open
+            # (as the main scan does), not the live book - the owner may sell
+            # the name before this bookkeeping runs ("Sell anytime").
+            entry = (opened_entry or {}).get(ticker)
+            if entry is None:
+                pos = self.portfolio.positions.get(ticker)
+                entry = (pos.trade_evidence.get("entry") or {}) if pos is not None else {}
+            bought_here = ticker in opened and (entry or {}).get("id") == d["id"]
             if bought_here:
-                de.journal_decision(self.portfolio, pos.trade_evidence["entry"],
-                                    "bought", "Entry executed")
+                de.journal_decision(self.portfolio, entry, "bought", "Entry executed")
                 continue
             reasons[reason] = reasons.get(reason, 0) + 1
             if ticker in material and seen["rows"].get(ticker) != reason:

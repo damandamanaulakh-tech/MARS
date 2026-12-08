@@ -106,6 +106,12 @@
   Today's split or bonus was just applied to <strong>{{ request.query_params.get('t') }}</strong>, so its
   quantity and price changed since this page loaded. Nothing was sold — check the new figures and sell again.
 </div>
+{% elif error == 'qty_changed' %}
+<div class="bg-amber-50 border border-amber-300 text-amber-900 p-3 mb-4 text-sm" data-qty-changed="1">
+  The quantity of <strong>{{ request.query_params.get('t') }}</strong> changed since this page loaded
+  (the app sold part of it, added to it, or applied a split). Your typed price belonged to the old
+  quantity, so nothing was sold — check the new figures and sell again.
+</div>
 {% elif error == 'not_sold' %}
 <div class="bg-amber-50 border border-amber-300 text-amber-900 p-3 mb-4 text-sm" data-not-sold="1">
   <strong>{{ request.query_params.get('t') }}</strong> was not sold: {{ request.query_params.get('why') }}.

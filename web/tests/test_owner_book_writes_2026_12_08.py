@@ -208,24 +208,39 @@ def test_close_all_stops_selling_when_the_market_closes_mid_way(book, monkeypatc
 
 
 def test_the_web_server_answers_while_a_sale_waits_for_the_book(book, monkeypatch):
+    # Review round 2 (8 Dec): a client that is not entered gives every request
+    # its own event loop, so a sale blocking ITS loop could not delay /healthz
+    # and the old inline route passed too. Entered, the client runs both
+    # requests on one loop, as the live server does.
+    from web import health_stats
     p, _ = book
     _hold(p, "WAIT.NS")
     monkeypatch.setattr(state, "marks", lambda tickers, max_age=120: _fresh(tickers))
-    c = _client()
+    monkeypatch.setattr(health_stats, "start", lambda *a, **k: True)
     got = {}
-    p._lock.acquire()                                   # a save holds the book
-    try:
+    holding, release = threading.Event(), threading.Event()
+
+    def save_in_progress():                             # a save holds the book
+        with p._lock:
+            holding.set()
+            release.wait(4)
+    holder = threading.Thread(target=save_in_progress)
+    with TestClient(app) as c:
+        c.post("/login", data={"email": "owner@sourceborn.in", "password": auth_mod._SEEDED_PWD})
+        holder.start()
+        holding.wait(2)
         th = threading.Thread(target=lambda: got.setdefault(
             "sell", c.post("/positions/WAIT.NS/sell", data={"price": ""}, follow_redirects=False)))
         th.start()
         time.sleep(0.3)
         t0 = time.monotonic()
         assert c.get("/healthz").status_code == 200
-        assert time.monotonic() - t0 < 2.0
+        took = time.monotonic() - t0
         assert "sell" not in got                        # still waiting for the book
-    finally:
-        p._lock.release()
-    th.join(10)
+        release.set()
+        th.join(10)
+    holder.join(5)
+    assert took < 2.0, took
     assert "sold=WAIT.NS" in got["sell"].headers["location"]
 
 
@@ -367,7 +382,11 @@ def test_a_typed_price_is_refused_when_the_quantity_changed_since_the_page(book,
     monkeypatch.setattr(eng, "_absorb_corporate_actions", lambda where: None)
     c = _client()
     r = c.post("/positions/SPLIT.NS/sell", data={"price": "990", "shown_qty": "10"}, follow_redirects=False)
-    assert "error=split_applied" in r.headers["location"] and "SPLIT.NS" in p.positions
+    # Review round 2: a split another check applied is one of several reasons
+    # the quantity can change, so the message is "quantity changed" (its text
+    # names a split as one cause); "split_applied" is kept for the split this
+    # button applied itself.
+    assert "error=qty_changed" in r.headers["location"] and "SPLIT.NS" in p.positions
     r = c.post("/positions/SPLIT.NS/sell", data={"price": "495", "shown_qty": "20"}, follow_redirects=False)
     assert "sold=SPLIT.NS" in r.headers["location"] and p.trades[-1].qty == 20
     _hold(p, "SHOWN.NS", qty=7)
@@ -385,3 +404,19 @@ def test_a_filled_order_is_never_flipped_to_cancelled_by_a_second_check(book):
                     and j.get("order_id") == o["id"]]
     finally:
         p.pending_orders.remove(o)
+
+
+def test_a_typed_sell_after_an_app_half_exit_says_the_quantity_changed_not_a_split(book, monkeypatch):
+    """Review round 2 (8 Dec): the quantity can change since the page loaded for
+    reasons other than a split - a danger half exit, a pyramid add. The refusal
+    stays; the message no longer claims a split."""
+    p, _ = book
+    _hold(p, "XYZ.NS", qty=800)
+    c = _client()
+    p.positions["XYZ.NS"].qty = 400                     # the 10:30 pass sold half (danger EXIT_HALF)
+    r = c.post("/positions/XYZ.NS/sell", data={"price": "512.50", "shown_qty": "800"},
+               follow_redirects=False)
+    assert r.headers["location"] == "/positions?error=qty_changed&t=XYZ.NS"
+    assert p.positions["XYZ.NS"].qty == 400 and not any(t.ticker == "XYZ.NS" for t in p.trades)
+    page = c.get(r.headers["location"]).text
+    assert "data-qty-changed" in page and "data-split-applied" not in page

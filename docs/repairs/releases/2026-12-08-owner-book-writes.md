@@ -155,3 +155,36 @@ never meet a holding that vanished under it. Fixed:
 Mutation runs after the review: 22 guards removed one at a time. 21 fail a test. The remaining one
 is equivalent: the order status check before the lock, which the check inside it covers.
 
+
+## Review round 2, 8 Dec 20:00 IST
+
+A fresh review of the round-1 fixes (two lenses, two skeptics per finding; 20 agents, none
+failed). 7 findings survived, 5 distinct; 2 were refuted. Each skeptic reproduced its finding with
+the real code. All five are fixed and pinned by a test that fails on the code before the fix:
+
+1. **A limit fill could buy the same name twice** (low likelihood, money). `_fill_locked` held the
+   mode lock but released the book lock when `engine._open` returned, then read the holding by key
+   to tag it and set the owner's levels. An owner sale in that gap (sales take only the book lock,
+   "Sell anytime") made that read raise; the order stayed "open", OWNER_ORDER_FILLED was never
+   written, and the next check filled it again. The open and the order's record-keeping are now
+   one step under the book lock, and the holding is read with `.get`. Test
+   `test_a_limit_fill_and_its_record_are_one_step_a_sale_cannot_split`.
+2. **A typed-price Sell refused for a changed quantity said "split or bonus applied"** (medium,
+   found twice) even when the change was a danger half exit, a pyramid add or a sale and re-buy.
+   The refusal stays (round-1 fix 4); it now has its own code `qty_changed` and banner ("the app
+   sold part of it, added to it, or applied a split"). The split-first refusal keeps
+   `split_applied`. Test `test_a_typed_sell_after_an_app_half_exit_says_the_quantity_changed_not_a_split`.
+3. **The 5-minute Intraday pass recorded a name it just bought as "not selected"** when the owner
+   sold it before the pass's bookkeeping (medium, found twice). Round-1 fix 2 covered the main scan
+   only; `_finish_side_pass` now receives the entry records captured at each open. Test
+   `test_a_side_pass_buy_the_owner_sells_before_the_bookkeeping_stays_recorded_bought`.
+4. **The book-value test still passed on the pre-S12 code** (low). It held the book before the
+   read started, so the old unlocked code read both halves before the sale. It now stops the reader
+   between its two reads (cash read, holdings not yet) and the sale tries to land there; on the
+   unlocked code a whole position goes missing (₹10,000 in the test).
+5. **The "/healthz answers while a Sell waits" test passed with the sale on the event loop** (low):
+   a test client that is not entered gives each request its own event loop. The client is now
+   entered, so both requests share one loop as on the live server.
+
+Refuted: the early stop sweep reading `trades[-1]` after `_close`, and rotation's "freed" amount
+including an owner sale's proceeds.

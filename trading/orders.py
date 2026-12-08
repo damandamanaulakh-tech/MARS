@@ -228,41 +228,50 @@ def _fill_locked(engine, o: dict, price: float, now: datetime) -> None:
             "reasoning": (f"OWNER LIMIT ORDER {o['id']} filled @ ₹{fill:.2f} "
                           f"(quote ₹{quote:.2f}, limit ₹{o['limit_price']:.2f}) "
                           "— owner's call, regime halt overridden by owner.")}
-    try:
-        engine._open(pick, qty, fill, now, cfg=cfg)
-    except ValueError as exc:
-        if str(exc).startswith("category_budget_"):
-            # Eligibility used an earlier allocation reading. Keep the day
-            # order pending when the locked booking check finds less room.
+    # Row S12 review (round 2): the open and this order's own record-keeping
+    # are one step under the book lock (the owner's sales take only that lock,
+    # "Sell anytime"). A sale landing after the open but before the order was
+    # marked filled made the next line raise, left the order "open", and the
+    # next check bought the same name again.
+    with p._lock:
+        try:
+            engine._open(pick, qty, fill, now, cfg=cfg)
+        except ValueError as exc:
+            if str(exc).startswith("category_budget_"):
+                # Eligibility used an earlier allocation reading. Keep the day
+                # order pending when the locked booking check finds less room.
+                o["note"] = str(exc)
+                gate = decision.get("gates", {}).get("category_budget_final", {})
+                de.put(decision, "category_budget_final", gate.get("value"),
+                       gate.get("threshold"), state="failed", reason=o["note"])
+                de.journal_decision(p, decision, "waiting", o["note"])
+                return
+            if not str(exc).startswith(("intraday_", "costs_", "portfolio_save_", "quote_stale")):
+                raise
             o["note"] = str(exc)
-            gate = decision.get("gates", {}).get("category_budget_final", {})
-            de.put(decision, "category_budget_final", gate.get("value"),
-                   gate.get("threshold"), state="failed", reason=o["note"])
+            de.put(decision, "portfolio_save" if o["note"].startswith("portfolio_save_") else "entry_data_final",
+                   state="unavailable", reason=o["note"])
             de.journal_decision(p, decision, "waiting", o["note"])
             return
-        if not str(exc).startswith(("intraday_", "costs_", "portfolio_save_", "quote_stale")):
-            raise
-        o["note"] = str(exc)
-        de.put(decision, "portfolio_save" if o["note"].startswith("portfolio_save_") else "entry_data_final",
-               state="unavailable", reason=o["note"])
-        de.journal_decision(p, decision, "waiting", o["note"])
-        return
-    p.positions[tkr].tags.append("owner_pick")
-    note = apply_custom_levels(p.positions[tkr], o["stop_pct"], o["target_pct"], portfolio=p, now=now)
-    if note:
-        p.positions[tkr].reasoning += f" Custom levels: {note}."
-    o["status"] = "filled"
-    o["filled_price"] = round(fill, 2)
-    o["filled_qty"] = qty
-    o["filled_ts"] = now.isoformat()
-    _journal(p, {
-        "ts": now.isoformat(), "action": "OWNER_ORDER_FILLED",
-        "ticker": tkr, "order_id": o["id"], "qty": qty,
-        "price": round(fill, 2), "quote": round(quote, 2),
-        "why": (f"Limit ₹{o['limit_price']:.2f} touched at ₹{quote:.2f} — "
-                f"bought {qty} @ ₹{fill:.2f} (after the usual slippage, never "
-                f"above the limit)." + (f" {note}." if note else "")),
-    })
+        pos = p.positions.get(tkr)
+        note = ""
+        if pos is not None:
+            pos.tags.append("owner_pick")
+            note = apply_custom_levels(pos, o["stop_pct"], o["target_pct"], portfolio=p, now=now)
+            if note:
+                pos.reasoning += f" Custom levels: {note}."
+        o["status"] = "filled"
+        o["filled_price"] = round(fill, 2)
+        o["filled_qty"] = qty
+        o["filled_ts"] = now.isoformat()
+        _journal(p, {
+            "ts": now.isoformat(), "action": "OWNER_ORDER_FILLED",
+            "ticker": tkr, "order_id": o["id"], "qty": qty,
+            "price": round(fill, 2), "quote": round(quote, 2),
+            "why": (f"Limit ₹{o['limit_price']:.2f} touched at ₹{quote:.2f} — "
+                    f"bought {qty} @ ₹{fill:.2f} (after the usual slippage, never "
+                    f"above the limit)." + (f" {note}." if note else "")),
+        })
 
 
 def process_open_orders(engine, now: datetime = None) -> list:

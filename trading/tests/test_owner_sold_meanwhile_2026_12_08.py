@@ -80,28 +80,75 @@ def test_the_kill_switch_skips_a_name_the_owner_sold(eng, monkeypatch):
 
 
 def test_the_book_value_is_read_with_cash_and_holdings_together(eng):
-    # review of 8 Dec: the first version of this test also passed on the
-    # pre-S12 code. Here an owner sale holds the book while the value is read:
-    # without the lock around BOTH reads, the cash is read before the sale and
-    # the holdings after it - a whole position missing.
-    import time
+    # Review round 2 (8 Dec): the earlier version held the book BEFORE the read
+    # started, so the old unlocked code read both halves before the sale and
+    # passed too. Here the reader is stopped between its two reads (cash read,
+    # holdings not yet) and the owner's sale tries to land right there: without
+    # the lock around both reads it lands, and a whole position goes missing.
     p = eng.portfolio
     _hold(eng, "A.NS")
     before = p.cash + 100 * 100.0
-    holding = threading.Event()
+    real = p.deployed_value
+    sold = threading.Event()
 
     def owner_sale():
         with p._lock:
-            holding.set()
-            time.sleep(0.3)                       # the value read starts meanwhile
             p.positions = {k: v for k, v in p.positions.items() if k != "A.NS"}
             p.cash += 100 * 100.0
-    th = threading.Thread(target=owner_sale)
-    th.start()
-    holding.wait(2)
-    got = p.equity({"A.NS": 100.0})
-    th.join(2)
+        sold.set()
+
+    def deployed_value(prices):                  # cash has just been read
+        threading.Thread(target=owner_sale).start()
+        sold.wait(0.5)                           # the sale lands now unless the book is held
+        return real(prices)
+    p.deployed_value = deployed_value
+    try:
+        got = p.equity({"A.NS": 100.0})
+    finally:
+        del p.deployed_value
+    assert sold.wait(2) and "A.NS" not in p.positions      # the sale did land, afterwards
     assert abs(got - before) < 1e-6                 # never cash-before + holdings-after
+
+
+def test_a_limit_fill_and_its_record_are_one_step_a_sale_cannot_split(tmp_path, monkeypatch):
+    """Review round 2 (8 Dec): the owner's sale takes only the book lock; a sale
+    landing after the limit order's open but before the order was marked filled
+    made the fill raise, left the order open, and the next check bought the
+    name again. The open and the order's record are now one step."""
+    from trading import orders
+    from trading.config import Config
+    from trading.engine import TradingEngine
+    from trading.paper import Portfolio
+    monkeypatch.setenv("SB_IGNORE_MARKET_HOURS", "1")
+    cfg = Config(state_dir=str(tmp_path))
+    cfg.apply_mode_preset()
+    p = Portfolio.fresh(cfg)
+    monkeypatch.setattr(p, "save", lambda *a, **k: True)
+    e = TradingEngine(cfg, p)
+    o = orders.place_limit(p, ticker="LIM.NS", limit_price=100.0, qty=10, stop_pct=5, target_pct=10)
+    real_open = e._open
+    sale = {}
+
+    def open_then_owner_sells(pick, qty, fill, now, cfg=None, **kw):
+        real_open(pick, qty, fill, now, cfg=cfg, **kw)
+
+        def sell():
+            with p._lock:                        # the owner's Sell: book lock only
+                e._close("LIM.NS", 99.0, "OWNER_SELL", datetime.utcnow())
+            sale["done"] = True
+        sale["thread"] = threading.Thread(target=sell)
+        sale["thread"].start()
+        sale["thread"].join(0.5)                 # lands now unless the fill holds the book
+    monkeypatch.setattr(e, "_open", open_then_owner_sells)
+    orders._fill(e, o, 99.0, datetime.utcnow())
+    sale["thread"].join(5)
+    assert sale.get("done")                                       # the sale landed, after
+    assert o["status"] == "filled" and o["filled_qty"] == 10
+    assert [j["action"] for j in p.decision_journal if j.get("order_id") == o["id"]][-1] == "OWNER_ORDER_FILLED"
+    assert [t.reason for t in p.trades if t.ticker == "LIM.NS"] == ["OWNER_SELL"]
+    monkeypatch.setattr("trading.quote_router.fetch_quotes", lambda *a, **k: {"LIM.NS": 99.0})
+    assert orders.process_open_orders(e) == []                    # never bought again
+    assert "LIM.NS" not in p.positions
 
 
 def test_a_sale_replaces_the_holdings_dict_so_a_running_loop_is_never_disturbed(eng):

@@ -1005,7 +1005,10 @@ def _sell_one(ticker: str, typed: str, shown: str = ""):
         expect = int(shown)     # a typed price belongs to the quantity the page showed
     outcome, why = _owner_close(p, eng, ticker, price, "OWNER_SELL", decision_of, now, expect_qty=expect)
     if outcome == "changed":
-        return RedirectResponse(f"/positions?error=split_applied&t={ticker}", status_code=303)
+        # Row S12 review (round 2): the quantity moved since the page loaded -
+        # an app sale (danger half exit), a pyramid add, a split another check
+        # applied, or a sale and re-buy. Not necessarily a split.
+        return RedirectResponse(f"/positions?error=qty_changed&t={ticker}", status_code=303)
     if outcome == "already_sold":
         return RedirectResponse(f"/positions?error=already_sold&t={ticker}", status_code=303)
     if outcome == "no_fresh_price":
