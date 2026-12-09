@@ -49,6 +49,20 @@ def tail_start(rows, count_cap, bytes_cap, encode=lambda row: row):
     return start
 
 
+#: Callables run with the journal rows a save is about to move out of memory
+#: (row S5 review, 8 Dec: the phone push reads them - one exit pass over a
+#: large book writes more than the 2 MiB the journal keeps). Never raises.
+JOURNAL_TRIM_HOOKS: list = []
+
+
+def notify_journal_trim(rows) -> None:
+    for hook in list(JOURNAL_TRIM_HOOKS):
+        try:
+            hook(rows)
+        except Exception:
+            log.exception("journal trim hook failed")
+
+
 def spill_journal(portfolio, entries):
     if not entries:
         return True
@@ -419,6 +433,8 @@ class Portfolio:
             # durable Mongo journal_archive by the web/state save wrapper BEFORE
             # this runs, so nothing is lost — the full trail lives in Mongo.
             cut = tail_start(self.decision_journal, JOURNAL_RAM_CAP, JOURNAL_BYTES_CAP)
+            if cut:
+                notify_journal_trim(self.decision_journal[:cut])
             if cut and spill_journal(self, self.decision_journal[:cut]):
                 self.decision_journal = self.decision_journal[cut:]
             self.scan_history = self.scan_history[-SCAN_HISTORY_RAM_CAP:]

@@ -17,6 +17,7 @@ from trading.engine import TradingEngine
 from trading.paper import ClosedTrade, PaperPosition, Portfolio
 
 from . import db
+from . import push_ntfy as _push_ntfy  # noqa: F401  (registers the journal-trim hook, row S5)
 
 
 log = logging.getLogger(__name__)
@@ -264,10 +265,11 @@ def _patch_portfolio_save_to_mirror_mongo() -> None:
         # Durable-archive the journal overflow BEFORE original_save trims RAM,
         # so the full append-only trail survives in Mongo (journal_archive)
         # while RAM stays bounded on the always-on process.
-        from trading.paper import JOURNAL_RAM_CAP, JOURNAL_BYTES_CAP, tail_start
+        from trading.paper import JOURNAL_RAM_CAP, JOURNAL_BYTES_CAP, notify_journal_trim, tail_start
         cut = tail_start(self.decision_journal, JOURNAL_RAM_CAP, JOURNAL_BYTES_CAP)
         if cut:
             overflow = self.decision_journal[:cut]
+            notify_journal_trim(overflow)      # row S5: the phone push still sees them
             if db.archive_journal(overflow) or _spill_journal_overflow(self, overflow):
                 self.decision_journal = self.decision_journal[cut:]
         _archive_trade_overflow(self)

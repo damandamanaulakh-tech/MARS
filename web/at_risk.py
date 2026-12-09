@@ -64,7 +64,8 @@ _DUE = {"STOP_LOSS": ("stop_due", "stop"),
         "TAKE_PROFIT": ("target_due", "target"),
         "SCORE_DECAY": ("score_decay_due", "score floor"),
         "MAX_HOLD": ("time_exit_due", "time limit"),
-        "VAL_TARGET_DOWN": ("valuation_due", "valuation target")}
+        "VAL_TARGET_DOWN": ("valuation_due", "valuation target"),
+        "STOP_OVERDUE": ("stop_overdue_due", "day's close under the stop")}
 
 
 def assess(row: dict, near_stop_pct: float = NEAR_STOP_PCT,
@@ -102,8 +103,9 @@ def assess(row: dict, near_stop_pct: float = NEAR_STOP_PCT,
     intraday = row.get("mode") == "intraday"
     close = row.get("intraday_close") or {}
 
+    late = row.get("stop_overdue") if isinstance(row.get("stop_overdue"), dict) else None
     if "rule_due" in row:
-        due_reason = row.get("rule_due")
+        due_reason = row.get("rule_due") or ("STOP_OVERDUE" if late else None)
     elif gap is not None and gap <= 0:
         due_reason = "STOP_LOSS"
     elif trail_gap is not None and trail_gap <= 0:
@@ -160,11 +162,19 @@ def assess(row: dict, near_stop_pct: float = NEAR_STOP_PCT,
         if reason == "SCORE_DECAY":
             return (f"score floor (score {score:.0f} under {floor:.0f})"
                     if score is not None and floor is not None else "score floor")
+        if reason == "STOP_OVERDUE":
+            return f"stop ({_money(stop)}) on a day's close"
         if reason == "MAX_HOLD":
             return f"time limit ({max_days} days)" if max_days else "time limit"
         return "valuation target (its monthly re-mark is at or below the price)"
 
     def due(reason: str) -> str:
+        if reason == "STOP_OVERDUE" and late:
+            sold = ("the first in-session check (from 09:15 IST) sells it" if not market_open
+                    else "the next in-session check sells it; you can also sell it now")
+            return (f"It closed at {_money(late['close'])} on {late['date']}, at or under its stop "
+                    f"({_money(late['stop'])}), and was not sold that day; {sold} "
+                    f"(your rule: a day's close under the stop sells).")
         what = rule_text(reason)
         if not market_open:
             return (f"Its {what} is met at its last price{price_note}. Markets are closed: the "
@@ -238,5 +248,20 @@ def at_risk(rows: list, near_stop_pct: float = NEAR_STOP_PCT, market_open: bool 
                             a["gap_to_sale_pct"] if a["gap_to_sale_pct"] is not None else 1e9,
                             a["pnl_pct"]))
     not_judged = sorted(r.get("ticker") for r in rows if not r.get("ltp_available"))
-    return {"rows": out, "not_judged": not_judged, "near_stop_pct": near_stop_pct,
+    # Row S5: a day's close under the stop is a fact that needs no live price,
+    # so a holding without one is still named, with what happens next.
+    overdue_no_price = []
+    for r in rows:
+        late = r.get("stop_overdue") if isinstance(r.get("stop_overdue"), dict) else None
+        if late and not r.get("ltp_available"):
+            overdue_no_price.append({
+                "ticker": r.get("ticker"),
+                "advice": (f"It closed at {_money(late['close'])} on {late['date']}, at or under "
+                           f"its stop ({_money(late['stop'])}), and was not sold that day. It has "
+                           f"no live price now: the first check with a fresh price sells it, or "
+                           f"sell it yourself with a price you type."),
+            })
+    overdue_no_price.sort(key=lambda a: a["ticker"] or "")
+    return {"rows": out, "not_judged": not_judged, "overdue_no_price": overdue_no_price,
+            "near_stop_pct": near_stop_pct,
             "time_exit_soon_days": TIME_EXIT_SOON_DAYS, "market_open": market_open}

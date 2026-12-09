@@ -46,6 +46,7 @@ REASON_GATE = {
     "SCORE_DECAY": "score_decay",
     "MAX_HOLD": "max_hold",
     "VAL_TARGET_DOWN": "valuation_target",
+    "STOP_OVERDUE": "stop_close",
     "SQUARE_OFF": "square_off",
     "KILL_SWITCH": "kill_switch",
     "DRAWDOWN_LADDER": "drawdown",
@@ -58,6 +59,7 @@ OWNER_REASONS = {
 }
 RULE_WORDS = {
     "stop": "stop-loss", "target": "target", "trailing": "trailing stop",
+    "stop_close": "day's close under the stop (sold at the next check)",
     "score_decay": "score below the exit floor", "max_hold": "maximum hold",
     "valuation_target": "valuation target below the month-end close",
     "square_off": "Intraday 15:25 square-off", "kill_switch": "daily kill switch",
@@ -124,7 +126,7 @@ def _values_agree(gate: str, g: dict) -> bool | None:
     """Does the recorded value really sit on the firing side of its level?
     None when the record does not carry comparable numbers."""
     value, level = g.get("value"), g.get("threshold")
-    if gate == "stop":
+    if gate in ("stop", "stop_close"):
         v, t = _f(value), _f(level)
         return None if v is None or t is None else v <= t + _EPS
     if gate == "target":
@@ -185,6 +187,9 @@ def _rule_text(gate: str, g: dict) -> str:
     try:
         if gate == "stop":
             return f"price {_f(value):,.2f} at or below the stop {_f(level):,.2f}"
+        if gate == "stop_close":
+            return (f"the day's close {_f(value):,.2f} was at or below the stop {_f(level):,.2f} "
+                    f"and the holding was not sold that day, so it was sold at the next check")
         if gate == "target":
             return f"price {_f(value):,.2f} at or above the target {_f(level):,.2f}"
         if gate == "trailing":

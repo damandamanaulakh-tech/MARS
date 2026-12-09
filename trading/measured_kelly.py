@@ -77,6 +77,9 @@ STRATEGY_REASONS = frozenset({
     # item 19 (2026-10-21): the re-marked valuation target fell to or below
     # the month-end close — an exit rule's verdict, like TAKE_PROFIT
     "VAL_TARGET_DOWN",
+    # row S5 (owner 8 Dec, "day's close only"): a day closed under the stop
+    # and the holding was sold at the next check - a stop's verdict
+    "STOP_OVERDUE",
 })
 # Prefix match too — the danger layer writes a described reason like
 # "DANGER_EXIT_HALF (ATR Shock + Close Low ...)".

@@ -302,6 +302,7 @@ def positions_view(
             "trail_level": _trail_level(pos, ltp if available else None, cur_score,
                                         cfg, exit_cfg_of),
             "rule_due": _rule_due(pos, ltp if available else None, cur_score, cfg, exit_cfg_of),
+            "stop_overdue": _overdue_for(pos, cfg, exit_cfg_of),
             "price_kind": _price_kind(quote_ev, ltp_is_live,
                                       qe.executable(prices, pos.ticker) if available else False),
             "ltp": ltp,
@@ -393,6 +394,30 @@ def _max_hold_days(pos, cfg, exit_cfg_of):
 # Row X8: the owner's sale buttons read a price at most this old (seconds), so
 # it is still within the 60 s fill limit when the sale is booked.
 _OWNER_FILL_MAX_AGE = 30
+
+
+def _overdue_for(pos, cfg, exit_cfg_of):
+    """Row S5: the holding's own flag (trade_evidence["stop_overdue"], written
+    by the exit pass with its STOP_OVERDUE line) while it still says what the
+    next in-session check does (stop_watch.still_due): about the session that
+    check judges, the holding in the book at that close, and the close still at
+    or under the current stop - a stop lowered since, or restated by a split,
+    or a newer close deciding, ends it. The mark, not the journal line: one
+    exit pass over a large book writes more than the journal keeps in memory.
+    Display only."""
+    ev = getattr(pos, "trade_evidence", None) or {}
+    mark = ev.get("stop_overdue") if isinstance(ev, dict) else None
+    if not isinstance(mark, dict) or mark.get("close") is None:
+        return None
+    try:
+        from trading.stop_watch import still_due
+        xcfg = exit_cfg_of(pos, cfg) if exit_cfg_of else cfg
+        if not still_due(pos, mark, datetime.utcnow(), xcfg):
+            return None
+        return {"date": mark.get("close_date"), "close": float(mark.get("close")),
+                "stop": float(mark.get("stop"))}
+    except Exception:
+        return None
 
 
 def _score_since_entry(entry, entry_date):

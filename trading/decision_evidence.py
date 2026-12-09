@@ -34,6 +34,12 @@ STATES = {"passed", "failed", "skipped", "unavailable"}
 _CURRENT = ContextVar("mars_decision_evidence", default=None)
 AMENDMENT_TAIL = 32
 AMENDMENT_BYTES_CAP = 8192
+# Row S5 review (8 Dec): the amendment tail above is byte-capped and one danger
+# tightening (its full decision) is ~5.5 KB, so a second one trims the first.
+# The stop and entry of every amendment are also kept in a small log of their
+# own ("stop_moves", ~150 bytes a row) so the stop in force at a past close can
+# always be read back. `stop_moves_since` = when this log began for the trade.
+STOP_MOVES_TAIL = 64
 
 
 def stamp(value=None):
@@ -146,6 +152,16 @@ def amendment(pos, before, reason, now=None, *, portfolio=None, details=None):
     row = {"id": uuid.uuid4().hex, "at": stamp(now), "reason": reason,
            "before": clean(before), "after": after, "details": clean(details or {})}
     ev.setdefault("amendments", []).append(row)
+    moves = ev.setdefault("stop_moves", [])
+    ev.setdefault("stop_moves_since", row["at"])
+    moves.append({"at": row["at"], "reason": reason,
+                  "before": {"stop": row["before"].get("stop") if isinstance(row["before"], dict) else None,
+                             "entry": row["before"].get("entry") if isinstance(row["before"], dict) else None},
+                  "after": {"stop": after.get("stop"), "entry": after.get("entry")}})
+    if len(moves) > STOP_MOVES_TAIL:
+        drop = len(moves) - STOP_MOVES_TAIL
+        del moves[:drop]
+        ev["stop_moves_omitted"] = ev.get("stop_moves_omitted", 0) + drop
     if portfolio is not None:
         portfolio.decision_journal.append({"ts": stamp(now), "action": "TRADE_AMENDMENT",
             "ticker": pos.ticker, "trade_id": ev["trade_id"], "evidence": copy.deepcopy(row)})

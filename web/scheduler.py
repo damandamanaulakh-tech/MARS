@@ -3696,6 +3696,10 @@ def _session_refresh() -> None:
     except Exception as e:
         log.exception("session refresh failed: %s", e)
     _check_pending_orders("session")
+    # Row S5 review (8 Dec): this check sells and flags (STOP_OVERDUE) every
+    # 30 minutes; without a push here those lines reached the phone only if
+    # they were still near the end of the journal at the next scheduled push.
+    _push_phone_alerts("session")
 
 
 # How long the 30-minute exit pass waits for the mode lock before standing

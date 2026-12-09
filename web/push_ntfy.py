@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections import deque
 import secrets
 from typing import Optional
 
@@ -47,6 +48,8 @@ PUSH_ACTIONS = {
     "SELL": "🔴",
     "DANGER_ALERT": "🚨",
     "DANGER_TIGHTEN": "🚨",
+    # Row S5 (owner 2 Dec): a day closed under its stop with no sale.
+    "STOP_OVERDUE": "⏰",
 
     "SCAN_FAILED": "⚠️",
     "DATA_STALE": "⚠️",
@@ -149,6 +152,10 @@ def send(title: str, message: str, priority: str = "default") -> bool:
         return False
 
 
+#: How many of the newest journal lines a push looks through for new events.
+PUSH_SCAN_LINES = 5000
+
+
 def push_journal_events() -> int:
     """Batch new push-worthy journal entries into one notification.
 
@@ -165,8 +172,19 @@ def push_journal_events() -> int:
     cursor = doc.get("last_push_ts", "")
     journal = state.portfolio().decision_journal
 
+    # Row S5 review (8 Dec): one exit pass over a ~200-holding book writes
+    # ~400 lines (a decision per holding), so a 300-line window lost a line
+    # written early in the pass before any push ran. The cursor still decides
+    # what is new; this only bounds how far back it looks.
+    # Lines a save moved out of memory since the last push come first (one
+    # exit pass over a large book writes more than the 2 MiB kept in RAM).
+    seen, rows = set(), []
+    for e in list(_TRIMMED) + list(journal[-PUSH_SCAN_LINES:]):
+        if id(e) not in seen:
+            seen.add(id(e))
+            rows.append(e)
     fresh = [
-        e for e in journal[-300:]
+        e for e in rows
         if e.get("action") in PUSH_ACTIONS and str(e.get("ts", "")) > cursor
     ]
     if not fresh:
@@ -197,4 +215,27 @@ def push_journal_events() -> int:
     if sent:
         doc["last_push_ts"] = max(str(e.get("ts", "")) for e in fresh)
         _save(doc)
+        kept = [e for e in _TRIMMED if str(e.get("ts", "")) > doc["last_push_ts"]]
+        _TRIMMED.clear()
+        _TRIMMED.extend(kept)
     return len(fresh) if sent else 0
+
+
+#: Row S5 review (8 Dec): push-worthy journal rows a save moved out of memory
+#: before a push read them (bounded; cleared as they are pushed).
+_TRIMMED: deque = deque(maxlen=2000)
+
+
+def remember_trimmed(rows) -> None:
+    for e in rows or []:
+        if isinstance(e, dict) and e.get("action") in PUSH_ACTIONS:
+            _TRIMMED.append(e)
+
+
+def _register_trim_hook() -> None:
+    from trading import paper
+    if remember_trimmed not in paper.JOURNAL_TRIM_HOOKS:
+        paper.JOURNAL_TRIM_HOOKS.append(remember_trimmed)
+
+
+_register_trim_hook()
