@@ -195,3 +195,22 @@ its fix (7 mutations, each caught):
 6. **The day-window checks ran before the fill waited for the book**, so a fill could book a moment
    after 15:25. They run again inside the book lock, right before the booking.
 
+
+## Final check for anything missed, 9 Dec
+
+A final reader looked for findings the three rounds had missed and found three more; all are fixed,
+each pinned by a test that fails without it (6 mutations, each caught):
+
+1. **Money: a rotation pass running past 15:25 squared off intraday holdings only at its start and
+   end.** A scan holds the mode lock, so the 15:25 square-off job waits for it; on a long pass an
+   intraday holding stayed open past its deadline, and past 15:30 overnight if the pass ended after
+   the close. The scan now squares off due intraday holdings itself when the deadline passes during
+   the pass: after the slow history fetch, before rotation, and at the top of the booking loop, at most
+   once per pass, and only for a deadline that lay ahead when the pass began.
+2. **The kill switch and the drawdown ladder stopped selling when one intraday holding refused its
+   own sale** (`intraday_market_closed`, past its 15:25 deadline - the square-off owns it). That
+   refusal concerns that holding only: it is held and journaled, and the rest keep selling. Only the
+   market closing (`market_closed_at_booking`) stops the pass.
+3. **The order ticket said "valid for the day" / "expires at 15:25".** It now states the rule: valid
+   until 15:25 of its trading day; an order placed after 15:25, or on a closed day, lasts until the
+   next trading day's 15:25. The same words are in the `OWNER_ORDER_PLACED` journal line.

@@ -351,7 +351,7 @@
 <div class="bg-white border border-line mb-6" x-data="{ otype: 'market' }">
   <div class="px-4 lg:px-6 py-3 border-b border-line flex flex-wrap items-center justify-between gap-2">
     <span class="text-xs tracking-widest text-ink-faint uppercase">🟢 Place paper order — blank fields = app decides</span>
-    <span class="text-[10px] text-ink-faint">Limit orders: day validity, checked at every engine price pass, expire 15:25 · <span>uses the selected segment’s funds</span></span>
+    <span class="text-[10px] text-ink-faint">Limit orders: valid until 15:25 of their trading day (placed after 15:25 or on a closed day = the next trading day's 15:25), checked at every engine price pass · <span>uses the selected segment’s funds</span></span>
   </div>
   <form method="post" action="/scan/buy" class="px-4 lg:px-6 py-4 flex flex-wrap items-end gap-3 lg:gap-4"
         onsubmit="return confirm('Place ' + this.order_type.value.toUpperCase() + ' BUY for ' + this.ticker.value.toUpperCase() + (this.qty.value ? ' × ' + this.qty.value : ' (auto qty)') + '?');">
@@ -574,7 +574,7 @@
 
 {% if error == 'order_placed' %}
 <div class="bg-emerald-50 border border-emerald-300 text-emerald-900 p-3 mb-4 text-sm">
-  ✅ Limit order placed — it fills automatically if the price touches your limit today, else expires at 15:25. It's listed under Resting limit orders above.
+  ✅ Limit order placed — it fills automatically if the price touches your limit by 15:25 of its trading day (the next trading day when placed after 15:25 or on a closed day), else expires then. It's listed under Resting limit orders above.
 </div>
 {% elif error == 'order_cancelled' %}
 <div class="bg-emerald-50 border border-emerald-300 text-emerald-900 p-3 mb-4 text-sm">

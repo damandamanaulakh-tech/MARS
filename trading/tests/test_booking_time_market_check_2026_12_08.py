@@ -584,6 +584,7 @@ def test_a_scan_whose_rotation_sold_then_met_the_close_records_the_buy_not_made(
 
 @pytest.mark.parametrize("refusal,sold_rest", [
     ("intraday_quote_expired_before_exit", True),     # held for later; the cut goes on (review of 9 Dec)
+    ("intraday_market_closed", True),                 # one intraday name's own refusal (round 3 critic)
     ("market_closed_at_booking", False),              # the cut waits for the next session
 ])
 def test_the_drawdown_cut_holds_a_refused_name_and_never_raises(tmp_path, monkeypatch, refusal, sold_rest):
@@ -730,3 +731,110 @@ def test_15_25_passing_while_a_fill_waits_for_the_book_books_nothing(eng, monkey
     orders._fill_locked(eng, o, 99.0, _utc(15, 24, 59))
     th.join(3)
     assert o["status"] == "expired" and "LIM.NS" not in p.positions
+
+
+# ------------------------------------- review of 9 Dec, round 3: the critic
+
+def test_the_kill_switch_holds_an_intraday_names_own_refusal_and_sells_the_rest(eng, monkeypatch):
+    """An intraday holding past its 15:25 deadline refuses its own sale (the
+    square-off owns it). That refusal is about that name only: the kill switch
+    holds it and goes on selling the rest. Only the market closing stops it."""
+    _intraday(eng, "A.NS")
+    _hold(eng, "B.NS")
+    _frames(monkeypatch, eng, ["A.NS", "B.NS"])
+    _fresh_quotes(monkeypatch, eng, {"A.NS": 99.0, "B.NS": 99.0})
+    eng._clock[0] = _utc(15, 20)
+    monkeypatch.setattr("trading.engine.score_for_mode", lambda *a, **k: (80.0, {}))
+    _latched_kill_switch(eng, monkeypatch)
+    real_close = eng._close
+
+    def close(ticker, *a, **k):
+        if ticker == "A.NS":
+            raise ValueError("intraday_market_closed")
+        return real_close(ticker, *a, **k)
+    monkeypatch.setattr(eng, "_close", close)
+    monkeypatch.setattr(eng, "_sweep_due_intraday", lambda: [])
+    monkeypatch.setattr(eng.portfolio, "save", lambda *a, **k: True)
+    eng.refresh()
+    assert [(t.ticker, t.reason) for t in eng.portfolio.trades] == [("B.NS", "KILL_SWITCH")]
+    assert "A.NS" in eng.portfolio.positions
+    held = [j for j in eng.portfolio.decision_journal
+            if j.get("ticker") == "A.NS" and "intraday_market_closed" in str(j)]
+    assert held                                       # the held name is journaled, not silent
+
+
+def _crossing_scan(tmp_path, monkeypatch, cross_at):
+    """The rotation scan with an intraday holding due at 15:25 today. The
+    engine clock starts at 15:20 and moves past 15:25 at `cross_at`
+    ("fetch" = the history fetch, "scoring" = after the fetch, while picks
+    are scored, "rotation" = the rotation step, None = never). Returns the engine and the order of the steps it took."""
+    from trading.tests.test_audit_s4_s9_2026_10_02 import _scan_engine
+    clock = freeze_engine(monkeypatch, datetime(2026, 12, 8, 15, 20, tzinfo=IST))
+    e = _scan_engine(tmp_path, monkeypatch, event=None)
+    e.cfg.category_budgets_enabled = False
+    e.portfolio.cash = 50_00_000.0
+    _intraday(e, "DAY.NS")
+    import trading.engine as engine_mod
+    real_quotes = engine_mod.routed_fetch_quotes      # the book is marked in full: DAY.NS priced too
+    monkeypatch.setattr("trading.engine.routed_fetch_quotes",
+                        lambda tickers, upstox_client=None: {
+                            **real_quotes(tickers, upstox_client=upstox_client),
+                            **({"DAY.NS": 100.0} if "DAY.NS" in tickers else {})})
+    steps = []
+    real_fetch = engine_mod.fetch_daily
+
+    def fetch(tickers, period="6mo"):
+        out = real_fetch(tickers, period=period)
+        if cross_at == "fetch" and "fetch" not in steps:
+            clock[0] = _utc(15, 25, 30)
+        steps.append("fetch")
+        return out
+    monkeypatch.setattr("trading.engine.fetch_daily", fetch)
+    monkeypatch.setattr(e, "_sweep_due_intraday", lambda: steps.append("sweep") or [])
+    real_gap = e._store_market_gap
+    def gap(*a, **k):
+        out = real_gap(*a, **k)
+        if cross_at == "scoring":                       # the clock passes 15:25 while picks are scored
+            clock[0] = _utc(15, 25, 30)
+        steps.append("gap")
+        return out
+    monkeypatch.setattr(e, "_store_market_gap", gap)
+    real_rot = e._rotation_exits
+
+    def rotation(*a, **k):
+        out = real_rot(*a, **k)
+        if cross_at == "rotation":
+            clock[0] = _utc(15, 25, 30)
+        steps.append("rotation")
+        return out
+    monkeypatch.setattr(e, "_rotation_exits", rotation)
+    real_open = e._open
+    monkeypatch.setattr(e, "_open", lambda pick, *a, **k: steps.append("open:" + pick["ticker"]) or real_open(pick, *a, **k))
+    e.scan()
+    return e, steps
+
+
+def test_a_scan_whose_history_fetch_crosses_15_25_squares_off_before_scoring(tmp_path, monkeypatch):
+    """A scan holds the mode lock, so the 15:25 square-off job waits behind it.
+    When the slow history fetch carries the clock past 15:25 the scan squares
+    off the due intraday holding itself, before it scores anything."""
+    _, steps = _crossing_scan(tmp_path, monkeypatch, "fetch")
+    assert steps.count("sweep") == 1
+    assert steps.index("sweep") < steps.index("gap") < steps.index("rotation")
+
+
+def test_a_scan_crossing_15_25_while_scoring_squares_off_before_rotation(tmp_path, monkeypatch):
+    _, steps = _crossing_scan(tmp_path, monkeypatch, "scoring")
+    assert steps.count("sweep") == 1
+    assert steps.index("gap") < steps.index("sweep") < steps.index("rotation")
+
+
+def test_a_scan_crossing_15_25_during_rotation_squares_off_before_booking(tmp_path, monkeypatch):
+    _, steps = _crossing_scan(tmp_path, monkeypatch, "rotation")
+    assert steps.count("sweep") == 1
+    assert steps.index("rotation") < steps.index("sweep") < steps.index("open:UPP.NS")
+
+
+def test_a_scan_that_ends_before_15_25_does_not_square_off(tmp_path, monkeypatch):
+    _, steps = _crossing_scan(tmp_path, monkeypatch, None)
+    assert "sweep" not in steps and "open:UPP.NS" in steps          # the pick still books

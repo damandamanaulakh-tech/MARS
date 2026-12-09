@@ -54,7 +54,8 @@ def place_limit(p, *, ticker: str, limit_price: float, qty: int = None,
         "ticker": ticker, "order_id": order["id"], "mode": mode,
         "limit_price": order["limit_price"], "qty": order["qty"] or "auto",
         "why": (f"Owner limit order: BUY {order['qty'] or 'auto-size'} "
-                f"@ ₹{order['limit_price']} or better, valid for the day."),
+                f"@ ₹{order['limit_price']} or better, valid until 15:25 of its trading day "
+                f"(the next trading day when placed after 15:25 or on a closed day)."),
     })
     p.save()
     return order
