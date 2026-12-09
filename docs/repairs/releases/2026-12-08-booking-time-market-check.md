@@ -42,7 +42,7 @@ A read-only map (two readers and a completeness critic, every cited line checked
 slow step):
 - `_open` (non-intraday; intraday keeps its 15:25 deadline), before anything is written;
 - `_close` and `_exit_half` (intraday keeps `intraday_market_closed`);
-- the pyramid add, inside the book lock.
+- the pyramid add, inside the book lock (through `_booking_check` since the review of 9 Dec).
 
 **On refusal** nothing is booked, and one `MARKET_CLOSED_AT_BOOKING` journal line is written per
 holding, side and day. It records the side, the rule, when the decision was taken
@@ -53,33 +53,45 @@ holding, side and day. It records the side, the rule, when the decision was take
 a holding the owner sold, and the market closing:
 - **exit loop:** the name is held and journaled; the pass finishes and saves. A rule still due is
   judged again at 09:15. A day's close under the stop is carried by S5.
-- **kill switch:** stops; the rest stays held, and the new day resets it (owner).
-- **drawdown ladder:** stops; the pending cut finishes in the next session.
+- **kill switch:** stops at the market's close (its own branch, also for an intraday holding's
+  refusal); the rest stays held, and the new day resets it (owner). An old price or an expired
+  1-minute candle holds that name and goes on (review of 9 Dec).
+- **drawdown ladder:** the same: stops at the close, the pending cut finishes in the next session;
+  an old price or expired candle holds that name and goes on.
 - **danger half exit:** waits (`DANGER_EXIT_HALF_WAITING`, not marked acted on, so it is judged
   again).
-- **rotation:** the group stops. The owner chose no cutoff before 15:30; a group cut by the close is
-  logged.
+- **rotation:** the group stops. The owner chose no cutoff before 15:30. A group cut part-way
+  journals `ROTATION_GROUP_CUT` (which members sold, which did not, the pick); a sale whose funded
+  buy is then refused journals `ROTATION_BUY_NOT_MADE`, and the sold trade's record carries
+  `buy_opened` for the trade check page (review of 9 Dec).
 - **scan:** no later pick is re-fetched, sized or booked (skip reason `market_closed_at_booking`). A
   loop-top check stops the loop as soon as the market closes. The pass is not recorded as a live
   scan. The next session's scan rescores.
 - **limit orders:** the order stays open and is tried again.
-- **owner BUY and Sell:** the button says markets are closed. Close all and Sector exit leave the
-  rest open and journal it.
+- **owner BUY and Sell:** the button says markets are closed; the refusal is saved, and a refused
+  BUY's decision is journaled. An intraday holding's own after-close refusal reads the same.
+  Close all and Sector exit leave the rest open and journal it.
 
-**Day limit orders.** A limit order placed today before 15:25 never fills after 15:25: it expires
-(`OWNER_ORDER_EXPIRED`) even when the 15:25 expiry waited behind a scan.
+**Day limit orders** (owner "Expire at 15:25"; rule tightened by the review of 9 Dec). An order is
+valid until the first 15:25 IST on a trading day at or after it was placed; one placed at or after
+15:25, or on a closed day (an evening or weekend "for the next session"), belongs to the next
+trading day. No limit order fills at or after 15:25 (one placed later waits for the next session).
+A fill after the validity ended expires the order (`OWNER_ORDER_EXPIRED`) even when the 15:25 job
+waited behind a scan or never ran; the 15:25 job expires only orders past their validity.
 
 **Bounded fill wait.** A limit fill waits at most 30 s for the mode lock. Otherwise the order stays
 open with a note and is tried at the next check.
 
-**15:20 exit check.** One more run of the in-session exit check at 15:20, before the 15:25 intraday
-square-off; the 15:30 check can now only record. It is registered only when 15:20 is not already a
-slot of the regular check.
+**15:20 exit check.** One more run of the in-session exit check at 15:20; the 15:30 check can now
+only record. It is registered only when 15:20 is not already a slot of the regular check. It holds
+the mode lock, so the 15:25 square-off job waits for it: the exit check itself squares off due
+intraday holdings once 15:25 passes, at the top of whichever holding it is on and at its end; a
+busy 15:25 job logs "deferred" (review of 9 Dec).
 
 Money impact:
 - No sale or buy is booked after 15:30:00 IST. A rule due at the close is judged again at the next
   session's first check (a day's close under the stop by S5).
-- A day limit order no longer fills after 15:25.
+- No limit order fills at or after 15:25; a day order never fills after its day's 15:25.
 - One more exit check runs at 15:20.
 
 No rule, level or size changes.
@@ -99,3 +111,43 @@ clock frozen and moved by hand, `SB_IGNORE_MARKET_HOURS` unset:
 - the day-validity rule and a day order never filling after 15:25;
 - a fill waiting behind a scan gives up and stays open;
 - the real start-up registers the 15:20 check.
+
+Review of 9 Dec (below) added: the 15:25 sweep inside a long exit check (in its loop and at its
+end); the pyramid add at the close; the kill switch stopping at the close and holding an expired
+candle; the drawdown cut holding a refused name; a rotation group cut and a funded buy refused
+after the sale (directly and through the scan); a rotation sale refused by an intraday holding's
+own close; the full day-validity table (a missed 15:25 job, an evening order, a 15:27 order, a
+Saturday order, an order before the Christmas holiday); no fill after 15:25; the 15:25 job
+expiring only orders past validity.
+
+`web/tests/test_owner_booking_after_close_2026_12_08.py`: a Sell, a Close all and an owner BUY
+reaching their booking after the close (each saved; the BUY's decision journaled); the page's own
+check ends the session at 15:30:00; an intraday holding's Sell refused at the close shows the
+market-closed notice. Each fails on the code before its fix.
+
+## Review, 9 Dec
+
+An independent review (four lenses: coverage of every booking path, consequences of a refusal, test
+quality, S35; two skeptics per finding; a completeness critic). 8 findings on S13 were upheld; all
+are fixed above:
+
+1. **(money)** A day order placed on an earlier day, a weekend or after 15:25 escaped the 15:25 expiry
+   and could fill on a later day (the old rule matched only same-day orders; a 15:25 job missed by a
+   restart left a morning order open into the next session).
+2. **(money)** The 15:20 check holds the mode lock for its whole run; the 15:25 square-off takes it
+   with no wait, so a long check pushed the square-off past 15:25 - past 15:30 meant held overnight.
+3. **(record)** A rotation sale's line said the funded buy opens even when the close (or another
+   refusal) then cut in; a group could be cut part-way with no line naming it. One skeptic called
+   this older than S13 (from S11) and decided by the owner ("No cutoff"); the sale stays allowed and
+   only the record is corrected.
+4. **(record)** The pyramid add wrote an unnamed once-a-day line, not the promised named one.
+5. **(tests)** No test drove the kill switch, drawdown ladder, rotation, pyramid or limit fill across
+   the close.
+6. An intraday holding's own after-close refusal aborted the danger pass and rotation and gave the
+   owner "not sold: intraday_market_closed".
+7. The kill switch and drawdown ladder still listed held reasons by hand; an expired 1-minute candle
+   aborted the whole pass.
+8. An owner BUY or Sell refused at the close was not saved, and the BUY's decision was not journaled.
+
+Mutation runs: 15 of these guards removed one at a time; each fails a test.
+
