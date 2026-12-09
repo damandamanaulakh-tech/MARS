@@ -1095,35 +1095,40 @@ def owner_buy(request: Request, ticker: str = Form(...),
         de.put(decision, "entry_deadline_final", fill_now, "Before 15:25 IST for intraday", passed=entry_allowed(selected_mode, fill_now))
         if not entry_allowed(selected_mode, fill_now):
             return refuse("intraday_entry_deadline", "entry_deadline_final", fill_now, "Before 15:25 IST for intraday")
-        try:
-            eng._open(pick, use_qty, float(price), fill_now, cfg=cfg)
-        except ValueError as exc:
-            if str(exc).startswith("category_budget_"):
-                gate = decision.get("gates", {}).get("category_budget_final", {})
-                return refuse(str(exc), "category_budget_final",
-                              gate.get("value"), gate.get("threshold"))
-            if str(exc).startswith("market_closed_at_booking"):
-                # Row S13: the close came while this buy waited (price fetch,
-                # the book); nothing was bought. Review of 9 Dec: the refused
-                # decision is journaled and saved like every other refusal.
-                de.put(decision, "market_session_final", "after_close", "Booked by 15:30:00 IST",
-                       state="failed", reason="market_closed_at_booking")
-                de.journal_decision(p, decision, "blocked", "market_closed_at_booking")
-                p.save()
-                return market_gate.blocked_redirect("/scan", "after_close")
-            if str(exc).startswith(("intraday_", "costs_", "portfolio_save_", "quote_stale")):
-                return refuse(str(exc), "portfolio_save" if str(exc).startswith("portfolio_save_") else "entry_data_final", unavailable=True)
-            raise
-        # AUDIT FIX A4 (2026-08-09): an owner's deliberate pick is never
-        # auto-sold by score decay (check_exit skips SCORE_DECAY for this
-        # tag). Stop/target/trail/max-hold still protect it.
-        held_now = p.positions.get(tkr)
-        if held_now is not None:          # row S12: the owner may have sold it already
-            held_now.tags.append("owner_pick")
-        from trading.orders import apply_custom_levels
-        note = apply_custom_levels(p.positions[tkr], stop, target, portfolio=p, now=fill_now)
-        if note:
-            p.positions[tkr].reasoning += f" Custom levels: {note}."
+        # Row S13 review (9 Dec): the buy and the owner's tag and levels are one
+        # step under the book lock - an owner Sell takes only that lock
+        # ("Sell anytime"); in the gap it made the next lines raise after the
+        # buy was booked (a 500, the buy unsaved).
+        with p._lock:
+            try:
+                eng._open(pick, use_qty, float(price), fill_now, cfg=cfg)
+            except ValueError as exc:
+                if str(exc).startswith("category_budget_"):
+                    gate = decision.get("gates", {}).get("category_budget_final", {})
+                    return refuse(str(exc), "category_budget_final",
+                                  gate.get("value"), gate.get("threshold"))
+                if str(exc).startswith("market_closed_at_booking"):
+                    # Row S13: the close came while this buy waited (price fetch,
+                    # the book); nothing was bought. Review of 9 Dec: the refused
+                    # decision is journaled and saved like every other refusal.
+                    de.put(decision, "market_session_final", "after_close", "Booked by 15:30:00 IST",
+                           state="failed", reason="market_closed_at_booking")
+                    de.journal_decision(p, decision, "blocked", "market_closed_at_booking")
+                    p.save()
+                    return market_gate.blocked_redirect("/scan", "after_close")
+                if str(exc).startswith(("intraday_", "costs_", "portfolio_save_", "quote_stale")):
+                    return refuse(str(exc), "portfolio_save" if str(exc).startswith("portfolio_save_") else "entry_data_final", unavailable=True)
+                raise
+            # AUDIT FIX A4 (2026-08-09): an owner's deliberate pick is never
+            # auto-sold by score decay (check_exit skips SCORE_DECAY for this
+            # tag). Stop/target/trail/max-hold still protect it.
+            held_now = p.positions.get(tkr)
+            if held_now is not None:
+                held_now.tags.append("owner_pick")
+                from trading.orders import apply_custom_levels
+                note = apply_custom_levels(held_now, stop, target, portfolio=p, now=fill_now)
+                if note:
+                    held_now.reasoning += f" Custom levels: {note}."
         p.save()
     finally:
         MODE_LOCK.release()

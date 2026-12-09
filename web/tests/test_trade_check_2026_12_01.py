@@ -179,6 +179,17 @@ def test_a_sale_outside_market_hours_is_noted():
     assert any("outside 09:15–15:30" in n for n in erc.check_trade(t)["notes"])
 
 
+@pytest.mark.parametrize("utc_time,flagged", [
+    ((10, 0, 25), True),        # 15:30:25 IST - the DABUR case (row S13 review, 9 Dec)
+    ((10, 0, 0), False),        # 15:30:00 IST - the last second of the session
+    ((9, 59, 59), False),
+])
+def test_a_sale_after_15_30_00_is_noted_to_the_second(utc_time, flagged):
+    t = _legacy("STOP_LOSS", exit_=94.)
+    t.exit_date = datetime(2026, 12, 8, *utc_time)
+    assert any("outside 09:15–15:30" in n for n in erc.check_trade(t)["notes"]) is flagged
+
+
 def test_one_unreadable_record_never_hides_the_rest(eng):
     good = _sell_by_rule(eng, _open(eng), 94.)
 

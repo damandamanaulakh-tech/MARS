@@ -269,8 +269,14 @@ def _fill_locked(engine, o: dict, price: float, now: datetime) -> None:
             if not str(exc).startswith(("intraday_", "costs_", "portfolio_save_", "quote_stale", "market_closed_at_booking")):
                 raise
             o["note"] = str(exc)
-            de.put(decision, "portfolio_save" if o["note"].startswith("portfolio_save_") else "entry_data_final",
-                   state="unavailable", reason=o["note"])
+            if o["note"].startswith("market_closed_at_booking"):
+                # Row S13 review (9 Dec): recorded as the market-hours gate it is,
+                # not as a missing-data one.
+                de.put(decision, "market_session_final", "after_close", "Booked by 15:30:00 IST",
+                       state="failed", reason=o["note"])
+            else:
+                de.put(decision, "portfolio_save" if o["note"].startswith("portfolio_save_") else "entry_data_final",
+                       state="unavailable", reason=o["note"])
             de.journal_decision(p, decision, "waiting", o["note"])
             return
         pos = p.positions.get(tkr)

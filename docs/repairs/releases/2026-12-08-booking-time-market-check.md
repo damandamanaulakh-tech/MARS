@@ -52,7 +52,7 @@ holding, side and day. It records the side, the rule, when the decision was take
 **How each caller treats it.** One predicate `_held_for_later` covers an old price,
 a holding the owner sold, and the market closing:
 - **exit loop:** the name is held and journaled; the pass finishes and saves. A rule still due is
-  judged again at 09:15. A day's close under the stop is carried by S5.
+  judged again at the next session's first check (the 09:20 rotation or 09:30). A day's close under the stop is carried by S5.
 - **kill switch:** stops at the market's close (its own branch, also for an intraday holding's
   refusal); the rest stays held, and the new day resets it (owner). An old price or an expired
   1-minute candle holds that name and goes on (review of 9 Dec).
@@ -150,4 +150,23 @@ are fixed above:
 8. An owner BUY or Sell refused at the close was not saved, and the BUY's decision was not journaled.
 
 Mutation runs: 15 of these guards removed one at a time; each fails a test.
+
+The review's remaining findings, re-verified after a usage limit stopped their skeptics (all upheld),
+are fixed too:
+- **The owner BUY's tag and levels** are written in one step with the buy under the book lock (an
+  owner Sell landing in the gap gave a 500 with the buy unsaved).
+- **A limit fill refused by the close** is recorded under the market-hours gate
+  (`market_session_final`), not a missing-data gate. Since no limit order fills after 15:25, this
+  path is now reached only in a race.
+- **The trade check page** reads a sale's time to the second: a sale at 15:30:25 (the DABUR case) is
+  noted as outside 09:15-15:30.
+- **The owner's manual** (APP_BRIEF) names the 15:20 check and says a rule due at 15:30 waits for the
+  next session's first check (09:20-09:30); this record said 09:15, and no check runs at 09:15.
+- **Tests:** the 15:20 registration test sets the interval itself and covers intervals where 15:20 is
+  already a slot (5, 10, 20: no extra job) and where it is not (7, 15, 30); the scan-crossing test
+  keeps the scan's own start "open" so the live-stamp guard is what it tests, and checks that no pick
+  is planned and no booking line written after the close (the loop-top check); the once-a-day line
+  returns on the next day; a sale at 15:30:25 is noted and one at 15:30:00 is not. Five more
+  mutations, each caught. The scan test's docstring no longer claims the boot catch-up rescores a
+  cut pass (it reads the rotation report, not the live stamp).
 

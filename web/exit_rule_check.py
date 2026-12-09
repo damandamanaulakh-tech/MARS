@@ -315,9 +315,11 @@ def check_trade(trade) -> dict:
                        "fell by the ratio on the ex-date).")
     t_ist = _exit_time_ist(trade)
     if t_ist is not None and reason not in OWNER_REASONS:
-        hm = (t_ist.hour, t_ist.minute)
-        if t_ist.weekday() >= 5 or hm < (9, 15) or hm > (15, 30):
-            notes.append(f"Sold at {t_ist:%a %d %b %H:%M} IST, outside 09:15–15:30.")
+        # Row S13 review (9 Dec): to the second - the session ends at 15:30:00,
+        # so a sale at 15:30:25 (the DABUR case) is outside it.
+        hms = (t_ist.hour, t_ist.minute, t_ist.second + t_ist.microsecond / 1e6)
+        if t_ist.weekday() >= 5 or hms < (9, 15, 0) or hms > (15, 30, 0):
+            notes.append(f"Sold at {t_ist:%a %d %b %H:%M:%S} IST, outside 09:15–15:30.")
     quote = gates.get("quote") or {}
     if ex and quote and quote.get("state") not in (None, "passed"):
         notes.append(f"The exit quote was recorded as {quote.get('state')}"

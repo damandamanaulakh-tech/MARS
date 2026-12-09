@@ -6,8 +6,10 @@ the next session and is journaled. The live trigger: a DABUR sale booked at
 Owner 8 Dec: rotation "No cutoff"; kill switch "Reset next day"; "Add 15:20
 check"; day limit orders "Expire at 15:25".
 
-Every test runs on Tue 8 Dec 2026 with the engine clock frozen and moved by
-hand, and with SB_IGNORE_MARKET_HOURS unset, so the real rule is tested."""
+The booking tests (the `eng` fixture) run on Tue 8 Dec 2026 with the engine
+clock frozen and moved by hand, and with SB_IGNORE_MARKET_HOURS unset, so the
+real rule is tested. The schedule, day-validity, rotation and scan tests check
+their own rule directly (the scan tests stub `_trading_allowed`)."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -246,11 +248,14 @@ def test_a_fill_waiting_behind_a_scan_gives_up_and_stays_open(eng, monkeypatch):
 
 # ------------------------------------------------------------- the schedule
 
-def test_the_15_20_exit_check_is_registered(monkeypatch):
+@pytest.mark.parametrize("minutes,added", [(30, True), (15, True), (7, True), (5, False), (10, False), (20, False)])
+def test_the_15_20_exit_check_is_registered(monkeypatch, minutes, added):
     """Owner 8 Dec "Add 15:20 check": the real start-up registers a 15:20 run
-    of the same exit check (a fake scheduler records the jobs)."""
+    of the same exit check (a fake scheduler records the jobs) - unless 15:20
+    is already a slot of the regular check (review of 9 Dec: the interval is
+    set here, not read from whatever the shared settings hold)."""
     import apscheduler.schedulers.background as bg
-    from web import scheduler
+    from web import scheduler, state as web_state
     jobs = {}
 
     class FakeScheduler:
@@ -262,49 +267,85 @@ def test_the_15_20_exit_check_is_registered(monkeypatch):
 
         def __getattr__(self, name):
             return lambda *a, **k: None
+    cfg = Config()
+    cfg.intraday_refresh_minutes = minutes
+    monkeypatch.setattr(web_state, "cfg", lambda: cfg)
     monkeypatch.setattr(bg, "BackgroundScheduler", FakeScheduler)
     monkeypatch.setattr(scheduler, "_SCHED", None)
     monkeypatch.setenv("DAILY_SCHEDULER", "1")
     scheduler.start_if_enabled()
-    fn, trigger, kw = jobs["session_refresh_1520"]
-    assert fn is scheduler._session_refresh and trigger == "cron"
-    assert kw["hour"] == 15 and kw["minute"] == 20 and kw["day_of_week"] == "mon-fri"
-    assert jobs["session_refresh"][2]["minute"] == "*/30"
+    assert jobs["session_refresh"][2]["minute"] == f"*/{minutes}"
+    assert ("session_refresh_1520" in jobs) is added
+    if added:
+        fn, trigger, kw = jobs["session_refresh_1520"]
+        assert fn is scheduler._session_refresh and trigger == "cron"
+        assert kw["hour"] == 15 and kw["minute"] == 20 and kw["day_of_week"] == "mon-fri"
     monkeypatch.setattr(scheduler, "_SCHED", None)
 
 
 def test_a_scan_crossing_15_30_books_no_pick_and_is_not_counted_live(tmp_path, monkeypatch):
     """The scan's pass checked the clock once, before quote fetches, rotation and
     sizing. Now the booking loop re-checks it at its top: once the close passes,
-    no pick is re-fetched, sized or booked, each is skipped with the reason, and
-    the scan does not count as an in-hours (live) scan - so the boot catch-up
-    and the next session rescore it."""
+    no pick is planned, re-fetched or booked (so no MARKET_CLOSED_AT_BOOKING line
+    either - the booking is never reached), each is skipped with the reason, and
+    the scan is not stamped as a live (in-hours) scan. The next session's scan
+    rescores it. (The boot catch-up reads the rotation report, not that stamp.)"""
     from trading.tests.test_audit_s4_s9_2026_10_02 import _scan_engine
     e = _scan_engine(tmp_path, monkeypatch, event=None)
     e.cfg.category_budgets_enabled = False
     e.portfolio.cash = 50_00_000.0                 # room for the pick; no rotation needed
-    open_ = {"v": True}
-    monkeypatch.setattr(e, "_trading_allowed", lambda now=None: open_["v"])
+    cut = {"t": None}
+
+    def allowed(now=None):                          # the scan's own start time stays "open"
+        clock = now or datetime.utcnow()
+        return cut["t"] is None or clock < cut["t"]
+    monkeypatch.setattr(e, "_trading_allowed", allowed)
     real = e._rotation_exits
 
     def close_after_rotation(picks, now, **k):
         out = real(picks, now, **k)
-        open_["v"] = False                          # the close passes right before booking
+        cut["t"] = datetime.utcnow()                # the close passes right before booking
         return out
     monkeypatch.setattr(e, "_rotation_exits", close_after_rotation)
+    real_plan = e._plan_entry
+    planned_after_close = []
+
+    def plan(pick, *a, **k):
+        if cut["t"] is not None:
+            planned_after_close.append(pick["ticker"])
+        return real_plan(pick, *a, **k)
+    monkeypatch.setattr(e, "_plan_entry", plan)
     before_live = e.portfolio.last_scan_live
+    n_journal = len(e.portfolio.decision_journal)
     res = e.scan()
     assert res.opened == []
     assert "UPP.NS" not in e.portfolio.positions
     held = [s for s in res.skipped if s.get("ticker") == "UPP.NS"]
     assert held and held[-1]["reason"] == "market_closed_at_booking"
+    assert planned_after_close == []                 # the loop-top check stopped it
+    assert not [j for j in e.portfolio.decision_journal[n_journal:]
+                if j.get("action") == "MARKET_CLOSED_AT_BOOKING"]
     assert e.portfolio.last_scan_live == before_live
 
     # the same scan inside the session buys the pick (the test is not vacuous)
-    open_["v"] = True
+    cut["t"] = None
     monkeypatch.setattr(e, "_rotation_exits", real)
     res2 = e.scan()
     assert "UPP.NS" in res2.opened
+
+
+def test_the_once_a_day_market_closed_line_returns_the_next_day(eng):
+    _hold(eng)
+    eng._clock[0] = _utc(15, 30, 1)
+    for _ in range(2):
+        with pytest.raises(ValueError, match="market_closed_at_booking"):
+            eng._close("A.NS", 101.0, "STOP_LOSS", _utc(15, 29, 58))
+    assert len(_lines(eng)) == 1
+    eng._clock[0] = _utc(15, 30, 1) + timedelta(days=1)        # Wed 9 Dec, after the close
+    with pytest.raises(ValueError, match="market_closed_at_booking"):
+        eng._close("A.NS", 101.0, "STOP_LOSS", _utc(15, 29, 58) + timedelta(days=1))
+    lines = _lines(eng)
+    assert len(lines) == 2 and lines[1]["checked_at"].startswith("2026-12-09")
 
 
 # ----------------------------------------------- review of 9 Dec: every caller
