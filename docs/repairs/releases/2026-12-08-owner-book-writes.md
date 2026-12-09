@@ -188,3 +188,20 @@ the real code. All five are fixed and pinned by a test that fails on the code be
 
 Refuted: the early stop sweep reading `trades[-1]` after `_close`, and rotation's "freed" amount
 including an owner sale's proceeds.
+
+## Review round 3, 9 Dec
+
+A review of the round-2 fixes (together with S13 and S35's fixes) upheld four S12 findings; all are
+fixed, each pinned by a test that fails without its fix:
+
+1. **The limit-fill test did not prove the lock** - with the lock removed and `.get` kept, every
+   assertion still passed. It now checks that the owner's sale landed after the fill's record-keeping
+   (the sold holding already carries the owner's tag).
+2. **The entry record read the book without the lock**, so a sale part-way through `_close` (the
+   holding gone, its trade not yet written) returned no record. `_entry_record` now reads under the
+   book lock.
+3. **A ticker with "&" (M&M.NS) was cut in the message link** - the Sell redirects now URL-encode
+   the ticker.
+4. **A code comment claimed the quantity check sees a sale and re-buy** - it cannot when the quantity
+   is the same; the comment now says so.
+

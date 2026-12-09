@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from urllib.parse import quote
 import logging
 import math
 from datetime import datetime
@@ -943,7 +944,7 @@ def _sell_one(ticker: str, typed: str, shown: str = ""):
     p = state.portfolio()
     if ticker not in p.positions:
         err = "already_sold" if _sold_today(p, ticker) else "not_found"
-        return RedirectResponse(f"/positions?error={err}&t={ticker}", status_code=303)
+        return RedirectResponse(f"/positions?error={err}&t={quote(ticker)}", status_code=303)
     price, source, quote_ev = None, "", None
     if typed:
         try:
@@ -951,10 +952,10 @@ def _sell_one(ticker: str, typed: str, shown: str = ""):
             source = "owner_typed"
             quote_ev = qe.make(price, "owner_typed", reason="Owner supplied execution price; no market timestamp")
         except ValueError:
-            return RedirectResponse(f"/positions?error=bad_price&t={ticker}",
+            return RedirectResponse(f"/positions?error=bad_price&t={quote(ticker)}",
                                     status_code=303)
         if not math.isfinite(price):
-            return RedirectResponse(f"/positions?error=bad_price&t={ticker}",
+            return RedirectResponse(f"/positions?error=bad_price&t={quote(ticker)}",
                                     status_code=303)
 
     # Owner order 2026-09-10: no trades outside market hours, their own
@@ -968,7 +969,7 @@ def _sell_one(ticker: str, typed: str, shown: str = ""):
         # The screen the price was typed on showed the holding before today's
         # split/bonus; booking that price on the restated quantity would be
         # wrong. The owner sees the new quantity and sells again.
-        return RedirectResponse(f"/positions?error=split_applied&t={ticker}", status_code=303)
+        return RedirectResponse(f"/positions?error=split_applied&t={quote(ticker)}", status_code=303)
     if price is None:
         # Row X8 (owner 7 Dec, "60 seconds"): a sale fills on a price fetched
         # within the last 30 s here (the screen's cache keeps up to 120 s), so
@@ -980,12 +981,12 @@ def _sell_one(ticker: str, typed: str, shown: str = ""):
             quote_ev = qe.observation(prices, ticker)
             price, source = float(px), quote_ev["source"]
     if price is not None and not math.isfinite(price):
-        return RedirectResponse(f"/positions?error=bad_price&t={ticker}",
+        return RedirectResponse(f"/positions?error=bad_price&t={quote(ticker)}",
                                 status_code=303)
     if not price or price <= 0:
         # Not a refusal — the owner just has to name the fill, because no live
         # quote exists and this app does not invent one.
-        return RedirectResponse(f"/positions?error=need_price&t={ticker}",
+        return RedirectResponse(f"/positions?error=need_price&t={quote(ticker)}",
                                 status_code=303)
     _blocked = market_gate.trading_blocked(state.cfg())     # row S12: re-checked after the fetch
     if _blocked:
@@ -1007,14 +1008,15 @@ def _sell_one(ticker: str, typed: str, shown: str = ""):
     if outcome == "changed":
         # Row S12 review (round 2): the quantity moved since the page loaded -
         # an app sale (danger half exit), a pyramid add, a split another check
-        # applied, or a sale and re-buy. Not necessarily a split.
-        return RedirectResponse(f"/positions?error=qty_changed&t={ticker}", status_code=303)
+        # applied. Not necessarily a split. (A sale and re-buy of the same
+        # quantity is not seen here - the form carries the ticker, not the trade.)
+        return RedirectResponse(f"/positions?error=qty_changed&t={quote(ticker)}", status_code=303)
     if outcome == "already_sold":
-        return RedirectResponse(f"/positions?error=already_sold&t={ticker}", status_code=303)
+        return RedirectResponse(f"/positions?error=already_sold&t={quote(ticker)}", status_code=303)
     if outcome == "no_fresh_price":
-        return RedirectResponse(f"/positions?error=price_too_old&t={ticker}", status_code=303)
+        return RedirectResponse(f"/positions?error=price_too_old&t={quote(ticker)}", status_code=303)
     if outcome == "left_open":
-        return RedirectResponse(f"/positions?error=not_sold&t={ticker}&why={why[:60]}", status_code=303)
+        return RedirectResponse(f"/positions?error=not_sold&t={quote(ticker)}&why={why[:60]}", status_code=303)
     p.decision_journal.append({
         "ts": now.isoformat(),
         "action": "OWNER_SELL",

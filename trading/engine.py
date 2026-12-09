@@ -4421,13 +4421,17 @@ class TradingEngine:
     def _entry_record(self, ticker: str) -> dict:
         """Row S12 review: a just-opened holding's entry record - from the book,
         or from its closed trade when the owner sold it straight away."""
-        pos = self.portfolio.positions.get(ticker)
-        if pos is not None:
-            return ((getattr(pos, "trade_evidence", None) or {}).get("entry")) or {}
-        for tr in reversed(self.portfolio.trades[-50:]):
-            if tr.ticker == ticker:
-                return ((getattr(tr, "trade_evidence", None) or {}).get("entry")) or {}
-        return {}
+        # Review round 3 (9 Dec): under the book lock - an owner sale part-way
+        # through _close (the holding gone, its trade not yet written) is
+        # waited for, never read half-done.
+        with self.portfolio._lock:
+            pos = self.portfolio.positions.get(ticker)
+            if pos is not None:
+                return ((getattr(pos, "trade_evidence", None) or {}).get("entry")) or {}
+            for tr in reversed(self.portfolio.trades[-50:]):
+                if tr.ticker == ticker:
+                    return ((getattr(tr, "trade_evidence", None) or {}).get("entry")) or {}
+            return {}
 
     @_book_lock
     def _close(self, ticker: str, raw_price: float, reason: str, now: datetime) -> None:

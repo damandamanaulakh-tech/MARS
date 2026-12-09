@@ -420,3 +420,17 @@ def test_a_typed_sell_after_an_app_half_exit_says_the_quantity_changed_not_a_spl
     assert p.positions["XYZ.NS"].qty == 400 and not any(t.ticker == "XYZ.NS" for t in p.trades)
     page = c.get(r.headers["location"]).text
     assert "data-qty-changed" in page and "data-split-applied" not in page
+
+
+def test_a_refused_sell_of_an_ampersand_ticker_names_it_right(book, monkeypatch):
+    """Review round 3 (9 Dec): the ticker in the message link is URL-encoded,
+    so M&M.NS is not cut at the '&'."""
+    p, _ = book
+    _hold(p, "M&M.NS", qty=800)
+    c = _client()
+    p.positions["M&M.NS"].qty = 400
+    r = c.post("/positions/M%26M.NS/sell", data={"price": "512.50", "shown_qty": "800"},
+               follow_redirects=False)
+    assert r.headers["location"] == "/positions?error=qty_changed&t=M%26M.NS"
+    assert "M&amp;M.NS" in c.get(r.headers["location"]).text
+

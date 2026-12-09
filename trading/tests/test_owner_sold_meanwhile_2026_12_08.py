@@ -146,6 +146,10 @@ def test_a_limit_fill_and_its_record_are_one_step_a_sale_cannot_split(tmp_path, 
     assert o["status"] == "filled" and o["filled_qty"] == 10
     assert [j["action"] for j in p.decision_journal if j.get("order_id") == o["id"]][-1] == "OWNER_ORDER_FILLED"
     assert [t.reason for t in p.trades if t.ticker == "LIM.NS"] == ["OWNER_SELL"]
+    # the sale waited for the fill's record-keeping: the sold holding already
+    # carried the owner's tag (review round 3: without the lock, the sale
+    # lands in the gap and the tag is never written)
+    assert "owner_pick" in [t for t in p.trades if t.ticker == "LIM.NS"][0].tags
     monkeypatch.setattr("trading.quote_router.fetch_quotes", lambda *a, **k: {"LIM.NS": 99.0})
     assert orders.process_open_orders(e) == []                    # never bought again
     assert "LIM.NS" not in p.positions
@@ -219,3 +223,31 @@ def test_a_pyramid_add_never_debits_for_a_holding_the_owner_sold(eng, monkeypatc
     cash_after_sale = [t for t in eng.portfolio.trades if t.ticker == "A.NS"]
     assert cash_after_sale and not any(j.get("action") == "PYRAMID_ADD" for j in eng.portfolio.decision_journal)
     assert "A.NS" not in eng.portfolio.positions and pos.pyramid_adds == 0
+
+
+def test_the_entry_record_waits_for_a_sale_part_way_through(eng):
+    """Review round 3 (9 Dec): a sale part-way through _close (the holding gone,
+    its trade not yet written) is waited for under the book lock, so the scan's
+    bookkeeping finds the entry record on the closed trade."""
+    import time
+    from trading.paper import ClosedTrade
+    p = eng.portfolio
+    _hold(eng, "X.NS")
+    started = threading.Event()
+
+    def sale_in_progress():
+        with p._lock:
+            p.positions = {k: v for k, v in p.positions.items() if k != "X.NS"}
+            started.set()
+            time.sleep(0.3)                      # the trade is written a moment later
+            p.trades.append(ClosedTrade(
+                ticker="X.NS", qty=1, entry_date=datetime(2026, 12, 1), exit_date=datetime(2026, 12, 8),
+                entry_price=100.0, exit_price=100.0, gross_pnl=0.0, costs=0.0, net_pnl=0.0,
+                reason="OWNER_SELL", sector="T", entry_score=70.0, reasoning="t",
+                trade_evidence={"entry": {"id": "ENTRY-X"}}))
+    th = threading.Thread(target=sale_in_progress)
+    th.start()
+    started.wait(2)
+    assert eng._entry_record("X.NS") == {"id": "ENTRY-X"}
+    th.join(2)
+
