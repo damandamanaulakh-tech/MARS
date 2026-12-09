@@ -617,3 +617,116 @@ def test_a_rotation_sale_refused_by_an_intraday_holdings_own_close_waits(tmp_pat
     monkeypatch.setattr(e, "_close", close)
     assert e._rotation_exits([_pick()], RNOW) == []          # raised before the review
     assert not e.portfolio.trades
+
+
+# ------------------------------------------------ review of 9 Dec, round 3
+
+def test_the_15_25_fill_cutoff_follows_the_test_switch_like_every_market_hours_gate(monkeypatch):
+    """Suites run at whatever hour CI wakes up; the 15:25 cutoff obeys the same
+    test-only switch as is_market_open / in_session. Day validity does not."""
+    at_1600 = _utc(16, 0)
+    monkeypatch.setenv("SB_IGNORE_MARKET_HOURS", "1")
+    assert orders._after_day_cutoff(at_1600) is False
+    assert orders._past_day_validity(_order(_at(7, 10, 0)), at_1600)      # still expires
+    monkeypatch.delenv("SB_IGNORE_MARKET_HOURS")
+    assert orders._after_day_cutoff(at_1600) is True
+
+
+def test_a_deadline_already_past_when_the_loop_starts_is_not_swept_again(eng, monkeypatch):
+    """The recovery at the top of the pass handles (or finds unpriced) a holding
+    already due; the in-loop and end-of-pass sweeps are only for a deadline
+    that passes during the pass (each sweep re-saves and re-fetches)."""
+    _intraday(eng)
+    _hold(eng, "B.NS")
+    _frames(monkeypatch, eng, ["DAY.NS", "B.NS"])
+    _fresh_quotes(monkeypatch, eng, {"B.NS": 100.0})        # DAY.NS has no price: cannot be squared off
+    eng._clock[0] = _utc(15, 26)                             # already past 15:25 at the start
+    monkeypatch.setattr("trading.engine.score_for_mode", lambda *a, **k: (80.0, {}))
+    swept = []
+    monkeypatch.setattr(eng, "_sweep_due_intraday", lambda: swept.append(1) or [])
+    monkeypatch.setattr(eng.portfolio, "save", lambda *a, **k: True)
+    eng.refresh()
+    assert swept == []
+
+
+def test_a_cash_floor_rotation_whose_buy_is_refused_says_so(tmp_path, monkeypatch):
+    from trading.tests.test_rotation_stands_down_2026_11_27 import _book, _pick, NOW as RNOW
+    from web import exit_rule_check as erc
+    monkeypatch.setenv("SB_IGNORE_MARKET_HOURS", "1")
+    e = _book(tmp_path, monkeypatch, cash=20_00_000.0)      # 4% of the book: the cash-floor rule
+    assert e._rotation_exits([_pick()], RNOW) == ["OLD.NS"]
+    e._journal_rotation_buys([], [{"ticker": "NEW.NS", "reason": "quote_stale_before_booking"}])
+    lines = [r for r in e.portfolio.decision_journal if r.get("action") == "ROTATION_BUY_NOT_MADE"]
+    assert [(r["sold"], r["picks"]) for r in lines] == [("OLD.NS", ["NEW.NS"])]
+    tr = [t for t in e.portfolio.trades if t.ticker == "OLD.NS"][-1]
+    text = erc._rule_text("rotation", tr.trade_evidence["exit"]["gates"]["rotation"])
+    assert "freed its ticket" in text and "the buy was then not made (NEW.NS: quote_stale_before_booking)" in text
+
+
+def _orders_clock(monkeypatch, clock):
+    monkeypatch.setattr("trading.orders.datetime",
+                        type("C", (datetime,), {"utcnow": classmethod(lambda c: clock["now"])}))
+
+
+def test_an_order_past_validity_is_expired_at_the_next_order_check(eng, monkeypatch):
+    """A 15:25 job missed by a restart left yesterday's order open; the next
+    order check expires it even when the price never touches."""
+    o = _order(_at(7, 10, 0))                                # Mon 7 Dec, never expired
+    eng.portfolio.pending_orders.append(o)
+    clock = {"now": _utc(9, 30)}                             # Tue 8 Dec 09:30
+    _orders_clock(monkeypatch, clock)
+    eng._clock[0] = clock["now"]
+    monkeypatch.setattr("trading.quote_router.fetch_quotes", lambda *a, **k: {"LIM.NS": 150.0})
+    assert orders.process_open_orders(eng) == ["ORD-T"]         # "filled or expired"
+    assert o["status"] == "expired"
+    assert [j["order_id"] for j in eng.portfolio.decision_journal if j.get("action") == "OWNER_ORDER_EXPIRED"] == ["ORD-T"]
+
+
+def test_an_order_check_never_waits_for_a_busy_pass_to_expire_orders(eng, monkeypatch):
+    import threading
+    from trading.modes import MODE_LOCK
+    o = _order(_at(7, 10, 0))
+    eng.portfolio.pending_orders.append(o)
+    _orders_clock(monkeypatch, {"now": _utc(9, 30)})
+    held, release = threading.Event(), threading.Event()
+
+    def pass_running():
+        with MODE_LOCK:
+            held.set()
+            release.wait(3)
+    th = threading.Thread(target=pass_running)
+    th.start()
+    held.wait(2)
+    try:
+        assert orders._expire_past_validity(eng.portfolio, _utc(9, 30)) == []    # did not wait
+        assert o["status"] == "open"
+    finally:
+        release.set()
+        th.join(3)
+
+
+def test_15_25_passing_while_a_fill_waits_for_the_book_books_nothing(eng, monkeypatch):
+    """The day-window checks run again inside the book lock, right before the
+    booking: a fill that passed them at 15:24:59 and then waited for the book
+    past 15:25 books nothing."""
+    import threading, time
+    o = _order(_utc(10, 0))
+    eng.portfolio.pending_orders.append(o)
+    clock = {"now": _utc(15, 24, 59)}
+    _orders_clock(monkeypatch, clock)
+    eng._clock[0] = _utc(15, 24, 59)
+    p = eng.portfolio
+    held = threading.Event()
+
+    def save_in_progress():
+        with p._lock:
+            held.set()
+            time.sleep(0.3)                                  # the fill is waiting for the book now
+            clock["now"] = _utc(15, 25, 1)
+            eng._clock[0] = _utc(15, 25, 1)
+    th = threading.Thread(target=save_in_progress)
+    th.start()
+    held.wait(2)
+    orders._fill_locked(eng, o, 99.0, _utc(15, 24, 59))
+    th.join(3)
+    assert o["status"] == "expired" and "LIM.NS" not in p.positions

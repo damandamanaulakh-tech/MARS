@@ -885,6 +885,11 @@ def _owner_close(p, eng, ticker, price, reason, decision_of, now, expect_qty=Non
             if why.startswith("quote_stale"):
                 return "no_fresh_price", why
             if why.startswith(("market_closed_at_booking", "intraday_market_closed")):
+                if why.startswith("intraday_market_closed"):
+                    # Round 3 (9 Dec): the booking check never ran for this
+                    # refusal, so no MARKET_CLOSED_AT_BOOKING line exists - the
+                    # held decision is the journal line.
+                    de.journal_exit(p, decision, "held", why)
                 return "market_closed", why             # row S13 (and an intraday holding's own refusal)
             return "left_open", why
     return "closed", None

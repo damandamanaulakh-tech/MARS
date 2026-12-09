@@ -170,3 +170,28 @@ are fixed too:
   mutations, each caught. The scan test's docstring no longer claims the boot catch-up rescores a
   cut pass (it reads the rotation report, not the live stamp).
 
+## Review of the fixes, 9 Dec (round 3)
+
+A review of this round's fixes (four lenses including cross-cutting regressions; two skeptics per
+finding) upheld seven more S13 findings; all are fixed, each pinned by a test that fails without
+its fix (7 mutations, each caught):
+
+1. **The 15:25 fill cutoff read the real clock even in tests** - every suite run between 15:25 IST
+   and midnight failed about eight limit-order tests (the CI checks would have gone red every
+   evening). It now obeys the test-only `SB_IGNORE_MARKET_HOURS` switch, like `is_market_open` and
+   `in_session`; day validity does not, and production never sets the switch.
+2. **The in-pass and end-of-pass square-off sweeps also fired for a holding already due when the pass
+   began** (handled or found unpriced by the recovery at the top), re-saving and re-fetching. They now
+   fire only for a deadline that passes during the pass.
+3. **Rotation records:** every kind of rotation sale now records whether its buy opened - a sale for
+   a pick it let open, the cash-floor ticket and the top-up of today's picks - and the trade check
+   prints "the buy was then not made" for each. `ROTATION_GROUP_CUT` no longer claims the buy cannot
+   open in the same pass (the opening loop still decides on the cash the book has; a
+   `ROTATION_BUY_NOT_MADE` line follows if it does not).
+4. **An intraday holding's Sell refused at the close left no journal line** (its own refusal comes
+   before the booking check). The held decision is journaled.
+5. **An order whose 15:25 expiry was missed read "open" all next session.** The next order check
+   expires it (never waiting for a running pass; that pass's own fills expire it otherwise).
+6. **The day-window checks ran before the fill waited for the book**, so a fill could book a moment
+   after 15:25. They run again inside the book lock, right before the booking.
+

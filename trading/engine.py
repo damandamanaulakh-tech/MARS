@@ -2192,8 +2192,13 @@ class TradingEngine:
         # squares off once the earliest intraday deadline passes - at the top of
         # whichever holding the loop is on, and again at the end - instead of
         # only when the loop happens to reach a due intraday name.
+        # Only a deadline still ahead when the loop starts: one already passed
+        # was handled (or found unpriced) by the recovery at the top of this
+        # pass, and re-sweeping it would only re-save and re-fetch (review of
+        # 9 Dec, round 3).
+        loop_start = ir.utc(datetime.utcnow())
         next_due = min((d for d in (ir.deadline(p) for p in self.portfolio.positions.values())
-                        if d is not None), default=None)
+                        if d is not None and d > loop_start), default=None)
         for ticker in list(self.portfolio.positions.keys()):
             if next_due is not None and ir.utc(datetime.utcnow()) >= next_due:
                 next_due = None
@@ -2512,7 +2517,8 @@ class TradingEngine:
                                            cut_allowed=not marking_only,
                                            marks=marks))
 
-        exits.extend(self._sweep_due_intraday())   # row S13 review: a long pass may have crossed 15:25
+        if next_due is not None and ir.utc(datetime.utcnow()) >= next_due:
+            exits.extend(self._sweep_due_intraday())   # row S13 review: the pass crossed 15:25 after its loop
         self._record_equity(marks, now)
         self.portfolio.save()
         summary = self._summary_dict(marks)
@@ -3938,8 +3944,9 @@ class TradingEngine:
                         "sold": sold_here, "held": held_here, "picks": picks, "reason": str(exc),
                         "why": (f"The buy of {', '.join(picks) or 'the pick'} was rehearsed on the sale of "
                                 f"{', '.join(sold_here + held_here)} together. {', '.join(sold_here)} sold; "
-                                f"{', '.join(held_here)} did not ({exc}). The buy will not open on these "
-                                "proceeds this pass; the cash stays in the book."),
+                                f"{', '.join(held_here)} did not ({exc}). The rest of the plan stops; the "
+                                "opening loop still decides on the cash the book now has, and a "
+                                "ROTATION_BUY_NOT_MADE line follows if the buy does not open."),
                     })
                 break
             i += len(members)
@@ -4034,8 +4041,11 @@ class TradingEngine:
             self._close(t, px, "ROTATION_EXIT", now)
         rotated.append(t)
         funded = getattr(self, "_rotation_funded", None)
-        if funded is not None and (c["enables"] or c.get("cash_floor")):
-            funded.append({"sold": t, "picks": list(c["enables"]) or [fund]})
+        picks_for = list(c["enables"]) or ([fund] if fund else [])
+        if funded is not None and picks_for:
+            # every kind of rotation sale: a pick it let open, the cash-floor
+            # ticket, or the top-up of today's picks (round 3: all recorded)
+            funded.append({"sold": t, "picks": picks_for})
         freed = self.portfolio.cash - cash_before
         fund_score = next((pk.get("score") for pk in fresh if pk["ticker"] == fund), None)
         with_ = f" together with the sale of {', '.join(partners)}" if partners else ""

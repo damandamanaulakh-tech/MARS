@@ -220,12 +220,17 @@ def _rule_text(gate: str, g: dict) -> str:
                 partners = value.get("together_with") or []
                 with_ = (f" together with the sale of {', '.join(partners)}"
                          if partners else "")
+                refused = value.get("buy_refused") or {}
+                not_made = ("" if value.get("buy_opened") is not False else
+                            " - the buy was then not made ("
+                            + ", ".join(f"{t}: {r or 'not opened'}" for t, r in refused.items())
+                            + ")")
                 if value.get("short_of") == "cash_floor":
                     floor = value.get("cash_floor_pct")
                     floor_txt = f"{_f(floor):.0f}%" if floor is not None else "5%"
                     return (base + f"; cash was under the {floor_txt} floor and "
                             f"today's pick {fund or 'a pick'} passed every check, "
-                            f"so the sale freed its ticket (your rule of 10 Sep, (b))")
+                            f"so the sale freed its ticket (your rule of 10 Sep, (b))" + not_made)
                 if enables:
                     why = ", ".join(f"{t} (refused before: {before.get(t) or 'unknown'})"
                                     for t in enables)
@@ -240,8 +245,8 @@ def _rule_text(gate: str, g: dict) -> str:
                 if fund and more > 0:
                     return (base + f"; rehearsed first, the sale{with_} let today's picks "
                             f"buy Rs {more:,.0f} more (most for {fund}) towards their "
-                            f"own tickets")
-                return base + f"; rehearsed first, the sale{with_} let today's picks buy more"
+                            f"own tickets" + not_made)
+                return base + f"; rehearsed first, the sale{with_} let today's picks buy more" + not_made
             fund = value.get("fund_ticker")
             return (base + f", sold to fund {fund or 'a new buy'} (sold before "
                     f"3 Dec 2026: the buy was not rehearsed before the sale)")

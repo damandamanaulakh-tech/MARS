@@ -120,7 +120,12 @@ def test_an_intraday_sale_refused_after_the_close_shows_the_market_closed_notice
     monkeypatch.setattr(state, "marks", lambda t, **k: _fresh(t))
     monkeypatch.setattr(market_gate, "trading_blocked", lambda cfg=None: None)   # the page's check at 15:29:59
     monkeypatch.setattr(ir, "in_session", lambda now: False)   # 15:30:00 passed at the booking
-    r = _client().post("/positions/DAYX.NS/sell", data={"price": ""}, follow_redirects=False)
+    c = _client()
+    n_journal = len(p.decision_journal)
+    r = c.post("/positions/DAYX.NS/sell", data={"price": ""}, follow_redirects=False)
     assert r.headers["location"] == "/positions?error=market_closed&state=after_close"
     assert "DAYX.NS" in p.positions and saves
+    # round 3: the booking check never ran, so the held decision is the journal line
+    held = [j for j in p.decision_journal[n_journal:] if j.get("ticker") == "DAYX.NS"]
+    assert [(j["action"], j["why"]) for j in held] == [("EXIT_DECISION", "intraday_market_closed")]
 
