@@ -25,8 +25,8 @@ history source until the owner reconnects.
 
 - `/upstox/login` also stores `upstox_oauth_state_at`, the time the state was issued
   (`_clock()`, wall-clock seconds).
-- `/upstox/callback` pops both values first (so each state is used **once**), then refuses, in this
-  order:
+- `/upstox/callback` pops both values first, on every return from Upstox, a declined or code-less
+  one included (so each state is used **once**), then refuses, in this order:
   - `state_missing`: no state on the callback **or** none in the browser's session;
   - `state_mismatch`: the two differ (compared with `hmac.compare_digest`);
   - `state_expired`: the issue time is missing, unreadable, in the future, or more than
@@ -72,3 +72,28 @@ signer: patching `time.time` makes the cookie read as signed in the future and d
 
 After the deploy, the owner's next Upstox Connect must land on `?upstox_connected=1` and the green
 pill. A refused login shows the red bar with its reason and a `UPSTOX_CONNECT_FAILED` journal line.
+
+## Review, 9 Dec
+
+The same independent review as S13 (four lenses, two skeptics per finding). Six S35 findings were
+upheld; all are fixed:
+
+1. **A state with a non-ASCII character crashed the callback** (HTTP 500, no journal line, no
+   notice): `compare_digest` refuses a non-ASCII str. The two states are compared as UTF-8 bytes.
+2. **A declined or code-less return did not use up its state** - it stayed valid for up to 5
+   minutes. Both values are now popped before that branch; its answer is unchanged.
+3. **Two notices misstated the cause in some cases.** `state_missing` now also names a state
+   already used, replaced by another login tab or cleared; `state_expired` also names a start time
+   that cannot be read (a Connect begun before an update) or a clock that moved.
+4. **Tests did not check the journal line,** the unknown and future age, a non-ASCII state, a
+   declined return, or that a refused callback keeps the browser's Upstox session. Each refusal test
+   now checks exactly one new `UPSTOX_CONNECT_FAILED` line with its reason; the other cases have
+   their own tests.
+5. **The success-path tests left process-wide values behind** (two background jobs, the history
+   broker, the last token-save error, journal lines). The fixture stubs the jobs and restores the rest.
+6. The branch had been built on an earlier S13 head; it is now on the shipping S13.
+
+Mutation runs: 9 guards removed or weakened one at a time (the byte compare, each of the three
+refusals, the unknown, future and 300 s ages, the journal line, the pop before the declined branch,
+the issue time stored at Connect); each fails a test.
+

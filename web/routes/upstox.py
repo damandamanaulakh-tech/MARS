@@ -93,13 +93,16 @@ CONNECT_NOTICES = {
         "The login came back with a different security state than this browser "
         "started with (two login tabs open?). Start Connect again from here."),
     "state_missing": ("error",
-        "The login came back without the security state this browser started "
-        "with, so it was refused and the current Upstox connection was left as "
-        "it was. Start Connect again from here."),
+        "The login could not be matched to a Connect started in this browser: "
+        "the return from Upstox carried no security state, or this browser's "
+        "state was already used, replaced by another login tab or cleared. It "
+        "was refused and the current Upstox connection was left as it was. "
+        "Start Connect again from here, in one tab."),
     "state_expired": ("error",
-        "The login took longer than 5 minutes from Connect to the return, so "
-        "it was refused and the current Upstox connection was left as it was. "
-        "Start Connect again from here."),
+        "The login's security state was more than 5 minutes old, or its start "
+        "time could not be read (for example a Connect started before an app "
+        "update). It was refused and the current Upstox connection was left as "
+        "it was. Start Connect again from here."),
     "no_code": ("error",
         "Upstox sent the browser back without a login code — the login was "
         "cancelled or declined on Upstox's side."),
@@ -206,6 +209,15 @@ def callback(
     if not auth.current_user(request):
         return RedirectResponse("/login", status_code=303)
 
+    # CSRF check. Row S35 (goal R05, owner "OK" + 3 Dec "5 minutes"): the
+    # state must be present on BOTH sides, match, and be at most 5 minutes
+    # old; it is used once - popped on every return from Upstox, a declined
+    # or code-less one included (review of 9 Dec), before any other check.
+    # Before, a missing state on either side went on to the token exchange
+    # and replaced the broker connection. A refused callback changes nothing.
+    expected_state = request.session.pop("upstox_oauth_state", None)
+    issued_at = request.session.pop("upstox_oauth_state_at", None)
+
     if error or not code:
         log.info("Upstox callback declined: error=%s code=%s", error, code)
         _journal_connect_failed(error or "no_code", "Upstox returned no code")
@@ -213,20 +225,15 @@ def callback(
             f"/?upstox_error={error or 'no_code'}", status_code=303,
         )
 
-    # CSRF check. Row S35 (goal R05, owner "OK" + 3 Dec "5 minutes"): the
-    # state must be present on BOTH sides, match, and be at most 5 minutes
-    # old; it is used once (popped). Before, a missing state on either side
-    # went on to the token exchange and replaced the broker connection. A
-    # refused callback changes nothing.
-    expected_state = request.session.pop("upstox_oauth_state", None)
-    issued_at = request.session.pop("upstox_oauth_state_at", None)
     if not state or not expected_state:
         log.warning("Upstox callback without state (callback %s, session %s)",
                     bool(state), bool(expected_state))
         _journal_connect_failed("state_missing", "OAuth state missing on the "
                                 + ("callback" if not state else "session") + " side")
         return RedirectResponse("/?upstox_error=state_missing", status_code=303)
-    if not hmac.compare_digest(str(state), str(expected_state)):
+    # Bytes, not str: compare_digest refuses a str with a non-ASCII character
+    # (TypeError, a 500) - review of 9 Dec.
+    if not hmac.compare_digest(str(state).encode("utf-8"), str(expected_state).encode("utf-8")):
         log.warning("Upstox callback state mismatch")
         _journal_connect_failed("state_mismatch", "OAuth state did not match")
         return RedirectResponse("/?upstox_error=state_mismatch", status_code=303)
