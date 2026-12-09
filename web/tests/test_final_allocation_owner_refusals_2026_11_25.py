@@ -37,6 +37,11 @@ def book(tmp_path, monkeypatch):
     monkeypatch.setattr(auth, "current_user", lambda request: {"role": "owner"})
     monkeypatch.setattr("trading.quote_router.fetch_quotes",
                         lambda tickers, **kwargs: {t: 100.0 for t in tickers})
+    # 2026-12-09 (row S13 review): a day limit order's validity is read on the
+    # orders module's clock; it runs at NOW here, like the orders it fills
+    # (placed at NOW) - on the real clock a 25 Nov day order is long expired.
+    monkeypatch.setattr("trading.orders.datetime",
+                        type("_AtNow", (datetime,), {"utcnow": classmethod(lambda c: NOW)}))
     return TestClient(app), eng, p, cfg
 
 
