@@ -1144,8 +1144,16 @@ def owner_order_cancel(request: Request, order_id: str = Form(...)):
     user = auth.current_user(request)
     if not user or user.get("role") != "owner":
         return RedirectResponse("/scan?error=owner_only", status_code=303)
+    from trading.modes import ModeBusy
     from trading.orders import cancel
-    cancel(state.portfolio(), order_id)
+    try:
+        done = cancel(state.portfolio(), order_id)
+    except ModeBusy:
+        # Row S12: a scan or exit pass is filling orders; the cancel waited its
+        # turn for 30 s and changed nothing.
+        return RedirectResponse("/scan?error=cancel_busy", status_code=303)
+    if not done:
+        return RedirectResponse("/scan?error=order_not_open", status_code=303)
     return RedirectResponse("/scan?error=order_cancelled", status_code=303)
 
 
