@@ -3410,7 +3410,7 @@
     "workflow": "LOCAL_TESTED",
     "assignee": "",
     "fix_commit": "",
-    "test_result": "web/tests/test_upstox_oauth_state_2026_12_08.py 8 passed; 6 of 8 fail on the old route",
+    "test_result": "web/tests/test_upstox_oauth_state_2026_12_08.py: missing, mismatched (incl. non-ASCII), expired (301 s, missing/unreadable/future start), replayed, declined-then-replayed and old-cookie states refused before the exchange, each with one UPSTOX_CONNECT_FAILED line; valid within 5 minutes connects. Three review rounds, every upheld finding fixed; mutation checks caught.",
     "deployment_revision": "",
     "source_sheet": "Flaws",
     "source_row": 126

@@ -17,6 +17,7 @@ import logging
 import os
 import hmac
 import secrets
+import threading
 import time
 from datetime import datetime
 from typing import Optional
@@ -100,9 +101,10 @@ CONNECT_NOTICES = {
         "Start Connect again from here, in one tab."),
     "state_expired": ("error",
         "The login's security state was more than 5 minutes old, or its start "
-        "time could not be read (for example a Connect started before an app "
-        "update). It was refused and the current Upstox connection was left as "
-        "it was. Start Connect again from here."),
+        "time could not be read or lay in the future (a Connect started before "
+        "an app update, or the server clock moved). It was refused and the "
+        "current Upstox connection was left as it was. Start Connect again from "
+        "here."),
     "no_code": ("error",
         "Upstox sent the browser back without a login code — the login was "
         "cancelled or declined on Upstox's side."),
@@ -134,12 +136,13 @@ def _journal_connect_failed(reason: str, detail: str) -> None:
     try:
         from datetime import datetime as _dt
         p = app_state.portfolio()
-        p.decision_journal.append({
-            "ts": _dt.utcnow().isoformat(), "action": "UPSTOX_CONNECT_FAILED",
-            "reason": reason, "detail": detail,
-            "why": f"Upstox login did not complete: {reason} — {detail}",
-        })
-        p.save()
+        with p._lock:       # round 3: never between a save's journal trim and its write
+            p.decision_journal.append({
+                "ts": _dt.utcnow().isoformat(), "action": "UPSTOX_CONNECT_FAILED",
+                "reason": reason, "detail": detail,
+                "why": f"Upstox login did not complete: {reason} — {detail}",
+            })
+            p.save()
     except Exception:                                         # noqa: BLE001
         log.exception("could not journal UPSTOX_CONNECT_FAILED")
 
@@ -147,6 +150,28 @@ def _journal_connect_failed(reason: str, detail: str) -> None:
 #: Row S35 (owner 3 Dec: "5 minutes"): the longest a login may take from
 #: Connect to Upstox's return.
 OAUTH_STATE_MAX_AGE_S = 300
+
+
+#: Round 3 (9 Dec): "used once" on the server too, not only by the browser's
+#: cookie (an old copy of the cookie still carries a used state). States seen
+#: in this process, kept twice the state's lifetime; a restart forgets them
+#: and the cookie's own pop still applies.
+_USED_STATES: dict = {}
+_USED_LOCK = threading.Lock()
+
+
+def _state_used_before(state: str) -> bool:
+    """True when this state already came back once in this process; records
+    it otherwise."""
+    now = _clock()
+    with _USED_LOCK:
+        for k, t in list(_USED_STATES.items()):
+            if not isinstance(t, (int, float)) or now - t > 2 * OAUTH_STATE_MAX_AGE_S:
+                _USED_STATES.pop(k, None)
+        if state in _USED_STATES:
+            return True
+        _USED_STATES[state] = now
+        return False
 
 
 def _clock() -> float:
@@ -219,6 +244,8 @@ def callback(
     issued_at = request.session.pop("upstox_oauth_state_at", None)
 
     if error or not code:
+        if state and expected_state and str(state) == str(expected_state):
+            _state_used_before(str(state))      # a declined return uses it up here too
         log.info("Upstox callback declined: error=%s code=%s", error, code)
         _journal_connect_failed(error or "no_code", "Upstox returned no code")
         return RedirectResponse(
@@ -237,6 +264,12 @@ def callback(
         log.warning("Upstox callback state mismatch")
         _journal_connect_failed("state_mismatch", "OAuth state did not match")
         return RedirectResponse("/?upstox_error=state_mismatch", status_code=303)
+    if _state_used_before(str(state)):
+        # the cookie matched, but this state already came back once: an old
+        # copy of the cookie (round 3, 9 Dec)
+        log.warning("Upstox callback replayed a state already used")
+        _journal_connect_failed("state_missing", "OAuth state already used (seen by the server)")
+        return RedirectResponse("/?upstox_error=state_missing", status_code=303)
     try:
         age = _clock() - float(issued_at)
     except (TypeError, ValueError):
@@ -306,8 +339,9 @@ def callback(
         }
         if not persisted:
             entry["error"] = db.LAST_TOKEN_SAVE_ERROR
-        p.decision_journal.append(entry)
-        p.save()
+        with p._lock:       # round 3: never between a save's journal trim and its write
+            p.decision_journal.append(entry)
+            p.save()
     except Exception:                                         # noqa: BLE001
         log.exception("could not journal UPSTOX_CONNECTED")
     # If today's 09:20 scan never completed (token was dead / deploy restart),
@@ -343,7 +377,7 @@ def disconnect(request: Request):
         return RedirectResponse("/login", status_code=303)
     for key in (
         "upstox_token", "upstox_user_id", "upstox_user_name",
-        "upstox_connected_at", "upstox_oauth_state",
+        "upstox_connected_at", "upstox_oauth_state", "upstox_oauth_state_at",
     ):
         request.session.pop(key, None)
     db.clear_upstox_token()

@@ -18,6 +18,11 @@ def _state(resp) -> str:
 
 @pytest.fixture
 def env_set(monkeypatch):
+    # Row S35 round 3: a successful connect starts two background jobs; none
+    # may outlive the test.
+    from web import scheduler
+    monkeypatch.setattr(scheduler, "run_option_chain_snapshot", lambda *a, **k: {})
+    monkeypatch.setattr(scheduler, "run_market_fii_snapshot", lambda *a, **k: False)
     monkeypatch.setenv("UPSTOX_API_KEY", "test_key")
     monkeypatch.setenv("UPSTOX_API_SECRET", "test_secret")
     monkeypatch.setenv(

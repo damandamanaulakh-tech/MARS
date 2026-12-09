@@ -25,45 +25,54 @@ history source until the owner reconnects.
 
 - `/upstox/login` also stores `upstox_oauth_state_at`, the time the state was issued
   (`_clock()`, wall-clock seconds).
-- `/upstox/callback` pops both values first, on every return from Upstox, a declined or code-less
-  one included (so each state is used **once**), then refuses, in this order:
+- `/upstox/callback` pops both values first, on every return from Upstox (a declined or code-less
+  one included), then refuses, in this order:
   - `state_missing`: no state on the callback **or** none in the browser's session;
-  - `state_mismatch`: the two differ (compared with `hmac.compare_digest`);
+  - `state_mismatch`: the two differ (compared with `hmac.compare_digest` on the UTF-8 bytes, so a
+    non-ASCII state is refused, never a server error);
+  - `state_missing` again when the state matched but **the server has already seen it come back**
+    (`_USED_STATES`, kept twice the state's lifetime in this process) - an old copy of the browser
+    cookie still carries a used state;
   - `state_expired`: the issue time is missing, unreadable, in the future, or more than
     `OAUTH_STATE_MAX_AGE_S = 300` seconds old (the owner's "5 minutes").
-- Every refusal journals `UPSTOX_CONNECT_FAILED` with the reason and returns to the dashboard with
-  `?upstox_error=<reason>`, **before** the token exchange. The current Upstox connection, the
-  stored token and the engine's broker are untouched.
-- `CONNECT_NOTICES` gains readable lines for `state_missing` and `state_expired`
-  (`state_mismatch` already had one).
-- A callback that Upstox sends back with `error=` or without a code is answered exactly as before.
+  Each state is therefore used once: by the cookie's pop, and by the server's memory until a restart.
+- Every refusal journals `UPSTOX_CONNECT_FAILED` with the reason (under the book lock) and returns to
+  the dashboard with `?upstox_error=<reason>`, **before** the token exchange. The current Upstox
+  connection, the stored token and the engine's broker are untouched.
+- `CONNECT_NOTICES` gains readable lines for `state_missing` and `state_expired` that name every cause
+  the route sends there (`state_mismatch` already had one).
+- A callback that Upstox sends back with `error=` or without a code gives the same answer and journal
+  line as before; it now also uses up its state.
+- Disconnect clears both values.
 
-Nothing else moves: the login button, the Upstox pre-check, the token save, the in-memory attach and
-the dashboard notices are unchanged.
+Nothing else moves: the login button, the Upstox pre-check, the token save and the in-memory attach are
+unchanged.
 
 ## Tests
 
-`web/tests/test_upstox_oauth_state_2026_12_08.py` (8). A real `UpstoxClient` stands as the current
-connection and the token-exchange call is patched:
+`web/tests/test_upstox_oauth_state_2026_12_08.py`. A real `UpstoxClient` stands as the current
+connection and the token-exchange call is patched; each refusal test checks the redirect, that the
+engine's broker is the same object, that the exchange was never called, and exactly one new
+`UPSTOX_CONNECT_FAILED` line with its reason (found by identity, not position):
 
-- a login returned within the limit connects (one exchange);
-- a callback without a state, and a callback in a browser that never started Connect, are refused
-  `state_missing`;
-- a wrong state is refused `state_mismatch`;
-- a state issued 301 seconds earlier is refused `state_expired`; one issued 290 seconds earlier
-  connects; `OAUTH_STATE_MAX_AGE_S == 300`;
-- replaying a state that was already used is refused;
-- for every refusal the engine's broker is the same object as before and the exchange was never
-  called;
-- the dashboard prints the notice for each new reason.
+- a login returned within the limit connects; one returned 290 s after Connect connects;
+- a callback without a state, and one in a browser that never started Connect: `state_missing`;
+- a wrong state, and a non-ASCII state: `state_mismatch`;
+- a state 301 s old, and one whose start time is missing, unreadable or in the future: `state_expired`;
+- replaying a state already used, a declined return followed by a code with the same state, and an
+  old copy of the browser cookie: `state_missing`;
+- a refused callback keeps this browser's Upstox session;
+- the dashboard prints the notice for each reason.
 
-Against the old route, 6 of the 8 fail. The two that pass on the old code are the valid login and
-the wrong state, which the old code already handled.
+The fixture stubs the two background jobs a connect starts and restores the history broker, the last
+token-save error, the server's used-state memory and the journal.
 
 Repointed, not loosened:
 - `web/tests/test_upstox_routes.py`: the success, token-exchange-failure, disconnect and sidebar
-  tests now start Connect and return with the state the login put in Upstox's URL (`_state()`).
-- `web/tests/test_upstox_stale_engine_2026_09_24.py`: `_connect` does the same.
+  tests now start Connect and return with the state the login put in Upstox's URL (`_state()`); its
+  fixture stubs the two background jobs.
+- `web/tests/test_upstox_stale_engine_2026_09_24.py`: `_connect` does the same; its fixture stubs the
+  two background jobs.
 
 The time is read through `_clock()` so a test can move it without moving the session cookie's own
 signer: patching `time.time` makes the cookie read as signed in the future and drops the app login.
@@ -97,3 +106,25 @@ Mutation runs: 9 guards removed or weakened one at a time (the byte compare, eac
 refusals, the unknown, future and 300 s ages, the journal line, the pop before the declined branch,
 the issue time stored at Connect); each fails a test.
 
+## Review of the fixes, 9 Dec (round 3)
+
+A review of the round-2 fixes upheld eight more S35 findings; all are fixed:
+
+1. A missing start time (a Connect begun before the update) was not tested - now one of three cases.
+2. Refusal tests counted journal lines by position; a save can trim the journal's front. They now
+   find new lines by identity.
+3. Disconnect cleared the state but not its start time - it clears both.
+4. The `state_expired` notice did not name a start time in the future - it does.
+5. This record and the backlog row described the first version - rewritten above.
+6. Two other test files' success paths started background jobs that outlived them - their fixtures
+   stub the jobs.
+7. "Used once" was held only by the browser's cookie; an old copy of the cookie could reuse a state.
+   The server now remembers the states it has seen (in this process) and refuses a repeat.
+8. The connect and refusal journal lines were appended outside the book lock (a save's journal trim
+   could drop one) - both are written under it.
+
+
+Each round-3 guard is pinned by a test that fails without it, including an old cookie copy replayed
+after an accepted and after a declined return, the session cookie after Disconnect, and both journal
+lines waiting while another step holds the book. The server's used-state memory is per process: a
+restart forgets it, and the cookie's own one-time pop still applies.
