@@ -166,12 +166,60 @@ def test_a_day_order_never_fills_after_15_25(eng, monkeypatch):
     assert any(j.get("action") == "OWNER_ORDER_EXPIRED" for j in eng.portfolio.decision_journal)
 
 
+def _at(day, h, m, s=0):
+    return datetime(2026, 12, day, h, m, s, tzinfo=IST).astimezone(timezone.utc).replace(tzinfo=None)
+
+
 def test_the_day_validity_rule():
-    assert orders._past_day_validity(_order(_utc(10, 0)), _utc(15, 25))
-    assert not orders._past_day_validity(_order(_utc(10, 0)), _utc(15, 24, 59))
-    assert not orders._past_day_validity(_order(_utc(15, 27)), _utc(15, 28))      # placed after 15:25
-    assert not orders._past_day_validity(_order(_utc(10, 0) - timedelta(days=1)), _utc(9, 30))
-    assert not orders._past_day_validity({"placed": "x"}, _utc(15, 26))
+    """Review of 9 Dec: valid until the first 15:25 IST on a trading day at or
+    after placement - an order is never rescued by a missed 15:25 job, and one
+    placed after 15:25 or on a closed day belongs to the next trading day."""
+    past = orders._past_day_validity
+    assert past(_order(_utc(10, 0)), _utc(15, 25))
+    assert not past(_order(_utc(10, 0)), _utc(15, 24, 59))
+    assert not past(_order(_utc(15, 27)), _utc(15, 28))                     # placed after 15:25
+    # a 15:25 expiry that never ran (restart): yesterday's order is past today
+    assert past(_order(_at(7, 10, 0)), _at(8, 9, 30))
+    # placed Tue 8 Dec after the close, for the next session
+    assert not past(_order(_at(8, 20, 0)), _at(9, 15, 24, 59))
+    assert past(_order(_at(8, 20, 0)), _at(9, 15, 25))
+    # placed Tue 15:27: valid through Wed 15:25
+    assert not past(_order(_at(8, 15, 27)), _at(9, 10, 0))
+    assert past(_order(_at(8, 15, 27)), _at(9, 15, 25))
+    # placed Sat 12 Dec: valid through Mon 14 Dec 15:25
+    assert not past(_order(_at(12, 10, 0)), _at(14, 15, 24))
+    assert past(_order(_at(12, 10, 0)), _at(14, 15, 25))
+    # placed Thu 24 Dec after 15:25, before the Christmas holiday: valid through Mon 28 Dec
+    assert not past(_order(_at(24, 15, 40)), _at(28, 15, 24))
+    assert past(_order(_at(24, 15, 40)), _at(28, 15, 25))
+    assert not past({"placed": "x"}, _utc(15, 26))
+
+
+def test_no_limit_order_fills_after_15_25_and_a_late_one_waits_for_the_next_session(eng, monkeypatch):
+    o = _order(_utc(15, 27))                                  # placed after 15:25
+    eng.portfolio.pending_orders.append(o)
+    clock = {"now": _utc(15, 28)}
+    monkeypatch.setattr("trading.orders.datetime", type("C", (datetime,), {"utcnow": classmethod(lambda c: clock["now"])}))
+    orders._fill_locked(eng, o, 99.0, clock["now"])
+    assert o["status"] == "open" and "next session" in o["note"]
+    assert "LIM.NS" not in eng.portfolio.positions
+    clock["now"] = _at(9, 15, 25)                             # Wed 15:25: its validity ends
+    orders._fill_locked(eng, o, 99.0, clock["now"])
+    assert o["status"] == "expired" and "LIM.NS" not in eng.portfolio.positions
+
+
+def test_the_15_25_job_expires_only_orders_whose_validity_ended():
+    from trading.paper import Portfolio
+    from trading.config import Config
+    import tempfile
+    p = Portfolio.fresh(Config(state_dir=tempfile.mkdtemp()))
+    p.save = lambda *a, **k: True
+    morning = dict(_order(_utc(10, 0)), id="M")
+    late = dict(_order(_utc(15, 25, 30)), id="L")             # the job ran late; this one is tomorrow's
+    unreadable = dict(_order(_utc(10, 0)), id="U", placed="x")
+    p.pending_orders = [morning, late, unreadable]
+    assert orders.expire_day_orders(p, now=_utc(15, 26)) == 2
+    assert (morning["status"], late["status"], unreadable["status"]) == ("expired", "open", "expired")
 
 
 def test_a_fill_waiting_behind_a_scan_gives_up_and_stays_open(eng, monkeypatch):
@@ -257,3 +305,274 @@ def test_a_scan_crossing_15_30_books_no_pick_and_is_not_counted_live(tmp_path, m
     monkeypatch.setattr(e, "_rotation_exits", real)
     res2 = e.scan()
     assert "UPP.NS" in res2.opened
+
+
+# ----------------------------------------------- review of 9 Dec: every caller
+
+def _fresh_quotes(monkeypatch, eng, live):
+    """Real-time quotes stamped at the engine's own (frozen) clock."""
+    monkeypatch.setattr("trading.engine.routed_fetch_quotes",
+                        lambda tickers, upstox_client=None: qe.QuoteBatch(
+                            {t: live[t] for t in tickers if t in live},
+                            evidence={t: qe.make(live[t], "upstox", received=eng._clock[0])
+                                      for t in tickers if t in live}))
+
+
+def _frames(monkeypatch, eng, tickers, close=100.0):
+    frames = {t: _frame(close, last_day=datetime(2026, 12, 7).date()) for t in tickers}
+    frames[eng.cfg.benchmark] = _frame(100.0, last_day=datetime(2026, 12, 7).date())
+    monkeypatch.setattr("trading.engine.fetch_daily", lambda tickers, period="6mo": {t: frames[t] for t in tickers if t in frames})
+    monkeypatch.setattr("trading.engine.fetch_daily_network", lambda *a, **k: {})
+
+
+def _intraday(eng, t="DAY.NS"):
+    pos = _hold(eng, t, mode="intraday")
+    pos.entry_date = _utc(10, 0)                     # bought this morning: due at 15:25 today
+    return pos
+
+
+def test_a_long_exit_check_squares_off_at_15_25_inside_its_own_loop(eng, monkeypatch):
+    """The 15:20 check holds the mode lock, so the 15:25 job waits for it. Once
+    the earliest intraday deadline passes, the check squares off at the top of
+    whichever holding it is on - not only when it reaches the intraday name."""
+    _intraday(eng)                                   # first in the book
+    for t in ("B.NS", "C.NS"):
+        _hold(eng, t)
+    _frames(monkeypatch, eng, ["DAY.NS", "B.NS", "C.NS"])
+    _fresh_quotes(monkeypatch, eng, {"DAY.NS": 101.0, "B.NS": 100.0, "C.NS": 100.0})
+    eng._clock[0] = _utc(15, 20)
+    held_when_c = {}
+
+    def score(mode, ticker, *a, **k):
+        if ticker == "B.NS":
+            eng._clock[0] = _utc(15, 25, 30)         # re-scoring B crosses 15:25
+        if ticker == "C.NS":
+            held_when_c["DAY"] = "DAY.NS" in eng.portfolio.positions
+        return 80.0, {}
+    monkeypatch.setattr("trading.engine.score_for_mode", score)
+    monkeypatch.setattr(eng.portfolio, "save", lambda *a, **k: True)
+    eng.refresh()
+    assert held_when_c == {"DAY": False}             # squared off before C was judged
+    assert [t.reason for t in eng.portfolio.trades if t.ticker == "DAY.NS"] == ["SQUARE_OFF"]
+
+
+def test_a_long_exit_check_squares_off_at_its_end_when_15_25_passes_after_the_loop(eng, monkeypatch):
+    _hold(eng, "B.NS")
+    _intraday(eng)
+    _frames(monkeypatch, eng, ["DAY.NS", "B.NS"])
+    _fresh_quotes(monkeypatch, eng, {"DAY.NS": 101.0, "B.NS": 100.0})
+    eng._clock[0] = _utc(15, 20)
+    monkeypatch.setattr("trading.engine.score_for_mode", lambda *a, **k: (80.0, {}))
+    real = eng._freshen_for_fill
+
+    def freshen(prices, tickers):                    # the drawdown step's re-fetch crosses 15:25
+        eng._clock[0] = _utc(15, 25, 30)
+        return real(prices, tickers)
+    monkeypatch.setattr(eng, "_freshen_for_fill", freshen)
+    monkeypatch.setattr(eng.portfolio, "save", lambda *a, **k: True)
+    eng.refresh()
+    assert [t.reason for t in eng.portfolio.trades if t.ticker == "DAY.NS"] == ["SQUARE_OFF"]
+
+
+@pytest.mark.parametrize("crosses", [True, False])
+def test_a_pyramid_add_reaching_its_booking_after_the_close_books_nothing(eng, monkeypatch, crosses):
+    pos = _hold(eng, "WIN.NS")
+    eng.cfg.pyramid_enabled = True
+    _frames(monkeypatch, eng, ["WIN.NS"])
+    _fresh_quotes(monkeypatch, eng, {"WIN.NS": 110.0})
+    eng._clock[0] = _utc(15, 29, 50)
+    monkeypatch.setattr("trading.engine.score_for_mode", lambda *a, **k: (80.0, {}))
+    monkeypatch.setattr("trading.pyramid.pyramid_plan", lambda *a, **k: (5, 550.0))
+    real = eng._fresh_fill_price
+    calls = []
+
+    def fresh(ticker, *a, **k):
+        calls.append(ticker)
+        px = real(ticker, *a, **k) or 110.0
+        if crosses and len(calls) == 2:              # the pyramid's own re-fetch (the exit loop's is first)
+            eng._clock[0] = _utc(15, 30, 1)          # ... and the book wait cross the close
+        return px
+    monkeypatch.setattr(eng, "_fresh_fill_price", fresh)
+    monkeypatch.setattr(eng.portfolio, "save", lambda *a, **k: True)
+    qty, cash = pos.qty, eng.portfolio.cash
+    eng.refresh()
+    adds = [j for j in eng.portfolio.decision_journal if j.get("action") == "PYRAMID_ADD"]
+    assert len(calls) == 2                           # the exit loop's fetch, then the pyramid's
+    if crosses:
+        assert pos.qty == qty and eng.portfolio.cash == cash and not adds
+        assert [(j["ticker"], j["side"], j["rule"]) for j in _lines(eng)] == [("WIN.NS", "BUY", "PYRAMID_ADD")]
+    else:                                            # inside the session it books (not vacuous)
+        assert pos.qty == qty + 5 and adds
+
+
+def _latched_kill_switch(eng, monkeypatch):
+    from datetime import timezone as tz
+    eng.portfolio.risk_day = _utc(15, 0).replace(tzinfo=tz.utc).astimezone(IST).date().isoformat()
+    eng.portfolio.risk_day_killed = True
+    eng.risk.kill_switch = True
+    monkeypatch.setattr(eng.risk, "check_kill_switch", lambda eq: True)
+    monkeypatch.setattr(eng, "_risk_marks_ready", lambda *a, **k: True)
+
+
+def test_the_kill_switch_stops_at_the_close_and_the_pass_finishes(eng, monkeypatch):
+    for t in ("A.NS", "B.NS"):
+        _hold(eng, t)
+    _frames(monkeypatch, eng, ["A.NS", "B.NS"])
+    _fresh_quotes(monkeypatch, eng, {"A.NS": 99.0, "B.NS": 99.0})
+    eng._clock[0] = _utc(15, 29, 50)
+    monkeypatch.setattr("trading.engine.score_for_mode", lambda *a, **k: (80.0, {}))
+    _latched_kill_switch(eng, monkeypatch)
+    real_close = eng._close
+
+    def close(ticker, *a, **k):
+        if ticker == "B.NS":
+            eng._clock[0] = _utc(15, 30, 1)          # A sold; the close reaches B's booking
+        return real_close(ticker, *a, **k)
+    monkeypatch.setattr(eng, "_close", close)
+    saved = []
+    monkeypatch.setattr(eng.portfolio, "save", lambda *a, **k: saved.append(1) or True)
+    eng.refresh()                                    # does not raise
+    assert [(t.ticker, t.reason) for t in eng.portfolio.trades] == [("A.NS", "KILL_SWITCH")]
+    assert "B.NS" in eng.portfolio.positions and saved
+    assert [(j["ticker"], j["rule"]) for j in _lines(eng)] == [("B.NS", "KILL_SWITCH")]
+
+
+def test_the_kill_switch_holds_an_expired_one_minute_candle_and_goes_on(eng, monkeypatch):
+    for t in ("A.NS", "B.NS"):
+        _hold(eng, t)
+    _frames(monkeypatch, eng, ["A.NS", "B.NS"])
+    _fresh_quotes(monkeypatch, eng, {"A.NS": 99.0, "B.NS": 99.0})
+    eng._clock[0] = _utc(13, 59, 58)
+    monkeypatch.setattr("trading.engine.score_for_mode", lambda *a, **k: (80.0, {}))
+    _latched_kill_switch(eng, monkeypatch)
+    real_close = eng._close
+
+    def close(ticker, *a, **k):
+        if ticker == "A.NS" and k.get("_kill", True) and a and a[1] == "KILL_SWITCH":
+            raise ValueError("intraday_quote_expired_before_exit")
+        return real_close(ticker, *a, **k)
+    monkeypatch.setattr(eng, "_close", close)
+    saved = []
+    monkeypatch.setattr(eng.portfolio, "save", lambda *a, **k: saved.append(1) or True)
+    eng.refresh()                                    # did raise before the review of 9 Dec
+    assert [(t.ticker, t.reason) for t in eng.portfolio.trades] == [("B.NS", "KILL_SWITCH")]
+    assert "A.NS" in eng.portfolio.positions and saved
+
+
+def test_a_rotation_group_cut_by_the_close_says_which_half_sold(tmp_path, monkeypatch):
+    """Two sales were rehearsed together to fund one pick; the close reaches the
+    second sale's booking. The first sold (owner: "No cutoff"); the record now
+    says the group was cut and the buy will not open on these proceeds."""
+    from trading.tests.test_rotation_stands_down_2026_11_27 import _fully_deployed, _pick, NOW as RNOW
+    monkeypatch.setenv("SB_IGNORE_MARKET_HOURS", "1")
+    e = _fully_deployed(tmp_path, monkeypatch, cash=20_00_000.0)
+    real_close = e._close
+    calls = []
+
+    def close(ticker, *a, **k):
+        calls.append(ticker)
+        if len(calls) == 2:
+            raise ValueError("market_closed_at_booking")
+        return real_close(ticker, *a, **k)
+    monkeypatch.setattr(e, "_close", close)
+    sold = e._rotation_exits([_pick()], RNOW)
+    assert sold == calls[:1]
+    cut = [r for r in e.portfolio.decision_journal if r.get("action") == "ROTATION_GROUP_CUT"]
+    assert len(cut) == 1 and cut[0]["sold"] == calls[:1] and cut[0]["held"] == calls[1:2]
+    assert cut[0]["picks"] == ["NEW.NS"] and cut[0]["reason"] == "market_closed_at_booking"
+
+
+def test_a_rotation_whose_funded_buy_is_then_refused_says_so(tmp_path, monkeypatch):
+    from trading.tests.test_rotation_stands_down_2026_11_27 import _fully_deployed, _pick, NOW as RNOW
+    from web import exit_rule_check as erc
+    monkeypatch.setenv("SB_IGNORE_MARKET_HOURS", "1")
+    e = _fully_deployed(tmp_path, monkeypatch, cash=20_00_000.0)
+    sold = e._rotation_exits([_pick()], RNOW)
+    assert len(sold) == 2
+    # the opening loop then refuses the pick at its booking (the close)
+    e._journal_rotation_buys([], [{"ticker": "NEW.NS", "reason": "market_closed_at_booking"}])
+    lines = [r for r in e.portfolio.decision_journal if r.get("action") == "ROTATION_BUY_NOT_MADE"]
+    assert sorted(r["sold"] for r in lines) == sorted(sold)
+    assert all(r["picks"] == ["NEW.NS"] and r["reasons"] == {"NEW.NS": "market_closed_at_booking"} for r in lines)
+    tr = [t for t in e.portfolio.trades if t.ticker == sold[0]][-1]
+    value = tr.trade_evidence["exit"]["gates"]["rotation"]["value"]
+    assert value["buy_opened"] is False and value["buy_refused"] == {"NEW.NS": "market_closed_at_booking"}
+    text = erc._rule_text("rotation", tr.trade_evidence["exit"]["gates"]["rotation"])
+    assert "the buy was then not made (NEW.NS: market_closed_at_booking)" in text, text
+    assert e._rotation_funded == []
+
+
+def test_a_rotation_whose_funded_buy_opens_records_it(tmp_path, monkeypatch):
+    from trading.tests.test_rotation_stands_down_2026_11_27 import _fully_deployed, _pick, NOW as RNOW
+    monkeypatch.setenv("SB_IGNORE_MARKET_HOURS", "1")
+    e = _fully_deployed(tmp_path, monkeypatch, cash=20_00_000.0)
+    sold = e._rotation_exits([_pick()], RNOW)
+    e._journal_rotation_buys(["NEW.NS"], [])
+    assert not [r for r in e.portfolio.decision_journal if r.get("action") == "ROTATION_BUY_NOT_MADE"]
+    tr = [t for t in e.portfolio.trades if t.ticker == sold[0]][-1]
+    assert tr.trade_evidence["exit"]["gates"]["rotation"]["value"]["buy_opened"] is True
+
+
+def test_a_scan_whose_rotation_sold_then_met_the_close_records_the_buy_not_made(tmp_path, monkeypatch):
+    from trading.tests.test_audit_s4_s9_2026_10_02 import _scan_engine
+    from trading.portfolio_marks import remember
+    e = _scan_engine(tmp_path, monkeypatch, event=None)
+    e.cfg.category_budgets_enabled = False
+    e.portfolio.positions["FILL.NS"] = PaperPosition(
+        ticker="FILL.NS", qty=4_90_000, entry_price=100.0, entry_date=datetime(2026, 8, 1),
+        sector="Energy", peak_price=100.0, entry_score=70.0, reasoning="fixture book",
+        mode="nifty200_momentum", target_price=200.0, tags=["owner_pick"])
+    remember(e.portfolio.positions["FILL.NS"], 100.0, "quote_response", datetime(2026, 8, 1, 10))
+    e.portfolio.positions["OLD.NS"].qty = 50_000
+    open_ = {"v": True}
+    monkeypatch.setattr(e, "_trading_allowed", lambda now=None: open_["v"])
+    real = e._rotation_exits
+
+    def close_after_rotation(picks, now, **k):
+        out = real(picks, now, **k)
+        open_["v"] = False                          # the close passes before the funded buy
+        return out
+    monkeypatch.setattr(e, "_rotation_exits", close_after_rotation)
+    res = e.scan()
+    assert [t.ticker for t in e.portfolio.trades if t.reason == "ROTATION_EXIT"] == ["OLD.NS"]
+    assert "UPP.NS" not in res.opened
+    lines = [r for r in e.portfolio.decision_journal if r.get("action") == "ROTATION_BUY_NOT_MADE"]
+    assert [(r["sold"], r["picks"], r["reasons"]) for r in lines] == [
+        ("OLD.NS", ["UPP.NS"], {"UPP.NS": "market_closed_at_booking"})]
+
+
+@pytest.mark.parametrize("refusal,sold_rest", [
+    ("intraday_quote_expired_before_exit", True),     # held for later; the cut goes on (review of 9 Dec)
+    ("market_closed_at_booking", False),              # the cut waits for the next session
+])
+def test_the_drawdown_cut_holds_a_refused_name_and_never_raises(tmp_path, monkeypatch, refusal, sold_rest):
+    from trading.tests.test_drawdown_recovery_2026_11_02 import book, cut
+    monkeypatch.setenv("SB_IGNORE_MARKET_HOURS", "1")
+    e = book(tmp_path, count=4, drawdown=.12)        # a cut of 2 names is owed
+    real_close = e._close
+    tried = []
+
+    def close(ticker, *a, **k):
+        tried.append(ticker)
+        if len(tried) == 1:
+            raise ValueError(refusal)
+        return real_close(ticker, *a, **k)
+    monkeypatch.setattr(e, "_close", close)
+    cut(e, {t: 100. for t in e.portfolio.positions})   # did raise on an expired candle before
+    assert tried[0] in e.portfolio.positions            # the refused name is still held
+    assert bool(e.portfolio.trades) is sold_rest
+    assert e.portfolio.dd_cut_pending["remaining_count"] == (1 if sold_rest else 2)
+
+
+def test_a_rotation_sale_refused_by_an_intraday_holdings_own_close_waits(tmp_path, monkeypatch):
+    """Review of 9 Dec: an intraday holding's after-close refusal is held for
+    later like the market-closed one - the rotation stops, never raises."""
+    from trading.tests.test_rotation_stands_down_2026_11_27 import _fully_deployed, _pick, NOW as RNOW
+    monkeypatch.setenv("SB_IGNORE_MARKET_HOURS", "1")
+    e = _fully_deployed(tmp_path, monkeypatch, cash=20_00_000.0)
+
+    def close(ticker, *a, **k):
+        raise ValueError("intraday_market_closed")
+    monkeypatch.setattr(e, "_close", close)
+    assert e._rotation_exits([_pick()], RNOW) == []          # raised before the review
+    assert not e.portfolio.trades

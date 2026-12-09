@@ -1104,7 +1104,12 @@ def owner_buy(request: Request, ticker: str = Form(...),
                               gate.get("value"), gate.get("threshold"))
             if str(exc).startswith("market_closed_at_booking"):
                 # Row S13: the close came while this buy waited (price fetch,
-                # the book); nothing was bought.
+                # the book); nothing was bought. Review of 9 Dec: the refused
+                # decision is journaled and saved like every other refusal.
+                de.put(decision, "market_session_final", "after_close", "Booked by 15:30:00 IST",
+                       state="failed", reason="market_closed_at_booking")
+                de.journal_decision(p, decision, "blocked", "market_closed_at_booking")
+                p.save()
                 return market_gate.blocked_redirect("/scan", "after_close")
             if str(exc).startswith(("intraday_", "costs_", "portfolio_save_", "quote_stale")):
                 return refuse(str(exc), "portfolio_save" if str(exc).startswith("portfolio_save_") else "entry_data_final", unavailable=True)

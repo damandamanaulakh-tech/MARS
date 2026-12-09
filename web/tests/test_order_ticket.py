@@ -126,7 +126,10 @@ def test_day_validity_expiry_and_cancel():
         assert "order_cancelled" in r.headers["location"]
         assert first["status"] == "cancelled"
 
-        assert ord_mod.expire_day_orders(p) == 1
+        # Row S13 review (9 Dec): the job expires an order whose day validity
+        # has ended; a fixed time days later, not the wall clock.
+        from datetime import datetime as _dt, timedelta as _td
+        assert ord_mod.expire_day_orders(p, now=_dt.utcnow() + _td(days=10)) == 1
         assert second["status"] == "expired"
         assert any(e.get("action") == "OWNER_ORDER_EXPIRED"
                    for e in p.decision_journal)

@@ -181,14 +181,18 @@ def test_a_refused_sale_in_close_all_leaves_the_name_open_and_still_journals(boo
 
     def close(ticker, *a, **k):
         if ticker == "I.NS":
-            raise ValueError("intraday_market_closed")
+            # 2026-12-09 (row S13 review): an intraday holding's after-close
+            # refusal now counts as the market closing (it stops Close all;
+            # pinned in test_owner_booking_after_close). This test keeps its
+            # subject - any other refusal - with a cost-data refusal.
+            raise ValueError("costs_rate_unavailable")
         return real_close(ticker, *a, **k)
     monkeypatch.setattr(eng, "_close", close)
     monkeypatch.setattr(state, "marks", lambda tickers, max_age=120: _fresh(tickers))
     r = _client().post("/positions/close-all", follow_redirects=False)
     assert r.status_code == 303 and "left_open=1" in r.headers["location"]
     line = [j for j in p.decision_journal if j.get("action") == "CLOSE_ALL"][-1]
-    assert line["left_open"] == ["I.NS: intraday_market_closed"] and "I.NS" in p.positions
+    assert line["left_open"] == ["I.NS: costs_rate_unavailable"] and "I.NS" in p.positions
     assert saves
 
 

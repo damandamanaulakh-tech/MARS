@@ -983,6 +983,7 @@ def _square_off_pass() -> None:
     if not is_trading_day():
         return
     from . import state
+    from trading.modes import ModeBusy
     try:
         closed = state.engine().square_off_intraday()
         if closed:
@@ -992,6 +993,11 @@ def _square_off_pass() -> None:
             pending = sum(getattr(p, "mode", "") == "intraday"
                           for p in state.portfolio().positions.values())
             log.info("[15:25] Square-off: %d intraday positions remain pending", pending)
+    except ModeBusy:
+        # Row S13 review (9 Dec): another pass (the 15:20 exit check, a late
+        # rotation) holds the book; that pass squares off due intraday holdings
+        # itself, and the minute job retries.
+        log.info("[15:25] Square-off deferred: another pass holds the book and squares off itself")
     except Exception as e:
         log.exception("Square-off pass failed: %s", e)
     # Day validity for owner limit orders ends here, like a real broker.

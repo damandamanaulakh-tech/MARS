@@ -42,6 +42,7 @@ def test_a_sell_reaching_its_booking_after_the_close_books_nothing(book, monkeyp
     assert r.status_code == 303
     assert "error=market_closed" in r.headers["location"] and "state=after_close" in r.headers["location"]
     assert "LATE.NS" in p.positions and len(p.trades) == n_trades
+    assert saves                                      # review of 9 Dec: the refusal line survives a restart
     lines = [j for j in p.decision_journal[n_journal:] if j.get("ticker") == "LATE.NS"]
     assert [j["action"] for j in lines] == ["MARKET_CLOSED_AT_BOOKING"]
     assert lines[0]["side"] == "SELL"
@@ -83,6 +84,10 @@ def test_an_owner_buy_reaching_its_booking_after_the_close_books_nothing(book, m
     assert "TCS.NS" not in p.positions
     lines = [j for j in p.decision_journal[n_journal:] if j.get("action") == "MARKET_CLOSED_AT_BOOKING"]
     assert [(j["ticker"], j["side"]) for j in lines] == [("TCS.NS", "BUY")]
+    # review of 9 Dec: the refused BUY's decision is journaled and saved like every refusal
+    assert saves
+    assert [(j["ticker"], j.get("why")) for j in p.decision_journal[n_journal:]
+            if j.get("action") == "SCAN_DECISION"] == [("TCS.NS", "market_closed_at_booking")]
 
     # inside the session the same buy books (the test is not vacuous)
     monkeypatch.setattr(eng, "_trading_allowed", lambda now=None: True)
@@ -104,3 +109,18 @@ def test_the_page_check_ends_the_session_at_15_30_00(monkeypatch):
         with freeze_time(utc):
             got = market_gate.trading_blocked(None)
         assert got == want, (ist, got)
+
+
+def test_an_intraday_sale_refused_after_the_close_shows_the_market_closed_notice(book, monkeypatch):
+    """Review of 9 Dec: an intraday holding's own after-close refusal reaches the
+    owner as the market-closed notice, not as "not sold: intraday_market_closed"."""
+    import trading.intraday_recovery as ir
+    p, saves = book
+    _hold(p, "DAYX.NS", mode="intraday")
+    monkeypatch.setattr(state, "marks", lambda t, **k: _fresh(t))
+    monkeypatch.setattr(market_gate, "trading_blocked", lambda cfg=None: None)   # the page's check at 15:29:59
+    monkeypatch.setattr(ir, "in_session", lambda now: False)   # 15:30:00 passed at the booking
+    r = _client().post("/positions/DAYX.NS/sell", data={"price": ""}, follow_redirects=False)
+    assert r.headers["location"] == "/positions?error=market_closed&state=after_close"
+    assert "DAYX.NS" in p.positions and saves
+

@@ -287,7 +287,7 @@ def test_intraday_limit_fills_before_cutoff_but_waits_after_it(book, monkeypatch
         assert e.portfolio.positions["LIMIT.NS"].mode == "intraday"
 
 
-def test_an_intraday_limit_placed_after_15_25_waits_on_the_intraday_deadline(book, monkeypatch):
+def test_an_intraday_limit_placed_after_15_25_waits_for_the_next_session(book, monkeypatch):
     """Row S13 kept this guard reachable: an intraday limit placed after 15:25
     (the session is open to 15:30) is not a day order past its validity, so the
     intraday entry deadline is what holds it - open, noted, nothing bought."""
@@ -303,7 +303,10 @@ def test_an_intraday_limit_placed_after_15_25_waits_on_the_intraday_deadline(boo
     monkeypatch.setattr("trading.quote_router.fetch_quotes", lambda *a, **k: {"LIMIT.NS": 100.})
     clock[0] = DUE + timedelta(minutes=1)                   # 15:26 IST
     assert orders.process_open_orders(e) == []
-    assert order["status"] == "open" and "intraday_entry_deadline" in order["note"]
+    # Review of 9 Dec: no limit order fills at or after 15:25; one placed
+    # after 15:25 waits for the next session (the intraday deadline would
+    # also refuse it).
+    assert order["status"] == "open" and "next session" in order["note"]
     assert "LIMIT.NS" not in e.portfolio.positions and e.portfolio.cash == cash
 
 

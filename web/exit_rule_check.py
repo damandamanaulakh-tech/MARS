@@ -229,6 +229,12 @@ def _rule_text(gate: str, g: dict) -> str:
                 if enables:
                     why = ", ".join(f"{t} (refused before: {before.get(t) or 'unknown'})"
                                     for t in enables)
+                    if value.get("buy_opened") is False:
+                        # review of 9 Dec: the buy was refused after the sale
+                        refused = value.get("buy_refused") or {}
+                        then = ", ".join(f"{t}: {refused.get(t) or 'not opened'}" for t in enables)
+                        return (base + f"; rehearsed first, the sale{with_} was to let {why} open - "
+                                f"the buy was then not made ({then})")
                     return base + f"; rehearsed first, the sale{with_} let {why} open"
                 more = _f(value.get("buys_more"))
                 if fund and more > 0:

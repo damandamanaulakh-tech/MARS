@@ -884,8 +884,8 @@ def _owner_close(p, eng, ticker, price, reason, decision_of, now, expect_qty=Non
                 return "already_sold", "sold by another check before this one"
             if why.startswith("quote_stale"):
                 return "no_fresh_price", why
-            if why.startswith("market_closed_at_booking"):
-                return "market_closed", why             # row S13
+            if why.startswith(("market_closed_at_booking", "intraday_market_closed")):
+                return "market_closed", why             # row S13 (and an intraday holding's own refusal)
             return "left_open", why
     return "closed", None
 
@@ -1014,6 +1014,7 @@ def _sell_one(ticker: str, typed: str, shown: str = ""):
         # quantity is not seen here - the form carries the ticker, not the trade.)
         return RedirectResponse(f"/positions?error=qty_changed&t={quote(ticker)}", status_code=303)
     if outcome == "market_closed":
+        p.save()        # review of 9 Dec: keep the MARKET_CLOSED_AT_BOOKING line across a restart
         return market_gate.blocked_redirect("/positions", "after_close")     # row S13
     if outcome == "already_sold":
         return RedirectResponse(f"/positions?error=already_sold&t={quote(ticker)}", status_code=303)
