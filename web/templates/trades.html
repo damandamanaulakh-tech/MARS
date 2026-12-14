@@ -93,6 +93,7 @@
           {% if r.ca_between %}<br><span class="text-[10px] text-amber-800" title="{{ r.ca_between | join('; ') }}">⚠ corporate action: {{ r.ca_between | join('; ') }}</span>{% endif %}
           {% if r.restate %}<br><span class="text-[10px] text-amber-900" data-audit-restate="{{ r.ticker }}"><!-- trade_audit_restate_marker -->↳ {{ r.restate.why }}</span>{% endif %}
           {% if r.rights_between %}<br><span class="text-[10px] text-ink-faint">rights issue {{ r.rights_between | join('; ') }} — price effect needs the issue price (DATA_NEEDED), not applied</span>{% endif %}
+          {% if r.ca_announced %}<br><span class="text-[10px] text-ink-faint" data-audit-announced="{{ r.ticker }}"><!-- trade_audit_announced_marker -->announced, not effective yet: {{ r.ca_announced | join('; ') }} — not applied by this audit; the ex-date adjuster restates the holding on its ex-date</span>{% endif %}
           {% if r.needs_ca_record %}<br><span class="text-[10px] text-amber-800" data-audit-needs-ca="{{ r.ticker }}">needs the corporate-action record before any correction</span>{% endif %}
         </td>
         {% endif %}
