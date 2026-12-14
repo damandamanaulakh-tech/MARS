@@ -6,7 +6,7 @@ The owner's own book showed it: BLSE read STOP_LOSS at +1.86% (12,424 shares,
 159.65 -> 162.62) once the audit tap had restated it for its 06-Oct-2026 split
 - a stop-loss that made money, because the stop fired on the unadjusted price.
 
-Each test fails on the build before S6:
+The build before S6 had these faults; the tests pin each fix:
 - the Correct tap restated a closed trade's prices and kept STOP_LOSS, so the
   measured-Kelly sample counted a stop-loss verdict the strategy never made;
 - the archived-row update could not write the reason at all;

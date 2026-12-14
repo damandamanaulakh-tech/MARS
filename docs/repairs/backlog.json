@@ -6242,5 +6242,33 @@
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""
+  },
+  {
+    "id": "CA-03",
+    "priority": "P2",
+    "area": "Money path",
+    "finding": "When the owner's trade audit restated a closed trade for a split/bonus between buy and sell (Correct button, web/trade_audit.apply_corrections), it rewrote the fills, quantity and P&L but kept the exit reason. BLSE read STOP_LOSS at +1.86% (12,424 shares, 159.65 -> 162.62): the stop had fired on the unadjusted price, yet the measured-Kelly check (trading/measured_kelly.classify) counted it as a stop-loss verdict of the strategy.",
+    "impact": "STATISTICS - one trade (BLSE) leaves the measured-Kelly sample of momentum exits; no price, quantity, P&L, cash, stop or buy rule changes.",
+    "source_severity": "MEDIUM",
+    "source_status": "OWNER REQUEST 2026-12-02",
+    "updated_state": "LOCAL_TESTED",
+    "review_note": "Owner on table row S6: \"OK\". 14 Dec: \"start S6 next after S36\".",
+    "draft_state": "BUILT",
+    "proposed_fix": "A closed restatement sets reason CORPORATE_ACTION_RESTATED and keeps the booked reason as ClosedTrade.reason_before (live trade before its new id is taken; archived row through db.update_trade_prices, which writes only that reason); measured_kelly.EXCLUDED_REASONS lists it; exit_rule_check judges the booked reason; Closed Trades, the trade check and the trades CSV show it; trades restated before this build are found from the journal's TRADE_PRICE_CORRECTED lines (kind closed, with a corporate action; in RAM and in the archive) and relabelled once, 4 minutes after start-up (scheduler.restated_reason_relabel, marker restated_reason_2026_12_15).",
+    "effort": "S",
+    "source_evidence": "web/trade_audit.apply_corrections closed branch (reason never set); trading/measured_kelly.STRATEGY_REASONS counts STOP_LOSS; owner's 163-trade export 5 Oct-1 Dec 2026 (BLSE row).",
+    "source_origin": "MARS Upgrade Table row S6",
+    "owner_decision": "Owner: OK.",
+    "owner_note": "",
+    "current_evidence": "docs/repairs/releases/2026-12-15-restated-trade-reason.md",
+    "related_id": "CA-02",
+    "acceptance": "A closed trade restated for a split/bonus reads CORPORATE_ACTION_RESTATED with its booked reason kept and shown, is left out of the measured-Kelly sample and is judged by the exit-rule check on its booked rule; a plain price correction keeps its reason; a trade restated before this build (BLSE) is relabelled exactly once, a trade the journal does not name never is, and nothing but the reason changes.",
+    "workflow": "LOCAL_TESTED",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": ""
   }
 ]
