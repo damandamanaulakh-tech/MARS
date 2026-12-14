@@ -1476,58 +1476,92 @@ def _valuation_precompute_job() -> None:
 # Row S6 one-time start-up step (see restated_reason_relabel).
 RESTATED_RELABEL_MARKER = "restated_reason_2026_12_15"
 RESTATED_RELABEL_DELAY_S = 240        # after the boot catch-up (120 s) has begun
-RESTATED_RELABEL_RETRY_S = 600        # a scan holds the book: try again later
-RESTATED_RELABEL_TRIES = 6
+RESTATED_RELABEL_RETRY_S = 900        # could not finish: try again in 15 minutes
+RESTATED_RELABEL_TRIES = 8            # ... up to 2 hours; then at the next start-up
+
+
+def _journal_spill_lines(p) -> list:
+    """The journal lines waiting in the local overflow file (an archive write
+    that was refused), read-only. Raises when the file cannot be read."""
+    import json as _json
+    import os as _os
+    from . import state
+    path = state._overflow_path(p)
+    if not _os.path.exists(path):
+        return []
+    out = []
+    with open(path) as fh:
+        for line in fh:
+            if line.strip():
+                out.append(_json.loads(line))
+    return out
+
+
+def _retry_restated_relabel(attempt: int) -> bool:
+    if attempt >= RESTATED_RELABEL_TRIES or _SCHED is None:
+        return False
+    from datetime import timedelta as _td
+    from pytz import timezone
+    _SCHED.add_job(restated_reason_relabel, "date", kwargs={"attempt": attempt + 1},
+                   run_date=startup_catchup_run_date(
+                       timezone("Asia/Kolkata"), _td(seconds=RESTATED_RELABEL_RETRY_S)),
+                   id="restated_reason_relabel", replace_existing=True)
+    return True
 
 
 def restated_reason_relabel(attempt: int = 1) -> dict:
     """Row S6 (owner "OK", 14 Dec 2026): every closed trade the owner's audit
     tap restated for a split/bonus before S6 reads CORPORATE_ACTION_RESTATED,
     its booked reason kept (web/trade_audit.relabel_restated_trades). ONE
-    TIME: the marker is stored only when the archived journal was read, every
-    relabel landed and the book save (if the book changed) was confirmed;
-    otherwise it runs again at the next start-up. A scan holding the book
-    makes it wait 10 minutes (6 tries). No price, quantity, P&L or cash
-    moves."""
+    TIME: the marker is stored only when the book in memory is the durable
+    one, the in-memory journal, the overflow file and the WHOLE archived
+    journal were read, every relabel landed and the book save (if the book
+    changed) was confirmed. Otherwise it tries again in 15 minutes (8 tries)
+    and at the next start-up. The journal is read in the order RAM, overflow
+    file, archive, so a line a save moves out of RAM meanwhile is still in
+    the first copy. No price, quantity, P&L or cash moves."""
     from datetime import datetime as _dt
 
     from trading.engine import _CA_LOCK
     from trading.modes import MODE_LOCK_WAIT_S, ModeBusy, holding_mode_lock
 
     from . import db, state, trade_audit
+
+    def again(status: str, **extra) -> dict:
+        retried = _retry_restated_relabel(attempt)
+        log.warning("row S6 relabel not finished (%s, try %d)%s", status, attempt,
+                    " - tried again in 15 minutes" if retried else " - tried again at the next start-up")
+        return {"status": status, "attempt": attempt, "retry": retried, **extra}
+
     if not db.is_connected():
-        return {"status": "no_database"}
+        return again("no_database")
     if db.load_settings(doc_id="migrations").get(RESTATED_RELABEL_MARKER):
         return {"status": "done_before"}
-    try:
-        archived = db.find_journal_archive_lines("TRADE_PRICE_CORRECTED")
-    except Exception as exc:                            # noqa: BLE001
-        log.warning("row S6 relabel: archived journal not read (%s) - retried at "
-                    "the next start-up", type(exc).__name__)
-        return {"status": "archive_unread"}
     p = state.portfolio()
+    if not getattr(p, "_durable_book_loaded", False) or db.recovered_pending():
+        # a fallback book holds none of the live trades: every line would read
+        # "not found" and the marker would be stored for nothing
+        return again("book_not_durable")
+    ram = list(p.decision_journal or [])
+    try:
+        spill = _journal_spill_lines(p)
+        archived = db.find_journal_archive_lines(
+            ("TRADE_PRICE_CORRECTED", trade_audit.RELABEL_ACTION))
+    except Exception as exc:                            # noqa: BLE001
+        return again("journal_unread", error=type(exc).__name__)
     try:
         with trade_audit.APPLY_LOCK:
             with holding_mode_lock(timeout=MODE_LOCK_WAIT_S), _CA_LOCK:
                 out = trade_audit.relabel_restated_trades(
-                    p, list(archived) + list(p.decision_journal or []),
-                    db.relabel_archived_trade, now=_dt.utcnow())
+                    p, ram + spill + list(archived), db.relabel_archived_trade,
+                    now=_dt.utcnow())
                 saved = True
-                if out["relabelled"]:
+                if out["relabelled"] or out.get("journaled_late"):
                     saved = bool(p.save())
     except ModeBusy:
-        if attempt < RESTATED_RELABEL_TRIES and _SCHED is not None:
-            from datetime import timedelta as _td
-            from pytz import timezone
-            _SCHED.add_job(restated_reason_relabel, "date", kwargs={"attempt": attempt + 1},
-                           run_date=startup_catchup_run_date(
-                               timezone("Asia/Kolkata"), _td(seconds=RESTATED_RELABEL_RETRY_S)),
-                           id="restated_reason_relabel", replace_existing=True)
-        return {"status": "busy", "attempt": attempt}
+        return again("busy")
     if out["failed"] or not saved:
-        log.warning("row S6 relabel: %d failed, book saved=%s - retried at the next "
-                    "start-up", len(out["failed"]), saved)
-        return {"status": "incomplete", **out}
+        return again("incomplete", **out)
     db.save_settings({RESTATED_RELABEL_MARKER: True}, doc_id="migrations")
     log.info("row S6 relabel: %d relabelled, %d already, %d not found (of %d lines)",
              len(out["relabelled"]), len(out["already"]), len(out["missing"]), out["lines"])

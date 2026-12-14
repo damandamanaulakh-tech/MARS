@@ -717,18 +717,26 @@ def relabel_archived_trade(trade_id: str) -> dict:
     return {"state": "relabelled", "reason_before": cur}
 
 
-def find_journal_archive_lines(action: str, limit: int = 500,
-                               max_time_ms: int = 30000) -> list:
-    """Archived journal lines with this top-level `action` (an envelope field
-    of the packed archive format, so it is queryable), oldest first, at most
-    `limit`. Raises when Mongo is down or the read fails or times out — the
-    row S6 start-up step must tell "none found" from "not read"."""
+def find_journal_archive_lines(actions, limit: int = 20000,
+                               max_time_ms: int = 180000) -> list:
+    """Archived journal lines whose top-level `action` (an envelope field of
+    the packed archive format, so it is queryable) is one of `actions`,
+    oldest first. Raises when Mongo is down, the read fails or times out, or
+    more than `limit` lines match (a cut-off read is not a full read) — the
+    row S6 start-up step must tell "none found" from "not read". There is no
+    index on `action`: the read scans the archive, so it runs off every lock
+    and off the start-up path."""
     if not _CONNECTED or _DB is None:
         raise RuntimeError("journal_archive_unavailable")
     from .journal_storage import decoded
-    cur = (_DB.journal_archive.find({"action": action})
-           .sort([("ts", 1), ("_id", 1)]).limit(int(limit)).max_time_ms(int(max_time_ms)))
-    return [decoded(r) for r in cur]
+    wanted = [actions] if isinstance(actions, str) else list(actions)
+    cur = (_DB.journal_archive.find({"action": {"$in": wanted}})
+           .sort([("ts", 1), ("_id", 1)]).limit(int(limit) + 1)
+           .max_time_ms(int(max_time_ms)))
+    rows = [decoded(r) for r in cur]
+    if len(rows) > int(limit):
+        raise RuntimeError("journal_archive_read_truncated")
+    return rows
 
 
 # ---------- backtest archive ----------

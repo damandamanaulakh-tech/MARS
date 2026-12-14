@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import csv
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 
@@ -294,21 +295,39 @@ class _Settings:
         self.stored.update(values)
 
 
-def _wire(monkeypatch, book_, settings, archive=(), save_ok=True, archive_error=None):
+class _Sched:
+    def __init__(self):
+        self.jobs = []
+
+    def add_job(self, func, trigger, **kw):
+        self.jobs.append((func, trigger, kw))
+
+
+def _wire(monkeypatch, book_, settings, archive=(), save_ok=True, archive_error=None,
+          tmp_path=None, on_read=None, relabel=None):
     monkeypatch.setattr(db, "is_connected", lambda: True)
+    monkeypatch.setattr(db, "recovered_pending", lambda: False)
     monkeypatch.setattr(db, "load_settings", settings.load)
     monkeypatch.setattr(db, "save_settings", settings.save)
 
-    def find(action, limit=500, max_time_ms=30000):
-        assert action == "TRADE_PRICE_CORRECTED"
+    def find(actions, limit=20000, max_time_ms=180000):
+        assert set(actions) == {"TRADE_PRICE_CORRECTED", ta.RELABEL_ACTION}
+        if on_read:
+            on_read()
         if archive_error:
             raise archive_error
         return list(archive)
     monkeypatch.setattr(db, "find_journal_archive_lines", find)
     monkeypatch.setattr(db, "relabel_archived_trade",
-                        lambda key: {"state": "missing", "reason_before": ""})
+                        relabel or (lambda key: {"state": "missing", "reason_before": ""}))
     monkeypatch.setattr(state, "portfolio", lambda: book_)
+    spill_dir = tmp_path or Path("/nonexistent-s6-test")
+    monkeypatch.setattr(state, "_overflow_path", lambda p: str(spill_dir / "journal_overflow.jsonl"))
+    sched = _Sched()
+    monkeypatch.setattr(scheduler, "_SCHED", sched)
+    book_._durable_book_loaded = True
     book_.save = lambda: save_ok
+    return sched
 
 
 def test_the_start_up_job_stores_its_marker_only_after_the_relabel_is_saved(monkeypatch):
@@ -322,19 +341,90 @@ def test_the_start_up_job_stores_its_marker_only_after_the_relabel_is_saved(monk
     assert scheduler.restated_reason_relabel()["status"] == "done_before"
 
 
-@pytest.mark.parametrize("case", ["archive_unread", "save_refused"])
+@pytest.mark.parametrize("case", ["journal_unread", "save_refused", "book_not_durable"])
 def test_the_start_up_job_retries_when_it_could_not_finish(monkeypatch, case):
     blse = _restated_blse()
     book_ = _Book([blse])
     settings = _Settings()
-    _wire(monkeypatch, book_, settings, archive=[_correction_line(blse)],
-          save_ok=(case != "save_refused"),
-          archive_error=RuntimeError("timeout") if case == "archive_unread" else None)
+    sched = _wire(monkeypatch, book_, settings, archive=[_correction_line(blse)],
+                  save_ok=(case != "save_refused"),
+                  archive_error=RuntimeError("timeout") if case == "journal_unread" else None)
+    if case == "book_not_durable":
+        # a start-up whose first book read was refused runs on a fallback book
+        # with none of the live trades - every line would read "not found"
+        book_._durable_book_loaded = False
     res = scheduler.restated_reason_relabel()
-    assert res["status"] == ("archive_unread" if case == "archive_unread" else "incomplete")
+    assert res["status"] == ("incomplete" if case == "save_refused" else case)
     assert settings.stored == {}
-    if case == "archive_unread":
+    # it tries again in 15 minutes, as the next attempt
+    assert len(sched.jobs) == 1 and sched.jobs[0][2]["kwargs"] == {"attempt": 2}
+    if case != "save_refused":
         assert blse.reason == "STOP_LOSS" and book_.decision_journal == []
+
+
+def test_the_retries_stop_after_the_last_try(monkeypatch):
+    book_ = _Book([])
+    sched = _wire(monkeypatch, book_, _Settings(), archive_error=RuntimeError("timeout"))
+    res = scheduler.restated_reason_relabel(attempt=scheduler.RESTATED_RELABEL_TRIES)
+    assert res["status"] == "journal_unread" and res["retry"] is False and sched.jobs == []
+
+
+def test_a_line_a_save_moves_out_of_memory_during_the_read_is_not_lost(monkeypatch):
+    """The in-memory journal is copied BEFORE the archive is read: a save in
+    between moves the front of RAM to the archive, after the archive read."""
+    blse = _restated_blse()
+    book_ = _Book([blse])
+    book_.decision_journal.append(_correction_line(blse))
+    settings = _Settings()
+    _wire(monkeypatch, book_, settings, archive=[],
+          on_read=lambda: book_.decision_journal.clear())      # trimmed meanwhile
+    assert scheduler.restated_reason_relabel()["status"] == "done"
+    assert blse.reason == RESTATED
+
+
+def test_lines_waiting_in_the_overflow_file_are_read(monkeypatch, tmp_path):
+    import json as _json
+    blse = _restated_blse()
+    book_ = _Book([blse])
+    (tmp_path / "journal_overflow.jsonl").write_text(_json.dumps(_correction_line(blse)) + "\n")
+    _wire(monkeypatch, book_, _Settings(), archive=[], tmp_path=tmp_path)
+    assert scheduler.restated_reason_relabel()["status"] == "done"
+    assert blse.reason == RESTATED
+
+
+def test_an_archive_relabel_whose_journal_line_was_lost_is_journaled_late(monkeypatch):
+    """An earlier start-up relabelled an archived row, then its book save (and
+    so its journal line) never landed: the next start-up writes the line."""
+    t = _trade(ticker="ARC.NS", reason="STOP_LOSS")
+    book_ = _Book([])
+    settings = _Settings()
+    _wire(monkeypatch, book_, settings, archive=[_correction_line(t, where="archive")],
+          relabel=lambda key: {"state": "already", "reason_before": "STOP_LOSS"})
+    res = scheduler.restated_reason_relabel()
+    assert res["status"] == "done" and settings.stored
+    lines = [e for e in book_.decision_journal if e["action"] == ta.RELABEL_ACTION]
+    assert len(lines) == 1 and lines[0]["journaled_late"] is True
+    assert lines[0]["reason_before"] == "STOP_LOSS" and lines[0]["id"] == ta.trade_id(t)
+
+
+def test_no_late_line_when_the_archive_already_holds_one(monkeypatch):
+    t = _trade(ticker="ARC.NS", reason="STOP_LOSS")
+    book_ = _Book([])
+    earlier = {"action": ta.RELABEL_ACTION, "id": ta.trade_id(t), "new_id": ta.trade_id(t),
+               "ts": "2026-12-15T00:05:00"}
+    _wire(monkeypatch, book_, _Settings(), archive=[_correction_line(t, where="archive"), earlier],
+          relabel=lambda key: {"state": "already", "reason_before": "STOP_LOSS"})
+    assert scheduler.restated_reason_relabel()["status"] == "done"
+    assert book_.decision_journal == []
+
+
+def test_a_line_this_build_wrote_is_left_to_the_tap(monkeypatch):
+    t = _trade(ticker="NEW.NS", reason=RESTATED)
+    line = {**_correction_line(t), "reason_before": "STOP_LOSS", "reason_after": RESTATED}
+    asked = []
+    out = ta.relabel_restated_trades(_Book([]), [line],
+                                     lambda key: asked.append(key) or {"state": "already"})
+    assert out["lines"] == 0 and asked == []
 
 
 def test_the_start_up_job_reads_the_in_memory_journal_too(monkeypatch):
@@ -413,9 +503,45 @@ def test_the_archive_relabel_keeps_the_booked_reason_once(monkeypatch):
     assert db.relabel_archived_trade("zz")["state"] == "missing"
 
 
+def test_a_cut_off_archive_read_is_refused_not_taken_as_complete(monkeypatch):
+    rows = [{"_id": f"j{i}", "action": "TRADE_PRICE_CORRECTED", "ts": f"t{i:03d}"} for i in range(4)]
+
+    class _Cur:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def sort(self, *a):
+            return self
+
+        def limit(self, n):
+            return _Cur(self.rows[:n])
+
+        def max_time_ms(self, ms):
+            return self
+
+        def __iter__(self):
+            return iter(self.rows)
+
+    asked = []
+
+    class _Arch:
+        def find(self, flt):
+            asked.append(flt)
+            return _Cur(rows)
+
+    monkeypatch.setattr(db, "_CONNECTED", True)
+    monkeypatch.setattr(db, "_DB", type("D", (), {"journal_archive": _Arch()})())
+    import web.journal_storage as js
+    monkeypatch.setattr(js, "decoded", lambda r: dict(r))
+    assert len(db.find_journal_archive_lines(("TRADE_PRICE_CORRECTED", "X"), limit=4)) == 4
+    assert asked[-1] == {"action": {"$in": ["TRADE_PRICE_CORRECTED", "X"]}}
+    with pytest.raises(RuntimeError, match="truncated"):
+        db.find_journal_archive_lines(("TRADE_PRICE_CORRECTED",), limit=3)
+
+
 def test_the_database_helpers_raise_when_they_cannot_read(monkeypatch):
     monkeypatch.setattr(db, "_CONNECTED", False)
     with pytest.raises(RuntimeError):
         db.relabel_archived_trade("a")
     with pytest.raises(RuntimeError):
-        db.find_journal_archive_lines("TRADE_PRICE_CORRECTED")
+        db.find_journal_archive_lines(("TRADE_PRICE_CORRECTED",))

@@ -1450,6 +1450,8 @@ def _restated_lines(journal_lines) -> list:
             continue
         if e.get("kind") != "closed" or not e.get("corporate_action") or not e.get("id"):
             continue
+        if e.get("reason_after"):
+            continue                        # restated by this build: relabelled by the tap itself
         key = e.get("_id") or (e.get("ts"), e.get("id"))
         if key in seen:
             continue
@@ -1486,6 +1488,12 @@ def relabel_restated_trades(portfolio, journal_lines, relabel_archived: Optional
            "live_changed": False}
     lines = _restated_lines(journal_lines)
     out["lines"] = len(lines)
+    # trades an earlier start-up already journaled as relabelled (its archive
+    # write lands at once; its journal line only with the book save after it)
+    journaled = set()
+    for e in journal_lines or []:
+        if isinstance(e, dict) and e.get("action") == RELABEL_ACTION:
+            journaled.update(str(x) for x in (e.get("id"), e.get("new_id")) if x)
     for e in lines:
         rid, nid = str(e.get("id")), str(e.get("new_id") or e.get("id"))
         ids = list(dict.fromkeys([nid, rid, _relabelled_id(nid), _relabelled_id(rid)]))
@@ -1525,16 +1533,25 @@ def relabel_restated_trades(portfolio, journal_lines, relabel_archived: Optional
                 # not in the book nor the archive (an owner-removed history row)
                 out["missing"].append(label)
                 continue
-            if got.get("state") == "already":
-                out["already"].append(label)
-                continue
             booked = str(got.get("reason_before") or "")
             where = "archive"
-        out["relabelled"].append({**label, "where": where, "reason_before": booked})
+            if got.get("state") == "already":
+                out["already"].append(label)
+                if old_id in journaled:
+                    continue
+                # relabelled in the archive by an earlier start-up whose book
+                # save (and so its journal line) never landed: journal it now
+                label = {**label, "late": True}
+            journaled.add(old_id)
+        if not label.get("late"):
+            out["relabelled"].append({**label, "where": where, "reason_before": booked})
+        else:
+            out["journaled_late"] = out.get("journaled_late", []) + [label]
         portfolio.decision_journal.append({
             "ts": now.isoformat(), "action": RELABEL_ACTION, "id": old_id, "new_id": new_id,
             "ticker": e.get("ticker", ""), "where": where, "reason_before": booked,
             "reason_after": RESTATED, "corporate_action": e.get("corporate_action"),
+            **({"journaled_late": True} if label.get("late") else {}),
             "restated_at": e.get("ts", ""), "source": "row S6, one-time start-up step",
             "why": (f"Your audit tap of {str(e.get('ts', ''))[:10]} restated this trade for "
                     f"{'; '.join(e.get('corporate_action') or [])}: its booked exit "
