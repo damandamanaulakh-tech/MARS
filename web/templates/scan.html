@@ -580,6 +580,14 @@
 <div class="bg-emerald-50 border border-emerald-300 text-emerald-900 p-3 mb-4 text-sm">
   ✅ Order cancelled.
 </div>
+{% elif error == 'order_not_open' %}
+<div class="bg-amber-50 border border-amber-300 text-amber-900 p-3 mb-4 text-sm" data-order-not-open="1">
+  That order was no longer open — it had already filled, expired or been cancelled. Check Resting limit orders and Open Positions.
+</div>
+{% elif error == 'cancel_busy' %}
+<div class="bg-amber-50 border border-amber-300 text-amber-900 p-3 mb-4 text-sm" data-cancel-busy="1">
+  A scan or exit pass is filling orders right now; the cancel waited 30 seconds and changed nothing. Try again in a minute.
+</div>
 {% elif error == 'scan_busy' %}
 <div class="bg-amber-50 border border-amber-300 text-amber-900 p-3 mb-4 text-sm"><!-- scan_busy_marker -->
   ⏳ A scan pass is running right now, so that action did not run — a buy or a price refresh while the engine is switching between categories could use the wrong stop or target. <strong>Nothing changed</strong>; tap again in a minute or two.

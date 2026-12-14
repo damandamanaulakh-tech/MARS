@@ -560,3 +560,35 @@ def test_a_failed_reading_is_not_kept(tmp_path, monkeypatch):
         e._side_reuse('regime', load)
     assert e._side_reuse('regime', load) == 'reading'
     assert e._side_reuse('regime', load) == 'reading' and len(calls) == 2
+
+
+def test_a_side_pass_buy_the_owner_sells_before_the_bookkeeping_stays_recorded_bought(
+        tmp_path, monkeypatch, neutral_context):
+    """Row S12 review (round 2): the owner may sell a name the 5-minute pass just
+    bought before the pass's bookkeeping runs ("Sell anytime"). The pass reads
+    the entry record captured at the open, as the main scan does - not the live
+    book - so the buy is still recorded as bought, not as "not selected"."""
+    from trading import decision_evidence as de
+    e, _ = _side_ready(tmp_path, monkeypatch)
+    refuse = lambda *a, **k: pytest.fail('not part of the 5-minute pass')
+    monkeypatch.setattr(e, '_ocean_picks', refuse)
+    monkeypatch.setattr(e, '_rotation_exits', refuse)
+    real = e._journal_budget_full
+
+    def owner_sells(skipped, now):                  # after the open, before the bookkeeping
+        p = e.portfolio
+        with p._lock:
+            pos = p.positions['UPP.NS']
+            with de.capture(de.exit_decision(pos, {'UPP.NS': pos.entry_price}, now)):
+                e._close('UPP.NS', float(pos.entry_price), 'OWNER_SELL', now)
+        return real(skipped, now)
+    monkeypatch.setattr(e, '_journal_budget_full', owner_sells)
+
+    result = e.scan(side_pass=True)
+
+    assert result.opened == ['UPP.NS']
+    assert 'UPP.NS' not in e.portfolio.positions
+    assert [t.reason for t in e.portfolio.trades if t.ticker == 'UPP.NS'] == ['OWNER_SELL']
+    rows = [r for r in _rows(e.portfolio, 'SCAN_DECISION') if r['ticker'] == 'UPP.NS']
+    assert [r['evidence']['outcome'] for r in rows] == ['bought'], rows
+

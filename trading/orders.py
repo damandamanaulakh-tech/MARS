@@ -61,7 +61,18 @@ def place_limit(p, *, ticker: str, limit_price: float, qty: int = None,
 
 
 def cancel(p, order_id: str, why: str = "owner cancelled",
-           now: datetime = None) -> bool:
+           now: datetime = None, timeout: float = None) -> bool:
+    """Row S12 (owner 8 Dec, "Cancel waits its turn"): under the mode lock, so
+    a fill already under way finishes first and the cancel then finds the
+    order filled - an order is never both filled and cancelled. Raises
+    modes.ModeBusy when a pass still holds the lock after `timeout` seconds
+    (default MODE_LOCK_WAIT_S)."""
+    from .modes import MODE_LOCK_WAIT_S, holding_mode_lock
+    with holding_mode_lock(timeout=MODE_LOCK_WAIT_S if timeout is None else timeout):
+        return _cancel_locked(p, order_id, why, now)
+
+
+def _cancel_locked(p, order_id: str, why: str, now: datetime = None) -> bool:
     now = now or datetime.utcnow()
     for o in p.pending_orders:
         if o["id"] == order_id and o["status"] == "open":
@@ -106,13 +117,11 @@ def _fill(engine, o: dict, price: float, now: datetime) -> None:
     entry path — the segment saved on the owner ticket."""
     p = engine.portfolio
     cfg = engine.cfg
-    tkr = o["ticker"]
-    if tkr in p.positions:
-        o["status"] = "cancelled"
-        o["note"] = "already held when limit touched"
-        _journal(p, {"ts": now.isoformat(), "action": "OWNER_ORDER_CANCELLED",
-                     "ticker": tkr, "order_id": o["id"], "why": o["note"]})
-        return
+    if o.get("status", "open") != "open":
+        return      # row S12 review: another check filled, cancelled or expired it
+    # Row S12 review: the "already held" check runs only inside the lock
+    # (_fill_locked), after the status check - before the lock it could
+    # cancel an order another check had just filled.
 
     # AUDIT S-6: held under the shared mode lock so a fill never interleaves
     # with a scan pass (it reads cash and the book the pass is changing).
@@ -137,6 +146,10 @@ def _fill_locked(engine, o: dict, price: float, now: datetime) -> None:
     """
     from .costs import slippage_price
     p = engine.portfolio
+    if o.get("status", "open") != "open":
+        # Row S12: another check filled, cancelled or expired it while this
+        # one waited for the mode lock. Nothing to do; never overwrite it.
+        return
     if p.entry_block_reason():
         o["note"] = p.entry_block_reason()
         return  # keep the owner's instruction open for its normal retry/expiry
@@ -215,41 +228,50 @@ def _fill_locked(engine, o: dict, price: float, now: datetime) -> None:
             "reasoning": (f"OWNER LIMIT ORDER {o['id']} filled @ ₹{fill:.2f} "
                           f"(quote ₹{quote:.2f}, limit ₹{o['limit_price']:.2f}) "
                           "— owner's call, regime halt overridden by owner.")}
-    try:
-        engine._open(pick, qty, fill, now, cfg=cfg)
-    except ValueError as exc:
-        if str(exc).startswith("category_budget_"):
-            # Eligibility used an earlier allocation reading. Keep the day
-            # order pending when the locked booking check finds less room.
+    # Row S12 review (round 2): the open and this order's own record-keeping
+    # are one step under the book lock (the owner's sales take only that lock,
+    # "Sell anytime"). A sale landing after the open but before the order was
+    # marked filled made the next line raise, left the order "open", and the
+    # next check bought the same name again.
+    with p._lock:
+        try:
+            engine._open(pick, qty, fill, now, cfg=cfg)
+        except ValueError as exc:
+            if str(exc).startswith("category_budget_"):
+                # Eligibility used an earlier allocation reading. Keep the day
+                # order pending when the locked booking check finds less room.
+                o["note"] = str(exc)
+                gate = decision.get("gates", {}).get("category_budget_final", {})
+                de.put(decision, "category_budget_final", gate.get("value"),
+                       gate.get("threshold"), state="failed", reason=o["note"])
+                de.journal_decision(p, decision, "waiting", o["note"])
+                return
+            if not str(exc).startswith(("intraday_", "costs_", "portfolio_save_", "quote_stale")):
+                raise
             o["note"] = str(exc)
-            gate = decision.get("gates", {}).get("category_budget_final", {})
-            de.put(decision, "category_budget_final", gate.get("value"),
-                   gate.get("threshold"), state="failed", reason=o["note"])
+            de.put(decision, "portfolio_save" if o["note"].startswith("portfolio_save_") else "entry_data_final",
+                   state="unavailable", reason=o["note"])
             de.journal_decision(p, decision, "waiting", o["note"])
             return
-        if not str(exc).startswith(("intraday_", "costs_", "portfolio_save_", "quote_stale")):
-            raise
-        o["note"] = str(exc)
-        de.put(decision, "portfolio_save" if o["note"].startswith("portfolio_save_") else "entry_data_final",
-               state="unavailable", reason=o["note"])
-        de.journal_decision(p, decision, "waiting", o["note"])
-        return
-    p.positions[tkr].tags.append("owner_pick")
-    note = apply_custom_levels(p.positions[tkr], o["stop_pct"], o["target_pct"], portfolio=p, now=now)
-    if note:
-        p.positions[tkr].reasoning += f" Custom levels: {note}."
-    o["status"] = "filled"
-    o["filled_price"] = round(fill, 2)
-    o["filled_qty"] = qty
-    o["filled_ts"] = now.isoformat()
-    _journal(p, {
-        "ts": now.isoformat(), "action": "OWNER_ORDER_FILLED",
-        "ticker": tkr, "order_id": o["id"], "qty": qty,
-        "price": round(fill, 2), "quote": round(quote, 2),
-        "why": (f"Limit ₹{o['limit_price']:.2f} touched at ₹{quote:.2f} — "
-                f"bought {qty} @ ₹{fill:.2f} (after the usual slippage, never "
-                f"above the limit)." + (f" {note}." if note else "")),
-    })
+        pos = p.positions.get(tkr)
+        note = ""
+        if pos is not None:
+            pos.tags.append("owner_pick")
+            note = apply_custom_levels(pos, o["stop_pct"], o["target_pct"], portfolio=p, now=now)
+            if note:
+                pos.reasoning += f" Custom levels: {note}."
+        o["status"] = "filled"
+        o["filled_price"] = round(fill, 2)
+        o["filled_qty"] = qty
+        o["filled_ts"] = now.isoformat()
+        _journal(p, {
+            "ts": now.isoformat(), "action": "OWNER_ORDER_FILLED",
+            "ticker": tkr, "order_id": o["id"], "qty": qty,
+            "price": round(fill, 2), "quote": round(quote, 2),
+            "why": (f"Limit ₹{o['limit_price']:.2f} touched at ₹{quote:.2f} — "
+                    f"bought {qty} @ ₹{fill:.2f} (after the usual slippage, never "
+                    f"above the limit)." + (f" {note}." if note else "")),
+        })
 
 
 def process_open_orders(engine, now: datetime = None) -> list:
@@ -307,7 +329,14 @@ def process_open_orders(engine, now: datetime = None) -> list:
 
 
 def expire_day_orders(p, now: datetime = None) -> int:
-    """15:25 square-off moment: day validity ends — expire what's left."""
+    """15:25 square-off moment: day validity ends — expire what's left.
+    Row S12: under the mode lock, so a fill under way finishes first."""
+    from .modes import holding_mode_lock
+    with holding_mode_lock():
+        return _expire_locked(p, now)
+
+
+def _expire_locked(p, now: datetime = None) -> int:
     now = now or datetime.utcnow()
     n = 0
     for o in getattr(p, "pending_orders", []) or []:

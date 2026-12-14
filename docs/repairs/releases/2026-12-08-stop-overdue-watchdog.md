@@ -199,3 +199,17 @@ Mutation runs after round 2: 31 guards removed one at a time.
 - 30 fail a test (the rotation test was added for the one that first survived).
 - The remaining one is equivalent: it walks the amendment rows the small log already covers a second
   time, which ends on the same stop.
+
+## Deployment
+
+PR #253 was squash-merged on 9 Dec 2026 at 15:41 IST, on the owner's "ship S5 after X8 once all 12
+checks pass".
+- Before the merge: all twelve CI checks were green on 8c3dd5b, the live book's last save was
+  confirmed (15:37:03 IST, after the 15:35 marks), nothing was pending, the rotation was complete,
+  and the market was closed.
+- Main and deployed revision: 67672c74545f031bb1e7965f6804278ddd2d73e7.
+- `/healthz` at 15:42:47 IST: `build_commit` 67672c7, book save confirmed 15:42:28 IST, `write_error`
+  None, `db.book_doc` 11.57 MiB of 16.
+- Runtime proof still owed: a `STOP_OVERDUE` line (and its sale at the next in-session check) on the
+  live journal when a holding closes a session at or under its stop unsold.
+

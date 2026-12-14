@@ -1,6 +1,7 @@
 """Invalid manual inputs must not change cash, holdings, or closed trades."""
 
 import asyncio
+import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -11,8 +12,10 @@ from web.routes import positions as routes
 
 @pytest.fixture
 def book(monkeypatch):
+    # Row S12 (8 Dec): the real Portfolio carries its book lock (`_lock`);
+    # manual add and owner sales now take it, so the stand-in carries one too.
     portfolio = SimpleNamespace(cash=1000.0, positions={},
-                                decision_journal=[], save=Mock())
+                                decision_journal=[], save=Mock(), _lock=threading.RLock())
     monkeypatch.setattr(routes.auth, "current_user", lambda request: {"role": "owner"})
     monkeypatch.setattr(routes.state, "portfolio", lambda: portfolio)
     monkeypatch.setattr(routes.state, "cfg", lambda: SimpleNamespace(sector_map={}))
