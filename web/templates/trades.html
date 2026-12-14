@@ -37,7 +37,7 @@
         <b>{{ audit.summary.with_ca }}</b> with a corporate action between buy and sell;
         {% if audit.summary.needs_ca_record %}<span class="text-amber-800"><!-- trade_audit_needs_ca_marker -->{{ audit.summary.needs_ca_record }} look split but have NO corporate-action record reachable (not corrected on a guess — the 08:50 NSE fetch or a later tap supplies it);</span> {% endif %}
         {% if audit.summary.no_candle %}{{ audit.summary.no_candle }} with no candle served; {% endif %}
-        cash would change by <b>₹{{ audit.summary.cash_delta | inr }}</b> if every flagged row were corrected.
+        cash would change by <b>₹{{ audit.summary.cash_delta | inr }}</b> if every correctable row were corrected{% if audit.summary.held %} ({{ audit.summary.held }} held: no correction offered near a corporate action or for a holding that needs a hand fix){% endif %}.
         Checked {{ audit.summary.checked }} of {{ audit.summary.total }} rows in {{ audit.elapsed_s }} s.
       </p>
       {% endif %}
@@ -55,10 +55,11 @@
       <p class="text-sm text-red-700 mt-1">{{ audit_msg.error }}</p>
       {% endif %}
     </div>
-    {% if audit.summary and audit.summary.flagged_rows > audit.summary.needs_ca_record %}
+    {% if audit.summary and audit.summary.correctable %}
     <form method="post" action="/trades/correct" onsubmit="return confirm('Rewrite every flagged trade to the real candle prices and move cash by the net difference?');">
       <input type="hidden" name="all_flagged" value="1">
-      <button type="submit" class="text-xs font-semibold tracking-widest uppercase border border-ink px-3 py-2 hover:bg-ink hover:text-white" data-correct-all>Correct all {{ audit.summary.flagged_rows - audit.summary.needs_ca_record }} flagged</button>
+      <input type="hidden" name="ca_asof" value="{{ audit.ca_asof.day }}|{{ audit.ca_asof.preopen or '' }}">
+      <button type="submit" class="text-xs font-semibold tracking-widest uppercase border border-ink px-3 py-2 hover:bg-ink hover:text-white" data-correct-all>Correct all {{ audit.summary.correctable }} flagged</button>
     </form>
     {% endif %}
   </div>
@@ -93,6 +94,9 @@
           {% if r.ca_between %}<br><span class="text-[10px] text-amber-800" title="{{ r.ca_between | join('; ') }}">⚠ corporate action: {{ r.ca_between | join('; ') }}</span>{% endif %}
           {% if r.restate %}<br><span class="text-[10px] text-amber-900" data-audit-restate="{{ r.ticker }}"><!-- trade_audit_restate_marker -->↳ {{ r.restate.why }}</span>{% endif %}
           {% if r.rights_between %}<br><span class="text-[10px] text-ink-faint">rights issue {{ r.rights_between | join('; ') }} — price effect needs the issue price (DATA_NEEDED), not applied</span>{% endif %}
+          {% if r.ca_announced %}<br><span class="text-[10px] text-ink-faint" data-audit-announced="{{ r.ticker }}"><!-- trade_audit_announced_marker -->announced, not effective yet: {{ r.ca_announced | join('; ') }} — not applied by this audit; the ex-date adjuster applies a split or bonus from 09:15 on its ex-date, if the app runs within 5 sessions of it</span>{% endif %}
+          {% if r.rights_announced %}<br><span class="text-[10px] text-ink-faint" data-audit-rights-announced="{{ r.ticker }}">rights issue announced: {{ r.rights_announced | join('; ') }} — never applied automatically (its price effect needs the issue price)</span>{% endif %}
+          {% if r.correction_held %}<br><span class="text-[10px] text-amber-800" data-audit-held="{{ r.ticker }}"><!-- trade_audit_held_marker -->no correction offered: {{ r.correction_held }}</span>{% endif %}
           {% if r.needs_ca_record %}<br><span class="text-[10px] text-amber-800" data-audit-needs-ca="{{ r.ticker }}">needs the corporate-action record before any correction</span>{% endif %}
         </td>
         {% endif %}
@@ -120,6 +124,7 @@
           {% if r.flagged and r.corrected %}
           <form method="post" action="/trades/correct" onsubmit="return confirm('Rewrite {{ r.ticker }} to the real candle prices and move cash by ₹{{ r.delta_cash | inr }}?');">
             <input type="hidden" name="id" value="{{ r.id }}">
+            <input type="hidden" name="ca_asof" value="{{ audit.ca_asof.day }}|{{ audit.ca_asof.preopen or '' }}">
             <button type="submit" class="text-[10px] font-semibold tracking-widest uppercase border border-ink px-2 py-1 hover:bg-ink hover:text-white whitespace-nowrap" data-correct-one="{{ r.ticker }}">Correct</button>
           </form>
           {% endif %}

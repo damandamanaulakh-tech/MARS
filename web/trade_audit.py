@@ -26,7 +26,7 @@ import logging
 import os
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Callable, Optional
 from zoneinfo import ZoneInfo
 
@@ -157,6 +157,110 @@ def _with_factor(ca: list[dict]) -> list[dict]:
 # record is reachable (NSE fetch failed, committed file too old). A fit is a
 # HINT printed with DATA_NEEDED — never a ratio the correction moves cash on.
 COMMON_RATIOS = (2.0, 5.0, 10.0, 2.5, 4.0, 1.5, 3.0, 1.25, 20.0)
+
+
+def audit_day(now: Optional[datetime] = None) -> tuple:
+    """Row S36 (R10; owner's S7 answer "only the company's announced action,
+    effective on or before the audit day"): (the audit's IST day, the day
+    whose actions still wait for the open). Before 09:15 IST an action whose
+    ex-date is today is not yet in the market's price - the 09:20 ex-date
+    adjuster holds it back the same way (corporate_actions.OPEN_IST)."""
+    from trading.corporate_actions import OPEN_IST
+    ist = to_ist(now or datetime.utcnow())
+    day = ist.date().isoformat()
+    return day, (day if (ist.hour, ist.minute) < tuple(OPEN_IST) else None)
+
+
+def effective_actions(ca: list[dict], asof: tuple) -> tuple[list, list]:
+    """Row S36: (effective, announced). Only an action whose ex-date is on or
+    before the audit day counts - the market has adjusted for it and the
+    Upstox candles are back-adjusted for it. One still ahead (or today
+    before 09:15) is only announced: it never restates a holding, never
+    scales a candle, and is listed for the owner as pending."""
+    day, preopen = asof
+    effective, announced = [], []
+    for c in ca:
+        ex = c.get("ex_date") or ""
+        (announced if (ex > day or ex == preopen) else effective).append(c)
+    return effective, announced
+
+
+def not_yet_effective(keys, asof: tuple) -> list:
+    """The SYMBOL|ex_date keys whose ex-date has not come by `asof`."""
+    day, preopen = asof
+    out = []
+    for k in keys or []:
+        ex = str(k).split("|", 1)[-1]
+        if ex > day or ex == preopen:
+            out.append(str(k))
+    return out
+
+
+def _session_neighbours(day_iso: str) -> tuple:
+    """(previous, next) trading day around an ISO day (shared calendar)."""
+    from trading.calendars import is_trading_day
+    d = date.fromisoformat(day_iso)
+    prev, nxt = d - timedelta(days=1), d + timedelta(days=1)
+    for _ in range(31):
+        if is_trading_day(prev):
+            break
+        prev -= timedelta(days=1)
+    for _ in range(31):
+        if is_trading_day(nxt):
+            break
+        nxt += timedelta(days=1)
+    return prev.isoformat(), nxt.isoformat()
+
+
+def unsettled_dates(ex_dates, asof: tuple) -> list:
+    """Row S36 review (14 Dec): the ex-dates among `ex_dates` that fall on the
+    session before the audit day, the audit day or the session after. WHEN
+    Upstox back-adjusts its history around an ex-date is not measured (the
+    evening before, at the open, or later), so on those days the candle basis
+    of every earlier fill is uncertain: the audit judges nothing it would
+    correct for that name, and the ex-date adjuster handles the ex-date."""
+    prev, nxt = _session_neighbours(asof[0])
+    return sorted({str(ex) for ex in ex_dates or [] if prev <= str(ex) <= nxt})
+
+
+_EDGE_WHY = ("corporate action at the edge of today (ex {}) - when the candles are adjusted "
+             "for it is not measured, so nothing is corrected for this name until the "
+             "session after; the ex-date adjuster handles the ex-date")
+
+
+def audit_restated_early(journal) -> frozenset:
+    """Row S36 fix-round review (14 Dec): SYMBOL|ex_date keys that an owner audit
+    tap restated on an open holding BEFORE that ex-date (the fault this row
+    fixes), read from the journal's TRADE_PRICE_CORRECTED lines (their
+    corporate_action labels end "ex YYYY-MM-DD"). Only the journal still in the
+    book is read; older lines live in the archive."""
+    import re
+    out = set()
+    for e in journal or []:
+        if e.get("action") != "TRADE_PRICE_CORRECTED" or e.get("kind") != "open":
+            continue
+        try:
+            day = to_ist(datetime.fromisoformat(str(e.get("ts")))).date().isoformat()
+        except (TypeError, ValueError):
+            continue
+        sym = bare(str(e.get("ticker") or ""))
+        for label in e.get("corporate_action") or []:
+            m = re.search(r" ex (\d{4}-\d{2}-\d{2})\s*$", str(label))
+            if m and m.group(1) > day:
+                out.add(f"{sym}|{m.group(1)}")
+    return frozenset(out)
+
+
+def _hold_correction(row: dict, why: str, **detail) -> dict:
+    """Show the row, offer no correction (the Correct buttons skip it and the
+    apply step refuses it with `why`)."""
+    row.update(detail)
+    row["correction_held"] = why
+    row["corrected"] = None
+    row["corrected_force"] = None
+    row["delta_cash"] = 0.0
+    row["delta_net"] = 0.0
+    return row
 
 
 def ca_after(ca: list[dict], date_iso: str) -> list[dict]:
@@ -492,7 +596,8 @@ def _side_price(row: dict, stored: float, rewrite_ok: bool) -> float:
 def audit_trade(trade, fetch_daily: Callable, fetch_minute: Callable,
                 ca_rows: list, tol_pct: float = TOL_PCT_DEFAULT, cfg=None,
                 isin_note: str = "", daily: Optional[list] = "unset",
-                ca_complete: bool = True) -> dict:
+                ca_complete: bool = True, now: Optional[datetime] = None,
+                asof: Optional[tuple] = None) -> dict:
     """One ClosedTrade against its candles. `fetch_daily(ticker, from_iso,
     to_iso)` → [{date, open, high, low, close}] or None; `fetch_minute(ticker,
     date_iso, interval_min)` → [{ts, open, high, low, close}] or None.
@@ -505,7 +610,15 @@ def audit_trade(trade, fetch_daily: Callable, fetch_minute: Callable,
     # restated by an earlier tap) is not pending for it
     applied = set(getattr(t, "ca_applied", None) or [])
     ca = [c for c in parse_ca_rows(ca_rows) if f"{sym}|{c['ex_date']}" not in applied]
+    # Row S36: an action not yet effective scales no candle and restates nothing
+    asof = asof or audit_day(now)
     e_ist, x_ist = to_ist(t.entry_date), to_ist(t.exit_date)
+    # the edge watch counts EVERY split/bonus after the entry, already-applied ones
+    # included: on an ex-date the adjuster has normally restated the holding at
+    # 09:20, and the candle basis is just as uncertain (fix-round review, 14 Dec)
+    watch = [c["ex_date"] for c in _with_factor(parse_ca_rows(ca_rows))
+             if c["ex_date"] > e_ist.date().isoformat()]
+    ca, announced = effective_actions(ca, asof)
     if daily == "unset":
         daily = fetch_daily(t.ticker, (e_ist.date() - timedelta(days=7)).isoformat(),
                             (x_ist.date() + timedelta(days=1)).isoformat())
@@ -578,7 +691,7 @@ def audit_trade(trade, fetch_daily: Callable, fetch_minute: Callable,
         flags.append("CA_BETWEEN")
     rights = [ca_label(c) for c in between if c.get("kind") == "rights"]
     needs_record = bool(buy.get("needs_ca_record") or sell.get("needs_ca_record"))
-    return {
+    row = {
         "id": trade_id(t), "kind": "closed", "ticker": t.ticker, "qty": t.qty,
         "reason": t.reason, "mode": getattr(t, "mode", "") or "",
         "ca_applied_before": sorted(applied),
@@ -587,6 +700,7 @@ def audit_trade(trade, fetch_daily: Callable, fetch_minute: Callable,
         "no_candle": NO_CANDLE in (buy["flag"], sell["flag"]),
         "ca_between": [ca_label(c) for c in between],
         "rights_between": rights,
+        "ca_announced": [],         # a later action cannot touch a closed trade
         "restate": restate,
         "needs_ca_record": needs_record,
         "cost_evidence": dict(getattr(t, "cost_evidence", {}) or {}),
@@ -599,13 +713,19 @@ def audit_trade(trade, fetch_daily: Callable, fetch_minute: Callable,
         "delta_net": 0.0 if needs_record else delta,
         "delta_cash": 0.0 if needs_record else delta,
         "checked": True,
+        "ca_watch": watch,
     }
+    edge = unsettled_dates(watch, asof)
+    if edge:
+        _hold_correction(row, _EDGE_WHY.format(", ".join(edge)), ca_unsettled=edge)
+    return row
 
 
 def audit_position(pos, fetch_daily: Callable, fetch_minute: Callable,
                    ca_rows: list, tol_pct: float = TOL_PCT_DEFAULT, cfg=None,
                    isin_note: str = "", daily: Optional[list] = "unset",
-                   ca_complete: bool = True) -> dict:
+                   ca_complete: bool = True, now: Optional[datetime] = None,
+                   asof: Optional[tuple] = None, early_keys=frozenset()) -> dict:
     """An open position's entry. Cash was debited qty × entry at the open,
     so a corrected entry moves cash by qty × (stored − real)."""
     cfg = _cfg_costs(cfg)
@@ -615,7 +735,16 @@ def audit_position(pos, fetch_daily: Callable, fetch_minute: Callable,
     # an action the ex-date adjuster already absorbed is not pending: the
     # stored entry is on the post-split basis, like the candles
     ca = [c for c in parse_ca_rows(ca_rows) if f"{sym}|{c['ex_date']}" not in applied]
+    # Row S36: only actions effective by the audit day; a later one is shown
+    # as announced and left to the ex-date adjuster on its ex-date
+    asof = asof or audit_day(now)
     e_ist = to_ist(pos.entry_date)
+    # the edge watch counts EVERY split/bonus after the entry, already-applied ones
+    # included: on an ex-date the adjuster has normally restated the holding at
+    # 09:20, and the candle basis is just as uncertain (fix-round review, 14 Dec)
+    watch = [c["ex_date"] for c in _with_factor(parse_ca_rows(ca_rows))
+             if c["ex_date"] > e_ist.date().isoformat()]
+    ca, announced = effective_actions(ca, asof)
     if daily == "unset":
         daily = fetch_daily(pos.ticker, (e_ist.date() - timedelta(days=7)).isoformat(),
                             (e_ist.date() + timedelta(days=1)).isoformat())
@@ -642,10 +771,13 @@ def audit_position(pos, fetch_daily: Callable, fetch_minute: Callable,
         restate = {"ratio": ratio, "qty": new_qty, "entry": new_entry, "exit": None,
                    "frac_cash": frac_cash, "actions": [ca_label(c) for c in after],
                    "keys": [f"{sym}|{c['ex_date']}" for c in after],
-                   "why": (f"split/bonus after the buy, position never adjusted: "
-                           f"qty × {ratio:g} (= {new_qty}), entry ÷ {ratio:g}, "
-                           f"stop/target/peak ÷ {ratio:g} — the same restatement the "
-                           f"09:20 ex-date adjuster applies")}
+                   "why": ((f"{'consolidation' if ratio < 1 else 'split/bonus'} after the buy, "
+                            f"position never adjusted: qty × {ratio:g} (= {new_qty}), entry ÷ "
+                            f"{ratio:g}, stop/target/peak ÷ {ratio:g} — the same restatement the "
+                            f"09:20 ex-date adjuster applies")
+                           if new_qty >= 1 else
+                           (f"consolidation after the buy: qty × {ratio:g} would leave {new_qty} "
+                            f"shares - neither this audit nor the ex-date adjuster applies it"))}
         corrected = {"entry": new_entry, "exit": None, "gross": None, "costs": None,
                      "net": None, "qty": new_qty}
         delta_cash += frac_cash
@@ -654,7 +786,9 @@ def audit_position(pos, fetch_daily: Callable, fetch_minute: Callable,
     if restate is None:
         corrected_force = {**corrected, "entry": _side_price(buy, pos.entry_price, True)}
     needs_record = bool(buy.get("needs_ca_record"))
-    return {
+    from trading.corporate_actions import leaves_whole_share
+    later = [c for c in announced if c["ex_date"] > e_ist.date().isoformat()]
+    row = {
         "id": position_id(pos), "kind": "open", "ticker": pos.ticker, "qty": pos.qty,
         "reason": "OPEN", "mode": getattr(pos, "mode", "") or "",
         "buy": buy, "sell": None,
@@ -663,6 +797,12 @@ def audit_position(pos, fetch_daily: Callable, fetch_minute: Callable,
         "ca_between": [ca_label(c) for c in after],
         "rights_between": [ca_label(c) for c in ca if c.get("kind") == "rights"
                            and c["ex_date"] > e_ist.date().isoformat()],
+        # split / bonus / consolidation only; a rights issue is never applied
+        "ca_announced": [ca_label(c) + ("" if leaves_whole_share(pos, {"ratio": c["factor"]}) else
+                                        " (would leave less than one share: the adjuster "
+                                        "will not apply it - settle by hand)")
+                         for c in _with_factor(later)],
+        "rights_announced": [ca_label(c) for c in later if c.get("kind") == "rights"],
         "restate": restate,
         "needs_ca_record": needs_record,
         "stored_net": 0.0, "stored_entry": float(pos.entry_price), "stored_exit": None,
@@ -671,7 +811,28 @@ def audit_position(pos, fetch_daily: Callable, fetch_minute: Callable,
         "delta_net": 0.0,
         "delta_cash": 0.0 if needs_record else delta_cash,
         "checked": True,
+        "ca_watch": watch,
     }
+    # Row S36 review: a holding an earlier audit tap restated BEFORE its
+    # ex-date (the fault this row fixes) - shown, never corrected by the audit
+    # a key dated after the audit day cannot be the adjuster's work; a key an
+    # audit tap recorded before its ex-date (the journal says so) stays held after
+    # the ex-date too. A key dated today is the adjuster's own work from 09:15.
+    mine = [k for k in applied if str(k).startswith(f"{sym}|")]
+    early = sorted({k for k in mine if str(k).split("|", 1)[-1] > asof[0]}
+                   | {k for k in mine if k in early_keys})
+    edge = unsettled_dates(watch, asof)
+    if early:
+        _hold_correction(row, (f"restated before its ex-date ({', '.join(early)}) by an earlier "
+                               f"audit tap - the audit does not correct it; it needs a hand fix"),
+                         ca_restated_early=early)
+    elif edge:
+        _hold_correction(row, _EDGE_WHY.format(", ".join(edge)), ca_unsettled=edge)
+    elif restate is not None and restate["qty"] < 1:
+        _hold_correction(row, (f"the restatement would leave less than one share (qty x "
+                               f"{restate['ratio']:g} = {restate['qty']}) - the adjuster does not "
+                               f"apply it either; settle by hand (cash in lieu)"))
+    return row
 
 
 def unchecked_row(obj, kind: str) -> dict:
@@ -683,7 +844,8 @@ def unchecked_row(obj, kind: str) -> dict:
     return {"id": rid, "kind": kind, "ticker": obj.ticker, "qty": qty, "reason": reason,
             "mode": getattr(obj, "mode", "") or "", "buy": None, "sell": None,
             "flags": [], "flagged": False, "no_candle": False, "ca_between": [],
-            "rights_between": [], "restate": None, "needs_ca_record": False,
+            "rights_between": [], "ca_announced": [], "rights_announced": [], "ca_watch": [],
+            "restate": None, "needs_ca_record": False,
             "stored_net": float(getattr(obj, "net_pnl", 0.0) or 0.0),
             "stored_entry": float(obj.entry_price),
             "stored_exit": float(getattr(obj, "exit_price", 0.0)) if kind == "closed" else None,
@@ -832,6 +994,7 @@ def audit_all(portfolio, archived_rows: list, fetch_daily: Callable,
     budget = budget_s() if budget is None else float(budget)
     t0 = time.monotonic()
     started = (now or datetime.utcnow()).isoformat()
+    asof = audit_day(now)                    # row S36: one audit day for every row
 
     closed: list = []                       # (trade, pre_mars, archived, row id)
     live_ids = set()
@@ -907,6 +1070,7 @@ def audit_all(portfolio, archived_rows: list, fetch_daily: Callable,
         return _cached(key, lambda: _compact(fetch_minute(ticker, date_iso, interval)))
 
     journal = list(getattr(portfolio, "decision_journal", []) or [])
+    early_keys = audit_restated_early(journal)       # row S36: the old fault's footprint
     rows: list = []
     skipped = 0
     for t, pre, arch, rid in closed:
@@ -917,7 +1081,7 @@ def audit_all(portfolio, archived_rows: list, fetch_daily: Callable,
         else:
             r = audit_trade(t, fetch_daily, _mget, ca_for[t.ticker], tol_pct, cfg,
                             isin_for[t.ticker], daily=daily_for[t.ticker],
-                            ca_complete=complete_for[t.ticker])
+                            ca_complete=complete_for[t.ticker], asof=asof)
             if cut[0]:
                 r = unchecked_row(t, "closed")
                 skipped += 1
@@ -938,7 +1102,8 @@ def audit_all(portfolio, archived_rows: list, fetch_daily: Callable,
         else:
             r = audit_position(p, fetch_daily, _mget, ca_for[p.ticker], tol_pct, cfg,
                                isin_for[p.ticker], daily=daily_for[p.ticker],
-                               ca_complete=complete_for[p.ticker])
+                               ca_complete=complete_for[p.ticker], asof=asof,
+                               early_keys=early_keys)
             if cut[0]:
                 r = unchecked_row(p, "open")
                 skipped += 1
@@ -968,9 +1133,12 @@ def audit_all(portfolio, archived_rows: list, fetch_daily: Callable,
                     "no_candle": no_candle, "cash_delta": cash_delta,
                     "needs_ca_record": needs_record,
                     "flagged_rows": sum(1 for r in rows if r["flagged"]),
+                    "correctable": sum(1 for r in rows if r["flagged"] and r.get("corrected")),
+                    "held": sum(1 for r in rows if r.get("correction_held")),
                     "unchecked": skipped, "checked": len(rows) - skipped, "total": len(rows)},
         "budget_s": budget, "elapsed_s": round(time.monotonic() - t0, 2),
         "tol_pct": tol_pct, "tol_note": TOL_NOTE, "asof": started,
+        "ca_asof": {"day": asof[0], "preopen": asof[1]},
         "stopped": skipped > 0,
     }
 
@@ -1184,7 +1352,9 @@ def run_audit(portfolio, archived_rows: list, cfg=None, fetchers=None,
     (budget-stopped) result is recomputed on the next tap, the candle cache
     carrying what was already fetched. `busy()` True (a rotation holds the
     box) = a cached result or a "come back" note, never a fresh fetch."""
-    sig = book_signature(portfolio, archived_rows)
+    # row S36: a cached result is reused only on the same audit day (and the
+    # same side of 09:15): the next day's actions may have become effective
+    sig = (book_signature(portfolio, archived_rows), audit_day())
     now = time.monotonic()
     hit = _RESULT.get(sig)
     if hit and not force and now - hit[0] < CACHE_TTL_S and not hit[1].get("stopped"):
@@ -1303,11 +1473,26 @@ def apply_corrections(portfolio, result: dict, ids: list, cfg=None, side: str = 
         if not r["flagged"] and not force:
             refused.append({"id": rid, "why": "not flagged (force=1 to override)"})
             continue
+        if r.get("correction_held"):
+            refused.append({"id": rid, "why": r["correction_held"]})
+            continue
+        edge = unsettled_dates(r.get("ca_watch"), audit_day(now))
+        if edge:
+            # row S36 review: the audit read was on a calmer day than the tap
+            refused.append({"id": rid, "why": _EDGE_WHY.format(", ".join(edge))})
+            continue
         if r.get("needs_ca_record") or r.get("corrected") is None:
             refused.append({"id": rid, "why": "needs the corporate-action record first "
                                               "(never corrected on a guessed split)"})
             continue
         corr0 = r["corrected"] if r["flagged"] else (r.get("corrected_force") or r["corrected"])
+        early = not_yet_effective((r.get("restate") or {}).get("keys"), audit_day(now))
+        if early:
+            # row S36: never restate for an action whose ex-date has not come
+            refused.append({"id": rid, "why": (
+                f"corporate action not effective yet ({', '.join(early)}) - nothing "
+                f"changed; the ex-date adjuster restates it on its ex-date")})
+            continue
         if r["kind"] == "open":
             pos = pos_by_id.get(rid)
             if pos is None:
@@ -1343,6 +1528,11 @@ def apply_corrections(portfolio, result: dict, ids: list, cfg=None, side: str = 
                     body = apply_to_position(pos, ca)
                     total_credit += float(body["cash_credit"])
                     anchor_moved = anchor_moved or bool(body.get("val_target_restated"))
+                # row S36 review: the stored price series must be re-fetched on
+                # the new basis like an adjuster restatement (a half raw, half
+                # adjusted series reads as a -50% crash to the exit pass)
+                from trading.engine import CA_REFETCH_DUE
+                CA_REFETCH_DUE.add(pos.ticker)
                 delta_cash += total_credit
                 new = float(pos.entry_price)
             else:

@@ -133,3 +133,15 @@ A review of round 3 (14 Dec; two skeptics per finding) upheld one more: no test 
 server remembers a used state, so shrinking that memory below a state's 5-minute life would have gone
 unnoticed. A test now replays a copied cookie 299 s after a successful login and expects the refusal
 from that memory alone (15 of 15 mutations caught).
+
+## Deployment
+
+PR #256 was squash-merged on 14 Dec 2026 at 20:09 IST, on the owner's "ship S35 after S13 once all
+12 checks pass".
+- Before the merge: all twelve CI checks were green on 6767078, the live book's last save was
+  confirmed (18:24 IST; the market closed, nothing pending), and the rotation was complete.
+- Main and deployed revision: 8248fb4011388a471baf36561725096f0e205ace.
+- `/healthz` at 20:11:05 IST: `build_commit` 8248fb4, book save confirmed 20:10:45 IST, `write_error`
+  None, pending exports 0.
+- Runtime proof still owed: the owner's next Upstox Connect succeeds; a stale or replayed callback
+  reads a refusal notice and leaves the connection as it was.
