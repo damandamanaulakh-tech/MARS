@@ -113,6 +113,20 @@ def test_an_archived_restatement_writes_the_relabel_into_the_archive(book, monke
     assert docs[aid]["reason"] == RESTATED and docs[aid]["reason_before"] == "STOP_LOSS"
 
 
+def test_a_second_restatement_keeps_the_reason_it_was_sold_under(book, monkeypatch):
+    """A trade already relabelled (a first action restated) that a later
+    action restates again keeps STOP_LOSS as its booked reason."""
+    t = _trade(ticker="BLSE.NS", qty=100, entry=320.16, exit_=157.47, reason=RESTATED)
+    t.reason_before = "STOP_LOSS"
+    book.trades = [t]
+    _blse_fetchers(monkeypatch)
+    assert _q(_owner().post("/trades/correct", data={"id": ta.trade_id(t)},
+                            follow_redirects=False))["corrected"] == ["1"]
+    assert t.qty == 200 and t.reason == RESTATED and t.reason_before == "STOP_LOSS"
+    line = [e for e in book.decision_journal if e["action"] == "TRADE_PRICE_CORRECTED"][-1]
+    assert line["reason_before"] == "STOP_LOSS"
+
+
 def test_a_plain_price_correction_keeps_its_reason(book, monkeypatch):
     t = _trade(entry=250.0, reason="TAKE_PROFIT")        # no corporate action: a fill fix
     book.trades = [t]
@@ -202,7 +216,8 @@ def test_the_start_up_step_relabels_a_trade_restated_before_s6():
     old_id = "BLSE.NS|2026-10-01T04:05:00|2026-10-07T05:00:00|6212|STOP_LOSS"
     book_ = _Book([blse])
     cash, prices = book_.cash, (blse.entry_price, blse.exit_price, blse.qty, blse.net_pnl)
-    out = ta.relabel_restated_trades(book_, [_correction_line(blse, old_id=old_id)], None)
+    corrected = _correction_line(blse, old_id=old_id)      # written by the tap in October
+    out = ta.relabel_restated_trades(book_, [corrected], None)
     assert [x["ticker"] for x in out["relabelled"]] == ["BLSE.NS"] and out["live_changed"]
     assert blse.reason == RESTATED and blse.reason_before == "STOP_LOSS"
     assert (blse.entry_price, blse.exit_price, blse.qty, blse.net_pnl) == prices
@@ -210,8 +225,9 @@ def test_the_start_up_step_relabels_a_trade_restated_before_s6():
     line = book_.decision_journal[-1]
     assert line["action"] == ta.RELABEL_ACTION and line["reason_before"] == "STOP_LOSS"
     assert line["new_id"] == ta.trade_id(blse) and line["id"].endswith("|STOP_LOSS")
-    # a second run finds it already relabelled and writes nothing
-    again = ta.relabel_restated_trades(book_, [_correction_line(blse, old_id=old_id)], None)
+    # a second run (the same October line; the trade's id has moved with its
+    # reason) finds it already relabelled and writes nothing
+    again = ta.relabel_restated_trades(book_, [corrected], None)
     assert again["already"] and not again["relabelled"] and len(book_.decision_journal) == 1
 
 
