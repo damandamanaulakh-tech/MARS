@@ -125,3 +125,15 @@ findings and the critic added two; all are fixed (29 mutations, each caught):
    consolidation as one, and for a sub-share one says neither the audit nor the adjuster applies it.
 5. Tests now pin that each Correct form carries the page's audit day, and that a tap from a page read
    on the same audit day corrects.
+
+## Deployment
+
+PR #257 was squash-merged on 14 Dec 2026 at 23:29 IST, on the owner's "ship S36 after S35 once all
+12 checks pass".
+- Before the merge: all twelve CI checks were green on d61391c, the live book's last save was
+  confirmed (the market closed, nothing pending), and the rotation was complete.
+- Main and deployed revision: f1457d94de31566072a7d2f4d31e591cb036f13d.
+- `/healthz` at 23:30:56 IST: `build_commit` f1457d9, book save confirmed 23:30:45 IST, `write_error`
+  None, pending exports 0.
+- Runtime proof still owed: the owner's next trade audit lists an action announced for a later day as
+  announced, and a Correct tap near an ex-date reads a refusal and changes nothing.
