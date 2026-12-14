@@ -240,7 +240,7 @@
           <div class="font-mono">p = (wins + {{ eng.measured_kelly.prior_trades | int }} × {{ eng.measured_kelly.prior_win_rate }}) / (n + {{ eng.measured_kelly.prior_trades | int }}) · b = mean win / |mean loss| · f = p − (1 − p)/b</div>
           <div class="font-mono">applied cap = max(0, f) × m × min(1, n / {{ eng.measured_kelly.full_confidence }}) · returns clipped ±{{ eng.measured_kelly.clip_pct }}% · f ≤ 0 → {% if eng.measured_kelly.vetoes %}block new scan entries{% else %}cap every new scan entry at the minimum ticket{% endif %}</div>
           {% if eng.measured_kelly.reading %}
-          <div class="mt-2">Live reading: <strong>{{ eng.measured_kelly.reading.status }}</strong> on {{ eng.measured_kelly.reading.usable }} usable exits ({{ eng.measured_kelly.reading.excluded }} owner/portfolio exits excluded{% if eng.measured_kelly.reading.other_category %}, {{ eng.measured_kelly.reading.other_category }} other-category{% endif %}) — {{ eng.measured_kelly.reading.note }}</div>
+          <div class="mt-2">Live reading: <strong>{{ eng.measured_kelly.reading.status }}</strong> on {{ eng.measured_kelly.reading.usable }} usable exits ({{ eng.measured_kelly.reading.excluded }} owner, portfolio or split/bonus-restated exits excluded{% if eng.measured_kelly.reading.other_category %}, {{ eng.measured_kelly.reading.other_category }} other-category{% endif %}) — {{ eng.measured_kelly.reading.note }}</div>
           {% else %}<div class="mt-2 text-amber-700">Live reading unavailable (see /risk).</div>{% endif %}
         </div>
       </div>

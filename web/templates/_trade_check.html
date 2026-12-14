@@ -73,7 +73,7 @@
       <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <b class="text-sm">{{ r.ticker }}</b>
         <span class="whitespace-nowrap text-ink-soft">sold {{ r.exit_date }} IST</span>
-        <span class="text-ink-soft">{{ r.reason[:60] }}</span>
+        <span class="text-ink-soft">{{ r.reason[:60] }}{% if r.booked_reason and r.booked_reason != r.reason %} <span data-exit-rule-booked>(sold as {{ r.booked_reason[:40] }})</span>{% endif %}</span>
         <b class="whitespace-nowrap {% if r.verdict == 'NOT MET' %}text-red-700{% elif r.verdict == 'CHECK' %}text-amber-800{% endif %}">{{ r.verdict }}</b>
       </div>
       <p class="mt-1">{{ r.why }}</p>

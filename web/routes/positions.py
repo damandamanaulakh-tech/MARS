@@ -589,6 +589,7 @@ def trades_view(request: Request):
             "net_pnl": t.net_pnl,
             "net_pct": net_pct,
             "reason": t.reason,
+            "reason_before": getattr(t, "reason_before", "") or "",
             "sector": t.sector,
             "pre_mars": t in archived_rows,
             "segment": segment_label(t),

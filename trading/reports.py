@@ -78,6 +78,9 @@ def write_trades_csv(portfolio: Portfolio, archived=()) -> str:
             "entry_price", "exit_price", "gross_pnl", "costs",
             "net_pnl", "net_pct", "hold_days", "reason", "sector",
             "entry_score", "reasoning", "entry_notes", "tags",
+            # row S6: the reason a trade was sold under, when it was later
+            # restated for a split/bonus (reason = CORPORATE_ACTION_RESTATED)
+            "reason_before",
         ])
         for t in older + list(portfolio.trades):
             net_pct = (t.exit_price / t.entry_price - 1) * 100 if t.entry_price else 0
@@ -92,6 +95,7 @@ def write_trades_csv(portfolio: Portfolio, archived=()) -> str:
                 f"{t.entry_score:.2f}", t.reasoning,
                 getattr(t, "entry_notes", "") or "",
                 ",".join(getattr(t, "tags", []) or []),
+                getattr(t, "reason_before", "") or "",
             ])
     return path
 

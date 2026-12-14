@@ -302,6 +302,18 @@ def start_if_enabled() -> None:
                        run_date=startup_catchup_run_date(ist, _td(seconds=300)),
                        id="valuation_catchup")
 
+    if daily:
+        # Row S6 (owner "OK", 14 Dec 2026): trades the audit restated for a
+        # split/bonus before S6 read CORPORATE_ACTION_RESTATED. One time,
+        # after the boot catch-up's start; it reads the archived journal, so
+        # it never runs inside start-up (a slow start-up fails the health
+        # check). Not a catch-up: SB_DISABLE_CATCHUP does not switch it off.
+        from datetime import timedelta as _td
+        _SCHED.add_job(restated_reason_relabel, "date",
+                       run_date=startup_catchup_run_date(
+                           ist, _td(seconds=RESTATED_RELABEL_DELAY_S)),
+                       id="restated_reason_relabel")
+
     if os.environ.get("SB_SCHEDULER_NO_START") == "1":
         # TEST-ONLY (2026-10-22). The web test suite boots the app, and the
         # app used to START this scheduler inside the test process: a CI run
@@ -1459,6 +1471,67 @@ def _valuation_precompute_job() -> None:
     if not is_trading_day():
         return
     run_valuation_precompute("16:50")
+
+
+# Row S6 one-time start-up step (see restated_reason_relabel).
+RESTATED_RELABEL_MARKER = "restated_reason_2026_12_15"
+RESTATED_RELABEL_DELAY_S = 240        # after the boot catch-up (120 s) has begun
+RESTATED_RELABEL_RETRY_S = 600        # a scan holds the book: try again later
+RESTATED_RELABEL_TRIES = 6
+
+
+def restated_reason_relabel(attempt: int = 1) -> dict:
+    """Row S6 (owner "OK", 14 Dec 2026): every closed trade the owner's audit
+    tap restated for a split/bonus before S6 reads CORPORATE_ACTION_RESTATED,
+    its booked reason kept (web/trade_audit.relabel_restated_trades). ONE
+    TIME: the marker is stored only when the archived journal was read, every
+    relabel landed and the book save (if the book changed) was confirmed;
+    otherwise it runs again at the next start-up. A scan holding the book
+    makes it wait 10 minutes (6 tries). No price, quantity, P&L or cash
+    moves."""
+    from datetime import datetime as _dt
+
+    from trading.engine import _CA_LOCK
+    from trading.modes import MODE_LOCK_WAIT_S, ModeBusy, holding_mode_lock
+
+    from . import db, state, trade_audit
+    if not db.is_connected():
+        return {"status": "no_database"}
+    if db.load_settings(doc_id="migrations").get(RESTATED_RELABEL_MARKER):
+        return {"status": "done_before"}
+    try:
+        archived = db.find_journal_archive_lines("TRADE_PRICE_CORRECTED")
+    except Exception as exc:                            # noqa: BLE001
+        log.warning("row S6 relabel: archived journal not read (%s) - retried at "
+                    "the next start-up", type(exc).__name__)
+        return {"status": "archive_unread"}
+    p = state.portfolio()
+    try:
+        with trade_audit.APPLY_LOCK:
+            with holding_mode_lock(timeout=MODE_LOCK_WAIT_S), _CA_LOCK:
+                out = trade_audit.relabel_restated_trades(
+                    p, list(archived) + list(p.decision_journal or []),
+                    db.relabel_archived_trade, now=_dt.utcnow())
+                saved = True
+                if out["relabelled"]:
+                    saved = bool(p.save())
+    except ModeBusy:
+        if attempt < RESTATED_RELABEL_TRIES and _SCHED is not None:
+            from datetime import timedelta as _td
+            from pytz import timezone
+            _SCHED.add_job(restated_reason_relabel, "date", kwargs={"attempt": attempt + 1},
+                           run_date=startup_catchup_run_date(
+                               timezone("Asia/Kolkata"), _td(seconds=RESTATED_RELABEL_RETRY_S)),
+                           id="restated_reason_relabel", replace_existing=True)
+        return {"status": "busy", "attempt": attempt}
+    if out["failed"] or not saved:
+        log.warning("row S6 relabel: %d failed, book saved=%s - retried at the next "
+                    "start-up", len(out["failed"]), saved)
+        return {"status": "incomplete", **out}
+    db.save_settings({RESTATED_RELABEL_MARKER: True}, doc_id="migrations")
+    log.info("row S6 relabel: %d relabelled, %d already, %d not found (of %d lines)",
+             len(out["relabelled"]), len(out["already"]), len(out["missing"]), out["lines"])
+    return {"status": "done", **out}
 
 
 def valuation_catchup_if_stale(where: str = "catchup", now_ist=None) -> bool:

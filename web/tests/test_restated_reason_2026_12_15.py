@@ -1,0 +1,405 @@
+"""Row S6 (owner "OK", 14 Dec 2026): a trade restated for a split/bonus reads
+CORPORATE_ACTION_RESTATED, keeps the reason it was sold under, and leaves the
+strategy statistics (measured Kelly).
+
+The owner's own book showed it: BLSE read STOP_LOSS at +1.86% (12,424 shares,
+159.65 -> 162.62) once the audit tap had restated it for its 06-Oct-2026 split
+- a stop-loss that made money, because the stop fired on the unadjusted price.
+
+Each test fails on the build before S6:
+- the Correct tap restated a closed trade's prices and kept STOP_LOSS, so the
+  measured-Kelly sample counted a stop-loss verdict the strategy never made;
+- the archived-row update could not write the reason at all;
+- nothing relabelled a trade restated before this build (BLSE);
+- the exit-rule check read a restated label as "not one of the engine's exit
+  rules" (NOT MET) instead of judging the rule the trade was sold under;
+- Closed Trades, the trade check and the CSV could not show the booked reason.
+"""
+from __future__ import annotations
+
+import csv
+from datetime import datetime
+
+import pytest
+
+from trading import measured_kelly as mk
+from trading.paper import ClosedTrade
+from trading.reports import write_trades_csv
+from web import db, exit_rule_check as erc, scheduler, state, trade_audit as ta
+from web.tests.test_trade_audit_fixes_2026_10_21 import (
+    BLSE_CA, _blse_daily, _fake_archive, _minute, _owner, _plain_daily, _q, _trade, book,  # noqa: F401
+)
+
+RESTATED = "CORPORATE_ACTION_RESTATED"
+SPLIT_LABEL = ["Face value split 10 -> 5, ex 2026-10-06 (x2)"]
+
+
+@pytest.fixture(autouse=True)
+def _clean():
+    ta.clear_caches()
+    yield
+    ta.clear_caches()
+
+
+def _blse_fetchers(monkeypatch, mins=None):
+    mins = mins or {}
+    monkeypatch.setattr(ta, "upstox_fetchers", lambda: (
+        lambda *a: _blse_daily(), lambda tk, d, i: mins.get(d) if i == 1 else None,
+        lambda s: BLSE_CA if s == "BLSE" else [], lambda tk: ""))
+
+
+def _restated_blse():
+    """The owner's BLSE row as it reads today: restated, still STOP_LOSS."""
+    gross = (162.62 - 159.65) * 12424
+    return ClosedTrade(ticker="BLSE.NS", qty=12424, entry_date=datetime(2026, 10, 1, 4, 5),
+                       exit_date=datetime(2026, 10, 7, 5, 0), entry_price=159.65,
+                       exit_price=162.62, gross_pnl=gross, costs=900.0, net_pnl=gross - 900.0,
+                       reason="STOP_LOSS", sector="Capital Goods", entry_score=70.0,
+                       reasoning="fixture", mode="nifty200_momentum",
+                       ca_applied=["BLSE|2026-10-06"])
+
+
+def _correction_line(t, old_id=None, where="book", corporate_action=SPLIT_LABEL, kind="closed"):
+    return {"ts": "2026-10-21T10:00:00", "action": "TRADE_PRICE_CORRECTED",
+            "id": old_id or ta.trade_id(t), "new_id": ta.trade_id(t), "ticker": t.ticker,
+            "kind": kind, "where": where, "corporate_action": corporate_action}
+
+
+class _Book:
+    def __init__(self, trades=()):
+        self.trades, self.positions = list(trades), {}
+        self.cash, self.decision_journal = 1_000_000.0, []
+
+
+# ------------------------------------------------------- the Correct tap --
+def test_a_closed_restatement_reads_restated_and_keeps_the_booked_reason(book, monkeypatch):
+    t = _trade(ticker="BLSE.NS", qty=100, entry=320.16, exit_=157.47, reason="STOP_LOSS")
+    book.trades = [t]
+    _blse_fetchers(monkeypatch)
+    old_id = ta.trade_id(t)
+    c = _owner()
+    assert _q(c.post("/trades/correct", data={"id": old_id}, follow_redirects=False))[
+        "corrected"] == ["1"]
+    assert t.qty == 200 and abs(t.entry_price - 160.08) < 1e-6
+    assert t.reason == RESTATED and t.reason_before == "STOP_LOSS"
+    assert mk.classify(t.reason) == "excluded"
+    line = [e for e in book.decision_journal if e["action"] == "TRADE_PRICE_CORRECTED"][-1]
+    assert line["reason_before"] == "STOP_LOSS" and line["reason_after"] == RESTATED
+    assert RESTATED in line["why"] and "STOP_LOSS" in line["why"]
+    # the id moved with qty AND reason, the journal names the new one, a re-tap is refused
+    assert line["new_id"] == ta.trade_id(t) != old_id and ta.trade_id(t).endswith(RESTATED)
+    q = _q(c.post("/trades/correct", data={"id": ta.trade_id(t)}, follow_redirects=False))
+    assert q["corrected"] == ["0"] and "already corrected" in q["refused"][0]
+
+
+def test_an_archived_restatement_writes_the_relabel_into_the_archive(book, monkeypatch):
+    t = _trade(ticker="BLSE.NS", qty=100, entry=320.16, exit_=157.47, reason="STOP_LOSS")
+    aid = db._trade_key(t.to_dict())
+    docs = {aid: {**t.to_dict(), "_id": aid, "pre_mars": False}}
+    calls = _fake_archive(monkeypatch, docs)
+    _blse_fetchers(monkeypatch, {"2026-10-01": _minute("2026-10-01", {"09:35": 160.5}),
+                                 "2026-10-07": _minute("2026-10-07", {"10:30": 157.6})})
+    c = _owner()
+    assert _q(c.post("/trades/correct", data={"id": aid}, follow_redirects=False))[
+        "corrected"] == ["1"]
+    rid, fields = calls[-1]
+    assert rid == aid and fields["reason"] == RESTATED and fields["reason_before"] == "STOP_LOSS"
+    # the archive keeps its id; the re-read row shows the relabel
+    res = ta.run_audit(book, list(docs.values()), cfg=state.cfg())
+    row = next(r for r in res["rows"] if r["ticker"] == "BLSE.NS")
+    assert row["id"] == aid and row["reason"] == RESTATED and row["reason_before"] == "STOP_LOSS"
+    # a forced re-price of the restated row never relabels the booked reason away
+    c.post("/trades/correct", data={"id": aid, "force": "1"}, follow_redirects=False)
+    assert docs[aid]["reason"] == RESTATED and docs[aid]["reason_before"] == "STOP_LOSS"
+
+
+def test_a_plain_price_correction_keeps_its_reason(book, monkeypatch):
+    t = _trade(entry=250.0, reason="TAKE_PROFIT")        # no corporate action: a fill fix
+    book.trades = [t]
+    monkeypatch.setattr(ta, "upstox_fetchers", lambda: (
+        lambda *a: _plain_daily(), lambda *a: None, lambda s: [], lambda tk: ""))
+    c = _owner()
+    assert _q(c.post("/trades/correct", data={"id": ta.trade_id(t)},
+                     follow_redirects=False))["corrected"] == ["1"]
+    assert t.reason == "TAKE_PROFIT" and t.reason_before == ""
+    line = [e for e in book.decision_journal if e["action"] == "TRADE_PRICE_CORRECTED"][-1]
+    assert "reason_before" not in line and RESTATED not in line["why"]
+
+
+def test_the_archive_update_writes_only_the_restated_reason(monkeypatch):
+    seen = []
+
+    class _Trades:
+        def update_one(self, flt, upd):
+            seen.append((flt, upd))
+            return type("R", (), {"matched_count": 1})()
+
+    monkeypatch.setattr(db, "_CONNECTED", True)
+    monkeypatch.setattr(db, "_DB", type("D", (), {"trades": _Trades()})())
+    assert db.update_trade_prices("k", {"reason": RESTATED, "reason_before": "STOP_LOSS",
+                                        "qty": 200})
+    assert seen[-1][1]["$set"] == {"qty": 200, "reason": RESTATED, "reason_before": "STOP_LOSS"}
+    # any other reason is never written through this helper
+    assert db.update_trade_prices("k", {"reason": "TAKE_PROFIT", "qty": 300})
+    assert seen[-1][1]["$set"] == {"qty": 300}
+
+
+# ------------------------------------------------- the strategy record --
+def test_a_restated_trade_leaves_the_measured_kelly_sample():
+    loss = _trade(ticker="A.NS", entry=100.0, exit_=95.0, reason="STOP_LOSS")
+    loss.mode = "nifty200_momentum"
+    blse = _restated_blse()
+    before = mk.measure([loss, blse], category="nifty200_momentum")
+    blse.reason, blse.reason_before = RESTATED, "STOP_LOSS"
+    after = mk.measure([loss, blse], category="nifty200_momentum")
+    assert (before.usable, before.excluded) == (2, 0)
+    assert (after.usable, after.excluded) == (1, 1)
+    assert RESTATED in mk.EXCLUDED_REASONS
+
+
+def test_the_booked_reason_survives_a_save_and_an_old_record_reads_blank():
+    t = _restated_blse()
+    t.reason, t.reason_before = RESTATED, "STOP_LOSS"
+    back = ClosedTrade.from_dict(t.to_dict())
+    assert back.reason == RESTATED and back.reason_before == "STOP_LOSS"
+    old = t.to_dict()
+    old.pop("reason_before")
+    assert ClosedTrade.from_dict(old).reason_before == ""
+
+
+# ------------------------------------------------- the exit-rule check --
+def _with_stop_evidence(t, value, level):
+    t.trade_evidence = {"exit": {"gates": {"stop": {"state": "passed", "value": value,
+                                                     "threshold": level}},
+                                 "protection": {"stop": level}, "fill": {},
+                                 "quote": {"source": "upstox"}}}
+    return t
+
+
+def test_the_exit_check_judges_the_rule_the_trade_was_sold_under():
+    t = _with_stop_evidence(_restated_blse(), 150.0, 152.0)
+    t.reason, t.reason_before = RESTATED, "STOP_LOSS"
+    r = erc.check_trade(t)
+    assert r["verdict"] != erc.NOT_MET and r["gate"] == "stop"
+    assert r["reason"] == RESTATED and r["booked_reason"] == "STOP_LOSS"
+    assert any("Relabelled" in n and "STOP_LOSS" in n for n in r["notes"])
+    # the same record sold above its stop is still caught, under its booked rule
+    bad = _with_stop_evidence(_restated_blse(), 160.0, 152.0)
+    bad.reason, bad.reason_before = RESTATED, "STOP_LOSS"
+    assert erc.check_trade(bad)["verdict"] == erc.NOT_MET
+
+
+def test_a_restated_label_with_no_booked_reason_is_a_check_not_a_fault():
+    t = _with_stop_evidence(_restated_blse(), 150.0, 152.0)
+    t.reason = RESTATED
+    r = erc.check_trade(t)
+    assert r["verdict"] == erc.CHECK and "not kept" in r["why"]
+
+
+# ------------------------------------------- the one-time relabel step --
+def test_the_start_up_step_relabels_a_trade_restated_before_s6():
+    blse = _restated_blse()
+    old_id = "BLSE.NS|2026-10-01T04:05:00|2026-10-07T05:00:00|6212|STOP_LOSS"
+    book_ = _Book([blse])
+    cash, prices = book_.cash, (blse.entry_price, blse.exit_price, blse.qty, blse.net_pnl)
+    out = ta.relabel_restated_trades(book_, [_correction_line(blse, old_id=old_id)], None)
+    assert [x["ticker"] for x in out["relabelled"]] == ["BLSE.NS"] and out["live_changed"]
+    assert blse.reason == RESTATED and blse.reason_before == "STOP_LOSS"
+    assert (blse.entry_price, blse.exit_price, blse.qty, blse.net_pnl) == prices
+    assert book_.cash == cash
+    line = book_.decision_journal[-1]
+    assert line["action"] == ta.RELABEL_ACTION and line["reason_before"] == "STOP_LOSS"
+    assert line["new_id"] == ta.trade_id(blse) and line["id"].endswith("|STOP_LOSS")
+    # a second run finds it already relabelled and writes nothing
+    again = ta.relabel_restated_trades(book_, [_correction_line(blse, old_id=old_id)], None)
+    assert again["already"] and not again["relabelled"] and len(book_.decision_journal) == 1
+
+
+def test_the_start_up_step_never_relabels_a_trade_the_journal_does_not_name():
+    absorbed = _restated_blse()            # split absorbed while held: a real stop
+    fixed = _trade(ticker="FIX.NS", reason="STOP_LOSS")
+    opened = _trade(ticker="OPN.NS", reason="STOP_LOSS")
+    book_ = _Book([absorbed, fixed, opened])
+    lines = [_correction_line(fixed, corporate_action=None),        # a plain price fix
+             _correction_line(opened, kind="open")]                # an open-position line
+    out = ta.relabel_restated_trades(book_, lines, None)
+    assert out["lines"] == 0 and not out["relabelled"]
+    assert [t.reason for t in book_.trades] == ["STOP_LOSS"] * 3
+
+
+def test_the_start_up_step_relabels_an_archived_row_and_reports_failures():
+    a = _trade(ticker="ARC.NS", reason="STOP_LOSS")
+    b = _trade(ticker="BAD.NS", reason="TRAILING_STOP")
+    gone = _trade(ticker="GONE.NS", reason="STOP_LOSS")
+    asked = []
+
+    def relabel(key):
+        asked.append(key)
+        if key.startswith("BAD.NS"):
+            raise RuntimeError("archive down")
+        if key.startswith("ARC.NS"):
+            return {"state": "relabelled", "reason_before": "STOP_LOSS"}
+        return {"state": "missing", "reason_before": ""}
+
+    book_ = _Book([])
+    lines = [_correction_line(a, where="archive"), _correction_line(b, where="archive"),
+             _correction_line(gone)]
+    lines.append(dict(lines[0]))                         # the same line, RAM and archive
+    out = ta.relabel_restated_trades(book_, lines, relabel)
+    assert [x["ticker"] for x in out["relabelled"]] == ["ARC.NS"]
+    assert [x["ticker"] for x in out["failed"]] == ["BAD.NS"]
+    assert [x["ticker"] for x in out["missing"]] == ["GONE.NS"]
+    assert asked.count(ta.trade_id(a)) == 1 and not out["live_changed"]
+    arc = [e for e in book_.decision_journal if e["ticker"] == "ARC.NS"]
+    assert len(arc) == 1 and arc[0]["where"] == "archive" and arc[0]["id"] == ta.trade_id(a)
+
+
+def test_a_relabelled_trade_is_still_refused_as_already_corrected(book, monkeypatch):
+    t = _trade(ticker="BLSE.NS", qty=200, entry=160.08, exit_=157.47, reason="STOP_LOSS")
+    t.ca_applied = ["BLSE|2026-10-06"]
+    book.trades = [t]
+    ta.relabel_restated_trades(book, [_correction_line(t)], None)
+    assert t.reason == RESTATED
+    _blse_fetchers(monkeypatch)
+    q = _q(_owner().post("/trades/correct", data={"id": ta.trade_id(t)},
+                         follow_redirects=False))
+    assert q["corrected"] == ["0"] and "already corrected" in q["refused"][0]
+
+
+class _Settings:
+    def __init__(self, stored=None):
+        self.stored = dict(stored or {})
+
+    def load(self, doc_id="default"):
+        return dict(self.stored) if doc_id == "migrations" else {}
+
+    def save(self, values, doc_id="default"):
+        assert doc_id == "migrations"
+        self.stored.update(values)
+
+
+def _wire(monkeypatch, book_, settings, archive=(), save_ok=True, archive_error=None):
+    monkeypatch.setattr(db, "is_connected", lambda: True)
+    monkeypatch.setattr(db, "load_settings", settings.load)
+    monkeypatch.setattr(db, "save_settings", settings.save)
+
+    def find(action, limit=500, max_time_ms=30000):
+        assert action == "TRADE_PRICE_CORRECTED"
+        if archive_error:
+            raise archive_error
+        return list(archive)
+    monkeypatch.setattr(db, "find_journal_archive_lines", find)
+    monkeypatch.setattr(db, "relabel_archived_trade",
+                        lambda key: {"state": "missing", "reason_before": ""})
+    monkeypatch.setattr(state, "portfolio", lambda: book_)
+    book_.save = lambda: save_ok
+
+
+def test_the_start_up_job_stores_its_marker_only_after_the_relabel_is_saved(monkeypatch):
+    blse = _restated_blse()
+    book_ = _Book([blse])
+    settings = _Settings()
+    _wire(monkeypatch, book_, settings, archive=[_correction_line(blse)])
+    res = scheduler.restated_reason_relabel()
+    assert res["status"] == "done" and blse.reason == RESTATED
+    assert settings.stored == {scheduler.RESTATED_RELABEL_MARKER: True}
+    assert scheduler.restated_reason_relabel()["status"] == "done_before"
+
+
+@pytest.mark.parametrize("case", ["archive_unread", "save_refused"])
+def test_the_start_up_job_retries_when_it_could_not_finish(monkeypatch, case):
+    blse = _restated_blse()
+    book_ = _Book([blse])
+    settings = _Settings()
+    _wire(monkeypatch, book_, settings, archive=[_correction_line(blse)],
+          save_ok=(case != "save_refused"),
+          archive_error=RuntimeError("timeout") if case == "archive_unread" else None)
+    res = scheduler.restated_reason_relabel()
+    assert res["status"] == ("archive_unread" if case == "archive_unread" else "incomplete")
+    assert settings.stored == {}
+    if case == "archive_unread":
+        assert blse.reason == "STOP_LOSS" and book_.decision_journal == []
+
+
+def test_the_start_up_job_reads_the_in_memory_journal_too(monkeypatch):
+    blse = _restated_blse()
+    book_ = _Book([blse])
+    book_.decision_journal.append(_correction_line(blse))
+    settings = _Settings()
+    _wire(monkeypatch, book_, settings, archive=[])
+    assert scheduler.restated_reason_relabel()["status"] == "done"
+    assert blse.reason == RESTATED
+
+
+def test_the_start_up_job_is_scheduled_after_start_up_not_inside_it(monkeypatch):
+    monkeypatch.setenv("DAILY_SCHEDULER", "1")
+    monkeypatch.delenv("INTRADAY_SCHEDULER", raising=False)
+    monkeypatch.setenv("SB_SCHEDULER_NO_START", "1")
+    monkeypatch.setattr(scheduler, "_SCHED", None)
+    scheduler.start_if_enabled()
+    job = scheduler._SCHED.get_job("restated_reason_relabel")
+    assert job is not None and job.func is scheduler.restated_reason_relabel
+    run = job.trigger.run_date
+    assert run.tzinfo is not None
+    from datetime import datetime as _dt
+    ahead = (run - _dt.now(run.tzinfo)).total_seconds()
+    assert 200 < ahead <= scheduler.RESTATED_RELABEL_DELAY_S + 5
+
+
+# ----------------------------------------------------------- the screens --
+def test_closed_trades_and_the_csv_show_the_booked_reason(book, tmp_path):
+    blse = _restated_blse()
+    blse.reason, blse.reason_before = RESTATED, "STOP_LOSS"
+    book.trades = [blse]
+    page = _owner().get("/trades").text
+    assert RESTATED in page and "data-trade-reason-before" in page and "sold as STOP_LOSS" in page
+    book.cfg = state.cfg()
+    rows = list(csv.reader(open(write_trades_csv(book))))
+    assert rows[0][-1] == "reason_before"
+    assert rows[1][rows[0].index("reason")] == RESTATED and rows[1][-1] == "STOP_LOSS"
+
+
+def test_the_trade_check_names_the_reason_it_was_sold_under(book):
+    blse = _with_stop_evidence(_restated_blse(), 150.0, 152.0)
+    blse.reason, blse.reason_before = RESTATED, "STOP_LOSS"
+    book.trades = [blse]
+    page = _owner().get("/trades?check=1").text
+    assert 'data-exit-rule-flag="BLSE.NS"' in page and "data-exit-rule-booked" in page
+    assert "(sold as STOP_LOSS)" in page
+
+
+# ------------------------------------------------- the database helpers --
+class _FakeTrades:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def find_one(self, flt, proj=None):
+        row = self.rows.get(flt["_id"])
+        return dict(row) if row else None
+
+    def update_one(self, flt, upd):
+        row = self.rows.get(flt["_id"])
+        ok = row is not None and row.get("reason") == flt.get("reason")
+        if ok:
+            row.update(upd["$set"])
+        return type("R", (), {"matched_count": int(ok)})()
+
+
+def test_the_archive_relabel_keeps_the_booked_reason_once(monkeypatch):
+    rows = {"a": {"reason": "STOP_LOSS"}, "b": {"reason": RESTATED, "reason_before": "TRAILING_STOP"}}
+    monkeypatch.setattr(db, "_CONNECTED", True)
+    monkeypatch.setattr(db, "_DB", type("D", (), {"trades": _FakeTrades(rows)})())
+    assert db.relabel_archived_trade("a") == {"state": "relabelled", "reason_before": "STOP_LOSS"}
+    assert rows["a"] == {"reason": RESTATED, "reason_before": "STOP_LOSS"}
+    assert db.relabel_archived_trade("a")["state"] == "already"     # never overwrites the booked one
+    assert rows["a"]["reason_before"] == "STOP_LOSS"
+    assert db.relabel_archived_trade("b") == {"state": "already", "reason_before": "TRAILING_STOP"}
+    assert db.relabel_archived_trade("zz")["state"] == "missing"
+
+
+def test_the_database_helpers_raise_when_they_cannot_read(monkeypatch):
+    monkeypatch.setattr(db, "_CONNECTED", False)
+    with pytest.raises(RuntimeError):
+        db.relabel_archived_trade("a")
+    with pytest.raises(RuntimeError):
+        db.find_journal_archive_lines("TRADE_PRICE_CORRECTED")

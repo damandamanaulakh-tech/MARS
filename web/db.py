@@ -662,19 +662,26 @@ _TRADE_PRICE_FIELDS = ("entry_price", "exit_price", "gross_pnl", "costs", "net_p
 # sell: qty × ratio, entry ÷ ratio). The _id keeps the ORIGINAL qty — it is a
 # key, not a figure; the row's own qty field carries the restated count.
 _TRADE_INT_FIELDS = ("qty",)
+# Row S6 (owner "OK", 14 Dec 2026): a restatement also relabels the exit
+# reason. The only reason this helper writes is CORPORATE_ACTION_RESTATED; the
+# booked one is kept beside it as `reason_before`.
+_RESTATED_REASON = "CORPORATE_ACTION_RESTATED"
 
 
 def update_trade_prices(trade_id: str, fields: dict) -> bool:
-    """UpdateOne by _id with the price fields (+ qty on a restatement) only.
-    False when Mongo is down, the row is missing, or the write fails — the
-    caller then refuses the correction instead of moving cash for a row that
-    did not change."""
+    """UpdateOne by _id with the price fields (+ qty, ca_applied and the
+    restated reason on a restatement) only. False when Mongo is down, the row
+    is missing, or the write fails — the caller then refuses the correction
+    instead of moving cash for a row that did not change."""
     if not _CONNECTED or _DB is None or not fields:
         return False
     doc = {k: float(v) for k, v in fields.items() if k in _TRADE_PRICE_FIELDS}
     doc.update({k: int(v) for k, v in fields.items() if k in _TRADE_INT_FIELDS})
     if isinstance(fields.get("ca_applied"), (list, tuple)):
         doc["ca_applied"] = [str(x) for x in fields["ca_applied"]]
+    if fields.get("reason") == _RESTATED_REASON:
+        doc["reason"] = _RESTATED_REASON
+        doc["reason_before"] = str(fields.get("reason_before") or "")[:120]
     if not doc:
         return False
     try:
@@ -683,6 +690,45 @@ def update_trade_prices(trade_id: str, fields: dict) -> bool:
     except Exception as e:
         log.warning("Mongo update_trade_prices failed: %s", e)
         return False
+
+
+def relabel_archived_trade(trade_id: str) -> dict:
+    """Row S6 start-up step: an ARCHIVED closed trade restated for a
+    split/bonus before S6 reads CORPORATE_ACTION_RESTATED; its current reason
+    is kept as `reason_before`. Returns {"state": "relabelled" | "already" |
+    "missing", "reason_before": ...}. Raises when Mongo is down or a read or
+    write fails, so the caller retries at the next start-up instead of
+    counting the row as done."""
+    if not _CONNECTED or _DB is None:
+        raise RuntimeError("trade_archive_unavailable")
+    with bounded("archived trade relabel"):
+        row = _DB.trades.find_one({"_id": trade_id}, {"reason": 1, "reason_before": 1})
+    if row is None:
+        return {"state": "missing", "reason_before": ""}
+    cur = str(row.get("reason") or "")
+    if cur == _RESTATED_REASON:
+        return {"state": "already", "reason_before": str(row.get("reason_before") or "")}
+    with bounded("archived trade relabel"):
+        res = _DB.trades.update_one({"_id": trade_id, "reason": row.get("reason")},
+                                    {"$set": {"reason": _RESTATED_REASON,
+                                              "reason_before": cur[:120]}})
+    if int(getattr(res, "matched_count", 0) or 0) < 1:
+        raise RuntimeError("trade_archive_row_changed")
+    return {"state": "relabelled", "reason_before": cur}
+
+
+def find_journal_archive_lines(action: str, limit: int = 500,
+                               max_time_ms: int = 30000) -> list:
+    """Archived journal lines with this top-level `action` (an envelope field
+    of the packed archive format, so it is queryable), oldest first, at most
+    `limit`. Raises when Mongo is down or the read fails or times out — the
+    row S6 start-up step must tell "none found" from "not read"."""
+    if not _CONNECTED or _DB is None:
+        raise RuntimeError("journal_archive_unavailable")
+    from .journal_storage import decoded
+    cur = (_DB.journal_archive.find({"action": action})
+           .sort([("ts", 1), ("_id", 1)]).limit(int(limit)).max_time_ms(int(max_time_ms)))
+    return [decoded(r) for r in cur]
 
 
 # ---------- backtest archive ----------
