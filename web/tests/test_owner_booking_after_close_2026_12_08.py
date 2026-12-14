@@ -129,3 +129,44 @@ def test_an_intraday_sale_refused_after_the_close_shows_the_market_closed_notice
     held = [j for j in p.decision_journal[n_journal:] if j.get("ticker") == "DAYX.NS"]
     assert [(j["action"], j["why"]) for j in held] == [("EXIT_DECISION", "intraday_market_closed")]
 
+
+
+# ------------------------------------- final check, review of 14 Dec
+
+def test_the_order_ticket_states_the_validity_rule_and_the_table_reads_ist():
+    """The ticket, the placed banner and the journal state the real rule
+    (valid until 15:25 of the trading day; placed after 15:25 or on a closed
+    day, until the next trading day's 15:25), not "valid for the day"; the
+    resting-orders table shows the placement and the end of validity in IST
+    (the rule turns on the IST time - a UTC stamp made a live order look
+    expired)."""
+    import html
+    from web import auth as auth_mod, state
+    from fastapi.testclient import TestClient
+    from web.main import app
+    p = state.portfolio()
+    saved_orders, saved_journal = list(p.pending_orders), list(p.decision_journal)
+    p.pending_orders[:] = [{"id": "ORD-IST", "ticker": "INFY.NS", "qty": 2, "limit_price": 450.0,
+                            "status": "open", "mode": "nifty200_momentum",
+                            "placed": "2026-12-08T10:10:00",            # 15:40 IST, Tue 8 Dec
+                            "stop_pct": None, "target_pct": None}]
+    try:
+        c = TestClient(app)
+        c.post("/login", data={"email": "owner@sourceborn.in", "password": auth_mod._SEEDED_PWD})
+        page = html.unescape(c.get("/scan?error=order_placed").text)
+        assert "valid until 15:25 of their trading day" in page
+        assert "by 15:25 of its trading day (the next trading day when placed after 15:25" in page
+        assert "expire 15:25 ·" not in page and "today, else expires at 15:25" not in page
+        assert "2026-12-08 15:40 IST" in page                             # placed, in IST
+        assert "Wed 09 Dec, 15:25 IST" in page                            # the next trading day
+        from trading import orders
+        before = {id(e) for e in p.decision_journal}
+        p.pending_orders.clear()
+        orders.place_limit(p, ticker="TCS.NS", limit_price=3000.0)
+        why = [e["why"] for e in p.decision_journal
+               if id(e) not in before and e.get("action") == "OWNER_ORDER_PLACED"]
+        assert why and "valid until 15:25 of its trading day" in why[0]
+        assert "next trading day when placed after 15:25" in why[0] and "valid for the day" not in why[0]
+    finally:
+        p.pending_orders[:] = saved_orders
+        p.decision_journal[:] = saved_journal

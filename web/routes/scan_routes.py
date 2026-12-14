@@ -92,6 +92,22 @@ def _institutional(picks) -> dict:
     return out
 
 
+
+def _resting_orders(p) -> list:
+    """Open limit orders for the table, each with the moment its day validity
+    ends (S13 review, 14 Dec: the 15:25 rule turns on the IST placement time,
+    so the table shows both in IST). Copies - the stored orders are untouched."""
+    from trading.orders import valid_until_ist
+    out = []
+    for o in (p.pending_orders or []):
+        if o.get("status") != "open":
+            continue
+        row = dict(o)
+        until = valid_until_ist(o)
+        row["valid_until"] = until.strftime("%a %d %b, %H:%M IST") if until else "—"
+        out.append(row)
+    return out
+
 @router.get("/scan", response_class=HTMLResponse)
 def scan_view(request: Request, error: str | None = None):
     if not auth.current_user(request):
@@ -207,8 +223,7 @@ def scan_view(request: Request, error: str | None = None):
             "strategy_batch": batch_status,
             "strategy_batch_request_id": batch_request_id,
             "piano": piano,
-            "pending_orders": [o for o in (p.pending_orders or [])
-                               if o.get("status") == "open"],
+            "pending_orders": _resting_orders(p),
             "be_watch": _load_be_watch(),
             # Owner order 2026-10-12 (item 30i): the sector-moves strip and the
             # scan-coverage card moved here from the dashboard. Same panels,

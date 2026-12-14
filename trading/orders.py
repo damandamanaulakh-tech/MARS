@@ -404,6 +404,13 @@ def _validity_end(placed_ist):
     return datetime.combine(day, cutoff, placed_ist.tzinfo)
 
 
+def valid_until_ist(o: dict):
+    """The moment (IST) this order's day validity ends, or None when its
+    placement time cannot be read. For the resting-orders table."""
+    placed = _placed_ist(o)
+    return None if placed is None else _validity_end(placed)
+
+
 def _past_day_validity(o: dict, now: datetime) -> bool:
     """Row S13 (owner 8 Dec, "Expire at 15:25"): the order's day validity has
     ended - it is at or after the first 15:25 IST on a trading day at or after

@@ -218,4 +218,7 @@ each caught):
 3. **The order ticket said "valid for the day" / "expires at 15:25".** It now states the rule: valid
    until 15:25 of its trading day; an order placed after 15:25, or on a closed day, lasts until the
    next trading day's 15:25. The same words are in the `OWNER_ORDER_PLACED` journal line and in the
-   owner's manual (docs/APP_BRIEF.md).
+   owner's manual (docs/APP_BRIEF.md). The resting-orders table showed the placement time in UTC,
+   which under this rule could make a live order look expired (15:40 IST read as 10:10): it now shows
+   the placement in IST and a "Valid until" column (the moment the order ends, IST). A test pins the
+   wording, the IST times and the journal line.

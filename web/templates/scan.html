@@ -400,7 +400,7 @@
     <thead class="text-[10px] tracking-widest text-ink-faint uppercase border-b border-line">
       <tr><th class="text-left px-4 lg:px-6 py-2 whitespace-nowrap">Ticker</th><th class="text-right px-4 py-2 whitespace-nowrap">Qty</th>
           <th class="text-right px-4 py-2 whitespace-nowrap">Limit ₹</th><th class="text-right px-4 py-2 whitespace-nowrap">Stop/Target</th>
-          <th class="text-left px-4 py-2 whitespace-nowrap">Placed</th><th class="text-right px-4 lg:px-6 py-2"></th></tr>
+          <th class="text-left px-4 py-2 whitespace-nowrap">Placed</th><th class="text-left px-4 py-2 whitespace-nowrap">Valid until</th><th class="text-right px-4 lg:px-6 py-2"></th></tr>
     </thead>
     <tbody>
       {% for o in pending_orders %}
@@ -411,7 +411,8 @@
         <td class="px-4 py-2 tabular-nums text-right text-xs whitespace-nowrap">
           {% if o.stop_pct %}−{{ o.stop_pct }}%{% else %}preset{% endif %} / {% if o.target_pct %}+{{ o.target_pct }}%{% else %}preset{% endif %}
         </td>
-        <td class="px-4 py-2 text-xs text-ink-faint whitespace-nowrap">{{ o.placed[:16] | replace('T', ' ') }}</td>
+        <td class="px-4 py-2 text-xs text-ink-faint whitespace-nowrap">{{ o.placed | ist }}</td>
+        <td class="px-4 py-2 text-xs whitespace-nowrap" data-order-valid-until="{{ o.id }}">{{ o.valid_until }}</td>
         <td class="px-4 lg:px-6 py-2 text-right">
           <form method="post" action="/scan/order/cancel" onsubmit="return confirm('Cancel this limit order for {{ o.ticker }}?');">
             <input type="hidden" name="order_id" value="{{ o.id }}">
