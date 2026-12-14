@@ -48,7 +48,7 @@ exit are untouched.
 
 ## Tests
 
-Each guard below is pinned by a test that fails without it (9 mutations, each caught).
+Each guard below is pinned by a test that fails without it (9 mutations at the first cut; 29 after the two review rounds, each caught).
 
 `web/tests/test_trade_audit_future_actions_2026_12_14.py`:
 
@@ -101,3 +101,27 @@ mutations, each caught):
 
 Rejected by the skeptics, not changed: the acceptance wording for closed trades (it means "an action
 after the fill that has not happened"), and test-quality notes that did not reproduce.
+
+## Review of the fixes, 14 Dec
+
+A review of those fixes (three readers, two skeptics per finding, a completeness critic) upheld three
+findings and the critic added two; all are fixed (29 mutations, each caught):
+
+1. **Money: the edge hold skipped an action the book had already absorbed** - the normal case on an
+   ex-date, when the 09:20 adjuster has restated the holding (qty x2, entry / 2, key recorded) while
+   Upstox may still serve the unadjusted candle. A Correct tap could then rewrite the entry to the raw
+   price on the doubled quantity (about the whole position's value), and a closed trade sold on the
+   ex-date carried the same gap. The edge watch now counts every split, bonus or consolidation after the
+   entry, applied ones included, for open holdings and closed trades, and the tap re-checks it.
+2. **An early-restated holding was held only until its ex-date.** A key an owner audit tap recorded
+   before its ex-date is now read from the journal's TRADE_PRICE_CORRECTED lines
+   (`audit_restated_early`) and stays held after the ex-date. Only the journal still in the book is
+   read; older lines live in the archive. A key dated today is the adjuster's own work from 09:15 and is
+   not called an early tap (it is held for the edge instead).
+3. **The summary said cash would change "if every flagged row were corrected"** while held rows are
+   left out of that figure; it now says "correctable" and gives the held count.
+4. **A sub-share consolidation row showed two contradicting lines** ("the same restatement the 09:20
+   adjuster applies", then "the adjuster does not apply it"). The restatement line now names a
+   consolidation as one, and for a sub-share one says neither the audit nor the adjuster applies it.
+5. Tests now pin that each Correct form carries the page's audit day, and that a tap from a page read
+   on the same audit day corrects.

@@ -27,6 +27,7 @@ from web import db, state, trade_audit as ta
 from web.tests.test_trade_audit_2026_10_21 import (BLSE_CA, _daily, _owner, _trade)
 
 BONUS = "Bonus 1:1"
+SPLIT_LABEL = "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 5/- Per Share ex 2026-10-06"
 LATER_BONUS = [{"symbol": "BLSE", "exDate": "20-Dec-2026", "isin": "INE0NLT01010", "subject": BONUS}]
 
 
@@ -327,7 +328,10 @@ def test_a_tap_from_a_page_read_on_another_audit_day_changes_nothing(book, monke
     monkeypatch.setattr(db, "list_trades", lambda limit=0, include_pre_mars=False, with_ids=False: [])
     c = _owner()
     page = c.get("/trades?audit=1").text
-    assert 'name="ca_asof" value="2026-10-08|"' in page
+    import re
+    # both forms carry the audit day the page showed: "Correct all" and each row's Correct
+    assert re.search(r'name="all_flagged" value="1">\s*<input type="hidden" name="ca_asof" value="2026-10-08\|">', page)
+    assert re.search(r'name="id" value="[^"]+">\s*<input type="hidden" name="ca_asof" value="2026-10-08\|">', page)
     r = c.post("/trades/correct", data={"all_flagged": "1", "ca_asof": "2026-10-07|"},
                follow_redirects=False)
     assert r.status_code == 303 and "audit+changed" in r.headers["location"].replace("%20", "+")
@@ -348,3 +352,95 @@ def test_the_edge_window_counts_sessions_not_calendar_days(tmp_path, now, held):
              for d in ("2026-09-25", "2026-09-28", "2026-09-29")]
     r = ta.audit_position(pos, lambda *a: daily, lambda *a: None, ca, cfg=cfg, now=_utc(*now))
     assert bool(r.get("correction_held")) is held
+
+
+# ------------------------------------------- fix-round review, 14 Dec
+
+@pytest.mark.parametrize("now", [("2026-10-06", 11, 0), ("2026-10-07", 11, 0)])
+def test_a_holding_the_adjuster_already_restated_is_held_at_the_edge_too(book, tmp_path, now):
+    """On an ex-date the 09:20 adjuster has normally restated the holding (qty
+    200 at 160.08, key recorded) while Upstox may still serve the unadjusted
+    candle. The edge hold must count that action too, or a Correct tap would
+    rewrite the entry to the raw price on 200 shares (about the whole value)."""
+    cfg = Config(state_dir=str(tmp_path))
+    pos = _book(book)
+    pos.qty, pos.entry_price, pos.ca_applied = 200, 160.08, ["BLSE|2026-10-06"]
+    res = ta.audit_all(book, [], lambda *a: _raw_daily(), lambda *a: None, lambda s: BLSE_CA,
+                       cfg=cfg, budget=0, now=_utc(*now))
+    row = next(r for r in res["rows"] if r["kind"] == "open")
+    assert "edge of today" in (row.get("correction_held") or "") and row["corrected"] is None
+    cash0 = book.cash
+    out = ta.apply_corrections(book, res, [row["id"]], cfg=cfg, force=True, now=_utc(*now))
+    assert not out["done"] and pos.entry_price == 160.08 and book.cash == cash0
+    t = _trade(ticker="BLSE.NS", qty=200, entry=160.08, exit_=161.0,
+               entry_dt=datetime(2026, 10, 1, 4, 0), exit_dt=datetime(2026, 10, 6, 5, 0))
+    t.ca_applied = ["BLSE|2026-10-06"]
+    c = ta.audit_trade(t, lambda *a: _raw_daily(), lambda *a: None, BLSE_CA, cfg=cfg, now=_utc(*now))
+    assert "edge of today" in (c.get("correction_held") or "")
+
+
+def test_an_early_restated_holding_stays_held_after_its_ex_date_when_the_journal_shows_the_tap(book, tmp_path):
+    """The old fault restated it on 1 Sep for a 6 Oct split (journal line). On
+    8 Oct it is still held; the same holding with no such line (the adjuster's
+    own restatement) is not."""
+    cfg = Config(state_dir=str(tmp_path))
+    pos = _book(book)
+    pos.qty, pos.entry_price, pos.ca_applied = 200, 160.08, ["BLSE|2026-10-06"]
+    run = lambda: next(r for r in ta.audit_all(book, [], lambda *a: _daily(), lambda *a: None,   # noqa: E731
+                                               lambda s: BLSE_CA, cfg=cfg, budget=0,
+                                               now=_utc("2026-10-08", 11, 0))["rows"]
+                       if r["kind"] == "open")
+    assert not run().get("correction_held")                     # the adjuster's restatement
+    book.decision_journal.append({"ts": "2026-09-01T05:00:00", "action": "TRADE_PRICE_CORRECTED",
+                                  "kind": "open", "ticker": "BLSE.NS",
+                                  "corporate_action": [SPLIT_LABEL]})
+    ta.clear_caches()
+    row = run()
+    assert row["ca_restated_early"] == ["BLSE|2026-10-06"] and "restated before its ex-date" in row["correction_held"]
+
+
+def test_the_adjusters_own_restatement_at_the_open_is_not_called_an_early_tap(tmp_path):
+    """An audit frozen at 09:14 on the ex-date that meets a holding the adjuster
+    restated at 09:15 holds it for the edge, not as an early audit tap."""
+    cfg = Config(state_dir=str(tmp_path))
+    pos = _pos()
+    pos.qty, pos.entry_price, pos.ca_applied = 200, 160.08, ["BLSE|2026-10-06"]
+    r = ta.audit_position(pos, lambda *a: _raw_daily(), lambda *a: None, BLSE_CA, cfg=cfg,
+                          asof=("2026-10-06", "2026-10-06"))
+    assert not r.get("ca_restated_early") and "edge of today" in r["correction_held"]
+
+
+def test_a_sub_share_consolidation_row_does_not_claim_the_adjuster_applies_it(book, tmp_path):
+    cfg = Config(state_dir=str(tmp_path))
+    pos = _book(book)
+    pos.qty = 5
+    cons = [{"symbol": "BLSE", "exDate": "06-Oct-2026", "isin": "INE0NLT01010",
+             "subject": "Consolidation Of Shares From Rs 1/- Per Share To Rs 10/- Per Share"}]
+    daily = [{**c, "open": c["open"] * 20, "high": c["high"] * 20, "low": c["low"] * 20,
+              "close": c["close"] * 20} for c in _daily()]
+    res = ta.audit_all(book, [], lambda *a: daily, lambda *a: None, lambda s: cons,
+                       cfg=cfg, budget=0, now=_utc("2026-10-08", 10, 0))
+    row = next(r for r in res["rows"] if r["kind"] == "open")
+    assert "consolidation" in row["restate"]["why"] and "the same restatement" not in row["restate"]["why"]
+    assert res["summary"]["held"] == 1 and res["summary"]["correctable"] == 0
+
+
+def test_a_tap_from_a_page_read_on_the_same_audit_day_corrects(book, monkeypatch):
+    from trading.engine import CA_REFETCH_DUE
+    pos = _book(book)
+    monkeypatch.setattr(ta, "upstox_fetchers",
+                        lambda: (lambda *a: _daily(), lambda *a: None, lambda s: BLSE_CA, lambda t: ""))
+    monkeypatch.setattr(ta, "audit_day", lambda now=None: ("2026-10-08", None))
+    monkeypatch.setattr(db, "count_pre_mars", lambda coll: 0)
+    monkeypatch.setattr(db, "list_trades", lambda limit=0, include_pre_mars=False, with_ids=False: [])
+    monkeypatch.setattr(book, "save", lambda *a, **k: True)
+    c = _owner()
+    page = c.get("/trades?audit=1").text
+    assert "if every correctable row were corrected" in page
+    try:
+        r = c.post("/trades/correct", data={"all_flagged": "1", "ca_asof": "2026-10-08|"},
+                   follow_redirects=False)
+        assert r.status_code == 303 and "corrected=1" in r.headers["location"]
+        assert pos.qty == 200 and abs(pos.entry_price - 160.08) < 1e-6
+    finally:
+        CA_REFETCH_DUE.discard("BLSE.NS")

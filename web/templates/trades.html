@@ -37,7 +37,7 @@
         <b>{{ audit.summary.with_ca }}</b> with a corporate action between buy and sell;
         {% if audit.summary.needs_ca_record %}<span class="text-amber-800"><!-- trade_audit_needs_ca_marker -->{{ audit.summary.needs_ca_record }} look split but have NO corporate-action record reachable (not corrected on a guess — the 08:50 NSE fetch or a later tap supplies it);</span> {% endif %}
         {% if audit.summary.no_candle %}{{ audit.summary.no_candle }} with no candle served; {% endif %}
-        cash would change by <b>₹{{ audit.summary.cash_delta | inr }}</b> if every flagged row were corrected.
+        cash would change by <b>₹{{ audit.summary.cash_delta | inr }}</b> if every correctable row were corrected{% if audit.summary.held %} ({{ audit.summary.held }} held: no correction offered near a corporate action or for a holding that needs a hand fix){% endif %}.
         Checked {{ audit.summary.checked }} of {{ audit.summary.total }} rows in {{ audit.elapsed_s }} s.
       </p>
       {% endif %}
