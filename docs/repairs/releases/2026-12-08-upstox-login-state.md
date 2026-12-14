@@ -128,3 +128,8 @@ Each round-3 guard is pinned by a test that fails without it, including an old c
 after an accepted and after a declined return, the session cookie after Disconnect, and both journal
 lines waiting while another step holds the book. The server's used-state memory is per process: a
 restart forgets it, and the cookie's own one-time pop still applies.
+
+A review of round 3 (14 Dec; two skeptics per finding) upheld one more: no test pinned how long the
+server remembers a used state, so shrinking that memory below a state's 5-minute life would have gone
+unnoticed. A test now replays a copied cookie 299 s after a successful login and expects the refusal
+from that memory alone (15 of 15 mutations caught).

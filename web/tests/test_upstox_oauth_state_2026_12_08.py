@@ -280,3 +280,20 @@ def test_the_login_journal_line_waits_for_the_book(env_set, outcome):
         holder.join(10)
         caller.join(30)
     assert len(new_lines()) == 1
+
+
+def test_the_server_remembers_a_used_state_for_as_long_as_a_state_can_be_accepted(env_set, monkeypatch):
+    """Review of 14 Dec: the server's used-state memory must outlast the 5-minute
+    life of a state. A copy of the cookie replayed 299 s later (the state still
+    young enough to pass the age check) is refused by that memory alone."""
+    c = _client()
+    t0 = [1_000_000.0]
+    monkeypatch.setattr(upstox_routes, "_clock", lambda: t0[0])
+    st = _login(c)
+    old_cookies = dict(c.cookies)
+    r, post, _ = _callback(c, f"code=A&state={st}")
+    assert "upstox_connected=1" in r.headers["location"] and post.called
+    current = state.engine().broker
+    t0[0] += upstox_routes.OAUTH_STATE_MAX_AGE_S - 1
+    _restore(c, old_cookies)
+    _refused(_callback(c, f"code=B&state={st}"), "state_missing", current)
