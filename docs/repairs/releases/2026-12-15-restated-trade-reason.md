@@ -64,12 +64,18 @@ strategy and counted the trade in the momentum sample.
   - It runs only on the durable book: a start-up whose first book read was refused works on a
     fallback book that holds none of the live trades.
   - The marker `restated_reason_2026_12_15` is stored only when the journal was read in full, every
-    relabel landed and the book save was confirmed. Otherwise the step tries again every 15 minutes (up
+    relabel landed and a book save was confirmed (a save is made and checked even when this try changed
+    nothing, because a retry finds its own unsaved relabels already in memory). Otherwise the step tries again every 15 minutes (up
     to 8 tries) and at the next start-up. A scan holding the book counts as one of those tries.
-  - Beside the marker it keeps the live trades it relabelled (`restated_reason_2026_12_15_live`). Every
-    later start-up checks them: one that reads its booked reason again (a book an older build saved
-    over after a failed deploy, as on 28 Sep) is relabelled again, journaled `reapplied`. This check
-    reads no archive and locks the book only when something needs it.
+  - Beside the marker it keeps the live trades it relabelled (`restated_reason_2026_12_15_live`, with
+    their booked reasons). Every later start-up checks the book against it:
+    - a trade that reads exactly its booked reason again (a book an older build saved over after a
+      failed deploy, as on 28 Sep) is relabelled again, journaled `reapplied: relabel`;
+    - a trade that kept the label but lost the booked reason (an older build drops a field it does not
+      know) gets it back, journaled `reapplied: restore`;
+    - a restatement an older build journaled meanwhile (a line in memory or in the overflow file with
+      no `reason_after`) is relabelled as on the first run, and joins the record.
+    This check reads no archive and locks the book only when something needs it.
   - It runs after start-up, not inside it: a slow start-up fails Render's health check
     (28 Sep 2026).
   - The "already corrected" guard reads the relabel lines too, so a relabelled trade is still refused
@@ -106,6 +112,29 @@ split finding was either fixed or answered:
 Refuted: that the archive scan always overruns its time limit (not measured). It runs off every lock,
 with a 3-minute limit and in-process retries.
 
+## Review of the fixes (15 Dec)
+
+A second review (two readers, two skeptics) read the fixes. It upheld two findings and split on four,
+and refuted two. All six upheld or split findings are fixed:
+
+1. **A retry could store the marker with no confirmed save.** Try 1's save was refused, and try 2 found
+   try 1's unsaved relabels in memory as "already" and saved nothing. The step now always makes and
+   checks a save before the marker.
+2. **The start-up check knew only the stored trades.** A trade an older build restated during a
+   failed-deploy window was never relabelled. The check now also reads the in-memory journal and the
+   overflow file.
+3. **An older build could drop the booked reason and keep the label.** The check now restores it.
+4. **A false "journaled late" line could be written** for an archived row that this build's own
+   Correct tap had already relabelled. The tap's TRADE_PRICE_CORRECTED line, which carries
+   `reason_after`, now counts as the row's journal line.
+5. **A line seen in memory and in the archive could be counted twice.** The archive's copy comes back
+   without `_id`. Lines are now matched by time and ids, and the live record keeps one entry per trade.
+6. **The Tests section said "met"** where a restated trade reads CHECK: its restated levels always
+   make the exit-rule check say CHECK. The test now asserts CHECK.
+
+Refuted: a "twin" trade sharing a key with a restated one. A restatement multiplies the quantity, so the
+keys differ. The check matches only the exact booked reason anyway.
+
 ## What does not change
 
 - Prices, quantities, P&L and cash are untouched.
@@ -117,8 +146,8 @@ with a 3-minute limit and in-process retries.
 
 ## Tests
 
-`web/tests/test_restated_reason_2026_12_15.py`, 36 tests. Each S6 guard is pinned: switching any of 48
-of them off turns a test red (48 of 48 mutations caught). They cover:
+`web/tests/test_restated_reason_2026_12_15.py`, 42 tests. Each S6 guard is pinned: switching any of 55
+of them off turns a test red (55 of 55 mutations caught). They cover:
 
 - a live and an archived restatement relabelled, with the booked reason kept;
 - a second restatement that keeps the first booked reason;
@@ -126,7 +155,8 @@ of them off turns a test red (48 of 48 mutations caught). They cover:
 - the archive helper writing only the restated reason;
 - the measured-Kelly sample with and without the relabel, using the BLSE figures;
 - a save round trip, and an old record that reads blank;
-- the exit-rule check on the booked rule: met, not met, and booked reason missing;
+- the exit-rule check on the booked rule: the stop fired (CHECK, because the levels were restated),
+  it did not fire (NOT MET), and booked reason missing (CHECK);
 - the start-up step:
   - relabels BLSE once and leaves prices and cash alone;
   - does not relabel a trade the journal does not name, a plain-fix line or an open-position line;
@@ -139,5 +169,9 @@ of them off turns a test red (48 of 48 mutations caught). They cover:
   - retries after an unread archive or a refused save;
   - reads the in-memory journal;
   - is scheduled 4 minutes after start-up on its own clock;
-- the database helpers relabelling once and raising when they cannot read;
+- the start-up check: a book an older build saved over, a restatement an older build journaled, a
+  dropped booked reason, a twin with another reason left alone, a refused save, a fallback book;
+- no marker until a save is confirmed, across retries;
+- no false late line after this build's own tap, and a line in memory and the archive counted once;
+- the database helpers relabelling once, refusing a cut-off read, and raising when they cannot read;
 - Closed Trades, the trade check and the CSV showing the booked reason.

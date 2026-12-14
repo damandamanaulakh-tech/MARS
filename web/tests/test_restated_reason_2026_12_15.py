@@ -212,7 +212,8 @@ def test_the_exit_check_judges_the_rule_the_trade_was_sold_under():
     t = _with_stop_evidence(_restated_blse(), 150.0, 152.0)
     t.reason, t.reason_before = RESTATED, "STOP_LOSS"
     r = erc.check_trade(t)
-    assert r["verdict"] != erc.NOT_MET and r["gate"] == "stop"
+    # the stop fired; a restated trade always carries ca_applied, so CHECK, never MET
+    assert r["verdict"] == erc.CHECK and r["gate"] == "stop" and "stop-loss fired" in r["why"]
     assert r["reason"] == RESTATED and r["booked_reason"] == "STOP_LOSS"
     assert any("Relabelled" in n and "STOP_LOSS" in n for n in r["notes"])
     # the same record sold above its stop is still caught, under its booked rule
@@ -377,7 +378,7 @@ def test_a_book_an_older_build_saved_over_is_relabelled_again(monkeypatch):
     res = scheduler.restated_reason_relabel()
     assert res["status"] == "reapplied" and blse.reason == RESTATED and blse.reason_before == "STOP_LOSS"
     line = book_.decision_journal[-1]
-    assert line["action"] == ta.RELABEL_ACTION and line["reapplied"] is True and saves == [1]
+    assert line["action"] == ta.RELABEL_ACTION and line["reapplied"] == "relabel" and saves == [1]
     # once it reads relabelled again, later start-ups change nothing
     assert scheduler.restated_reason_relabel()["status"] == "done_before" and saves == [1]
 
@@ -642,3 +643,79 @@ def test_the_recheck_waits_for_the_durable_book(monkeypatch):
     book_._durable_book_loaded = False
     assert scheduler.restated_reason_relabel()["status"] == "book_not_durable"
     assert blse.reason == "STOP_LOSS" and book_.decision_journal == [] and len(sched.jobs) == 1
+
+
+# ------------------------------------------------- fix review (15 Dec) --
+def test_a_retry_after_a_refused_save_stores_no_marker_until_a_save_lands(monkeypatch):
+    """Try 1 relabels in memory and its save is refused; try 2 finds its own
+    unsaved relabel as 'already' - it must still confirm a save first."""
+    blse = _restated_blse()
+    book_ = _Book([blse])
+    settings = _Settings()
+    _wire(monkeypatch, book_, settings, archive=[_correction_line(blse)], save_ok=False)
+    assert scheduler.restated_reason_relabel()["status"] == "incomplete"
+    res = scheduler.restated_reason_relabel(attempt=2)
+    assert res["status"] == "incomplete" and settings.stored == {}
+    book_.save = lambda: True
+    assert scheduler.restated_reason_relabel(attempt=3)["status"] == "done" and settings.stored
+
+
+def test_the_recheck_relabels_a_restatement_an_older_build_journaled_meanwhile(monkeypatch):
+    """After a failed deploy the old build's tap restates trade Y (no
+    reason_after); the next start-up of the new build relabels it and keeps it
+    in the record beside the marker."""
+    blse = _restated_blse()
+    blse.reason, blse.reason_before = RESTATED, "STOP_LOSS"
+    y = _trade(ticker="Y.NS", reason="TRAILING_STOP")
+    book_ = _Book([blse, y])
+    book_.decision_journal.append(_correction_line(y))
+    key = ta.restate_key(blse)
+    settings = _Settings({scheduler.RESTATED_RELABEL_MARKER: True,
+                          scheduler.RESTATED_RELABEL_LIVE: [{"key": key, "reason_before": "STOP_LOSS"}]})
+    _wire(monkeypatch, book_, settings, archive_error=AssertionError("no archive read"))
+    res = scheduler.restated_reason_relabel()
+    assert res["status"] == "reapplied" and y.reason == RESTATED and y.reason_before == "TRAILING_STOP"
+    assert [x["key"] for x in settings.stored[scheduler.RESTATED_RELABEL_LIVE]] == [key, ta.restate_key(y)]
+
+
+def test_the_recheck_restores_a_booked_reason_an_older_build_dropped():
+    blse = _restated_blse()
+    blse.reason, blse.reason_before = RESTATED, ""          # an older build kept only the label
+    book_ = _Book([blse])
+    live = [{"key": ta.restate_key(blse), "reason_before": "STOP_LOSS"}]
+    assert ta.needs_reapply(book_, live)
+    assert ta.reapply_relabels(book_, live) == [ta.restate_key(blse)]
+    assert blse.reason == RESTATED and blse.reason_before == "STOP_LOSS"
+    assert book_.decision_journal[-1]["reapplied"] == "restore"
+
+
+def test_the_recheck_leaves_a_twin_with_another_reason_alone():
+    """A danger half-sell and the stop on the rest close at the same moment
+    with the same quantity: same key, different trades."""
+    stop = _restated_blse()
+    twin = _restated_blse()
+    twin.reason = "DANGER_EXIT_HALF (ATR Shock + Close Low)"
+    book_ = _Book([stop, twin])
+    live = [{"key": ta.restate_key(stop), "reason_before": "STOP_LOSS"}]
+    assert ta.reapply_relabels(book_, live) == [ta.restate_key(stop)]
+    assert stop.reason == RESTATED and twin.reason.startswith("DANGER_EXIT_HALF")
+
+
+def test_no_late_line_for_a_row_this_builds_tap_already_relabelled():
+    t = _trade(ticker="ARC.NS", reason="STOP_LOSS")
+    old = _correction_line(t, where="archive")
+    tapped = {**_correction_line(t, where="archive"), "ts": "2026-12-15T10:00:00",
+              "reason_before": "STOP_LOSS", "reason_after": RESTATED}
+    book_ = _Book([])
+    out = ta.relabel_restated_trades(book_, [old, tapped],
+                                     lambda key: {"state": "already", "reason_before": "STOP_LOSS"})
+    assert out["already"] and book_.decision_journal == []
+
+
+def test_a_line_seen_in_memory_and_in_the_archive_counts_once():
+    """A saved line carries _id in memory; the archive returns it without."""
+    blse = _restated_blse()
+    in_ram = {**_correction_line(blse), "_id": "mars-journal:abc"}
+    archived = _correction_line(blse)
+    out = ta.relabel_restated_trades(_Book([blse]), [in_ram, archived], None)
+    assert out["lines"] == 1 and len(out["relabelled"]) == 1 and len(out["live"]) == 1

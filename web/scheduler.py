@@ -1560,9 +1560,9 @@ def restated_reason_relabel(attempt: int = 1) -> dict:
                 out = trade_audit.relabel_restated_trades(
                     p, ram + spill + list(archived), db.relabel_archived_trade,
                     now=_dt.utcnow())
-                saved = True
-                if out["relabelled"] or out.get("journaled_late"):
-                    saved = bool(p.save())
+                # always a confirmed save before the marker: a retry after a
+                # refused save finds its own unsaved relabels as "already"
+                saved = bool(p.save())
     except ModeBusy:
         return again("busy")
     if out["failed"] or not saved:
@@ -1575,34 +1575,51 @@ def restated_reason_relabel(attempt: int = 1) -> dict:
 
 
 def _recheck_restated_relabel(live: list, again) -> dict:
-    """Every later start-up: a live trade the step relabelled that reads its
-    booked reason again (a book saved over by an older build after a failed
-    deploy) is relabelled again. Cheap: no archive read; the book is locked
-    only when something needs it."""
+    """Every later start-up, cheap (no archive read; the book is locked only
+    when something needs it):
+    - a live trade the step relabelled that reads its booked reason again, or
+      lost the booked reason (a book saved over by an older build after a
+      failed deploy), is relabelled again / gets it back;
+    - a restatement an older build journaled meanwhile (in memory or the
+      overflow file, without reason_after) is relabelled like the first run.
+    Newly relabelled live trades join the record kept beside the marker."""
     from datetime import datetime as _dt
 
     from trading.engine import _CA_LOCK
     from trading.modes import MODE_LOCK_WAIT_S, ModeBusy, holding_mode_lock
 
     from . import db, state, trade_audit
-    if not live:
-        return {"status": "done_before"}
     p = state.portfolio()
     if not getattr(p, "_durable_book_loaded", False) or db.recovered_pending():
         return again("book_not_durable")
-    if not trade_audit.needs_reapply(p, live):
+    try:
+        lines = list(p.decision_journal or []) + _journal_spill_lines(p)
+    except Exception as exc:                            # noqa: BLE001
+        return again("journal_unread", error=type(exc).__name__)
+    pending = [e for e in trade_audit._restated_lines(lines)]
+    if not trade_audit.needs_reapply(p, live) and not pending:
         return {"status": "done_before"}
     try:
         with trade_audit.APPLY_LOCK:
             with holding_mode_lock(timeout=MODE_LOCK_WAIT_S), _CA_LOCK:
-                done = trade_audit.reapply_relabels(p, live, now=_dt.utcnow())
-                saved = bool(p.save()) if done else True
+                now = _dt.utcnow()
+                done = trade_audit.reapply_relabels(p, live, now=now)
+                out = trade_audit.relabel_restated_trades(p, lines, db.relabel_archived_trade, now=now)
+                changed = bool(done or out["relabelled"] or out.get("journaled_late"))
+                saved = bool(p.save()) if changed else True
     except ModeBusy:
         return again("busy")
-    if not saved:
-        return again("reapply_unsaved", reapplied=done)
-    log.warning("row S6 relabel re-applied to %d trade(s) a saved book had lost", len(done))
-    return {"status": "reapplied", "reapplied": done}
+    if not saved or out["failed"]:
+        return again("reapply_unsaved" if not saved else "incomplete", reapplied=done, **out)
+    known = {str(x.get("key")) for x in live if isinstance(x, dict)}
+    grown = live + [x for x in out["live"] if x["key"] not in known and x.get("reason_before")]
+    if len(grown) != len(live):
+        db.save_settings({RESTATED_RELABEL_LIVE: grown}, doc_id="migrations")
+    if changed:
+        log.warning("row S6 relabel at start-up: %d re-applied, %d newly relabelled",
+                    len(done), len(out["relabelled"]))
+        return {"status": "reapplied", "reapplied": done, **out}
+    return {"status": "done_before"}
 
 
 def valuation_catchup_if_stale(where: str = "catchup", now_ist=None) -> bool:
