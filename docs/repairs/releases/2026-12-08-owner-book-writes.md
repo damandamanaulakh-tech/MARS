@@ -205,3 +205,17 @@ fixed, each pinned by a test that fails without its fix:
 4. **A code comment claimed the quantity check sees a sale and re-buy** - it cannot when the quantity
    is the same; the comment now says so.
 
+
+## Deployment
+
+PR #254 was squash-merged on 14 Dec 2026 at 12:04 IST, on the owner's "ship S12 once healthz is
+clean" (the owner's earlier order: "ship S12 after S5 once all 12 checks pass").
+- Before the merge: all twelve CI checks were green on 1c5263d (since 9 Dec, main unchanged), the
+  live book's last save was confirmed (12:01:40 IST), nothing was pending, the 09:20 rotation was
+  complete. The market was open; the merge was timed between the 12:00 and 12:30 exit checks,
+  right after a confirmed save.
+- Main and deployed revision: 67d63a2d02b254eeb1bc78885681e7ce30b915d2.
+- `/healthz` at 12:06 IST: `build_commit` 67d63a2, book save confirmed 12:05:38 IST, `write_error`
+  None, pending exports 0.
+- Runtime proof still owed: the owner's Sell, Close all and BUY on the live book, each booked once
+  and journaled once.
