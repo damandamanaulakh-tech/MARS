@@ -222,3 +222,15 @@ each caught):
    which under this rule could make a live order look expired (15:40 IST read as 10:10): it now shows
    the placement in IST and a "Valid until" column (the moment the order ends, IST). A test pins the
    wording, the IST times and the journal line.
+
+## Deployment
+
+PR #255 was squash-merged on 14 Dec 2026 at 18:22 IST, on the owner's "ship S13 after S12 once all
+12 checks pass".
+- Before the merge: all twelve CI checks were green on 2128c3b, the live book's last save was
+  confirmed (16:51 IST; the market closed, nothing pending), and the rotation was complete.
+- Main and deployed revision: 1f5099fc66c6a484eace4b10f35ef9e3bcafe37b.
+- `/healthz` at 18:24:31 IST: `build_commit` 1f5099f, book save confirmed 18:24:12 IST, `write_error`
+  None, pending exports 0.
+- Runtime proof still owed: a `MARKET_CLOSED_AT_BOOKING` line when a pass crosses 15:30, and no buy
+  or sale booked after 15:30:00 on the live journal.

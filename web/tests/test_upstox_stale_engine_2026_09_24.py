@@ -78,6 +78,11 @@ def exchange_ok(monkeypatch):
 
 @pytest.fixture
 def env(monkeypatch):
+    # Row S35 round 3: a successful connect starts two background jobs; none
+    # may outlive the test.
+    from web import scheduler
+    monkeypatch.setattr(scheduler, "run_option_chain_snapshot", lambda *a, **k: {})
+    monkeypatch.setattr(scheduler, "run_market_fii_snapshot", lambda *a, **k: False)
     monkeypatch.setenv("UPSTOX_API_KEY", "k")
     monkeypatch.setenv("UPSTOX_API_SECRET", "s")
     monkeypatch.setenv("UPSTOX_REDIRECT_URI", "https://x/upstox/callback")
@@ -115,8 +120,11 @@ def engine_with_dead_token():
 
 
 def _connect(c: TestClient):
-    c.get("/upstox/login", follow_redirects=False)
-    return c.get("/upstox/callback?code=abc", follow_redirects=False)
+    # Row S35: the callback carries the state the login put in the dialog URL.
+    from urllib.parse import parse_qs, urlparse
+    loc = c.get("/upstox/login", follow_redirects=False).headers["location"]
+    st = parse_qs(urlparse(loc).query)["state"][0]
+    return c.get(f"/upstox/callback?code=abc&state={st}", follow_redirects=False)
 
 
 def _journal_actions(n: int = 6) -> list:

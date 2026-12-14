@@ -15,7 +15,10 @@ from __future__ import annotations
 
 import logging
 import os
+import hmac
 import secrets
+import threading
+import time
 from datetime import datetime
 from typing import Optional
 
@@ -90,6 +93,18 @@ CONNECT_NOTICES = {
     "state_mismatch": ("error",
         "The login came back with a different security state than this browser "
         "started with (two login tabs open?). Start Connect again from here."),
+    "state_missing": ("error",
+        "The login could not be matched to a Connect started in this browser: "
+        "the return from Upstox carried no security state, or this browser's "
+        "state was already used, replaced by another login tab or cleared. It "
+        "was refused and the current Upstox connection was left as it was. "
+        "Start Connect again from here, in one tab."),
+    "state_expired": ("error",
+        "The login's security state was more than 5 minutes old, or its start "
+        "time could not be read or lay in the future (a Connect started before "
+        "an app update, or the server clock moved). It was refused and the "
+        "current Upstox connection was left as it was. Start Connect again from "
+        "here."),
     "no_code": ("error",
         "Upstox sent the browser back without a login code — the login was "
         "cancelled or declined on Upstox's side."),
@@ -121,14 +136,48 @@ def _journal_connect_failed(reason: str, detail: str) -> None:
     try:
         from datetime import datetime as _dt
         p = app_state.portfolio()
-        p.decision_journal.append({
-            "ts": _dt.utcnow().isoformat(), "action": "UPSTOX_CONNECT_FAILED",
-            "reason": reason, "detail": detail,
-            "why": f"Upstox login did not complete: {reason} — {detail}",
-        })
-        p.save()
+        with p._lock:       # round 3: never between a save's journal trim and its write
+            p.decision_journal.append({
+                "ts": _dt.utcnow().isoformat(), "action": "UPSTOX_CONNECT_FAILED",
+                "reason": reason, "detail": detail,
+                "why": f"Upstox login did not complete: {reason} — {detail}",
+            })
+            p.save()
     except Exception:                                         # noqa: BLE001
         log.exception("could not journal UPSTOX_CONNECT_FAILED")
+
+
+#: Row S35 (owner 3 Dec: "5 minutes"): the longest a login may take from
+#: Connect to Upstox's return.
+OAUTH_STATE_MAX_AGE_S = 300
+
+
+#: Round 3 (9 Dec): "used once" on the server too, not only by the browser's
+#: cookie (an old copy of the cookie still carries a used state). States seen
+#: in this process, kept twice the state's lifetime; a restart forgets them
+#: and the cookie's own pop still applies.
+_USED_STATES: dict = {}
+_USED_LOCK = threading.Lock()
+
+
+def _state_used_before(state: str) -> bool:
+    """True when this state already came back once in this process; records
+    it otherwise."""
+    now = _clock()
+    with _USED_LOCK:
+        for k, t in list(_USED_STATES.items()):
+            if not isinstance(t, (int, float)) or now - t > 2 * OAUTH_STATE_MAX_AGE_S:
+                _USED_STATES.pop(k, None)
+        if state in _USED_STATES:
+            return True
+        _USED_STATES[state] = now
+        return False
+
+
+def _clock() -> float:
+    """Wall-clock seconds for the login state's age (own name so a test can
+    move it without moving the session cookie's signer)."""
+    return time.time()
 
 
 @router.get("/upstox/login")
@@ -143,8 +192,11 @@ def login(request: Request):
         return RedirectResponse("/?upstox_error=config_missing", status_code=303)
 
     # CSRF protection: store a random state in the session, verify on callback
+    # (row S35: with the time it was issued - the callback refuses one older
+    # than OAUTH_STATE_MAX_AGE_S)
     state = secrets.token_urlsafe(16)
     request.session["upstox_oauth_state"] = state
+    request.session["upstox_oauth_state_at"] = _clock()
     # 2026-09-26 (owner screenshot: raw Upstox JSON "UDAPI100016 Invalid
     # Credentials" on api-v2.upstox.com, nothing readable anywhere in the
     # app): ask Upstox first, from here, whether it accepts this app at all.
@@ -182,19 +234,52 @@ def callback(
     if not auth.current_user(request):
         return RedirectResponse("/login", status_code=303)
 
+    # CSRF check. Row S35 (goal R05, owner "OK" + 3 Dec "5 minutes"): the
+    # state must be present on BOTH sides, match, and be at most 5 minutes
+    # old; it is used once - popped on every return from Upstox, a declined
+    # or code-less one included (review of 9 Dec), before any other check.
+    # Before, a missing state on either side went on to the token exchange
+    # and replaced the broker connection. A refused callback changes nothing.
+    expected_state = request.session.pop("upstox_oauth_state", None)
+    issued_at = request.session.pop("upstox_oauth_state_at", None)
+
     if error or not code:
+        if state and expected_state and str(state) == str(expected_state):
+            _state_used_before(str(state))      # a declined return uses it up here too
         log.info("Upstox callback declined: error=%s code=%s", error, code)
         _journal_connect_failed(error or "no_code", "Upstox returned no code")
         return RedirectResponse(
             f"/?upstox_error={error or 'no_code'}", status_code=303,
         )
 
-    # CSRF check
-    expected_state = request.session.pop("upstox_oauth_state", None)
-    if state and expected_state and state != expected_state:
+    if not state or not expected_state:
+        log.warning("Upstox callback without state (callback %s, session %s)",
+                    bool(state), bool(expected_state))
+        _journal_connect_failed("state_missing", "OAuth state missing on the "
+                                + ("callback" if not state else "session") + " side")
+        return RedirectResponse("/?upstox_error=state_missing", status_code=303)
+    # Bytes, not str: compare_digest refuses a str with a non-ASCII character
+    # (TypeError, a 500) - review of 9 Dec.
+    if not hmac.compare_digest(str(state).encode("utf-8"), str(expected_state).encode("utf-8")):
         log.warning("Upstox callback state mismatch")
         _journal_connect_failed("state_mismatch", "OAuth state did not match")
         return RedirectResponse("/?upstox_error=state_mismatch", status_code=303)
+    if _state_used_before(str(state)):
+        # the cookie matched, but this state already came back once: an old
+        # copy of the cookie (round 3, 9 Dec)
+        log.warning("Upstox callback replayed a state already used")
+        _journal_connect_failed("state_missing", "OAuth state already used (seen by the server)")
+        return RedirectResponse("/?upstox_error=state_missing", status_code=303)
+    try:
+        age = _clock() - float(issued_at)
+    except (TypeError, ValueError):
+        age = None
+    if age is None or age < 0 or age > OAUTH_STATE_MAX_AGE_S:
+        log.warning("Upstox callback state expired (age %s s)", age)
+        _journal_connect_failed("state_expired",
+                                f"OAuth state {'of unknown age' if age is None else f'{age:.0f} s old'}; "
+                                f"limit {OAUTH_STATE_MAX_AGE_S} s")
+        return RedirectResponse("/?upstox_error=state_expired", status_code=303)
 
     try:
         client = UpstoxClient.from_env()
@@ -254,8 +339,9 @@ def callback(
         }
         if not persisted:
             entry["error"] = db.LAST_TOKEN_SAVE_ERROR
-        p.decision_journal.append(entry)
-        p.save()
+        with p._lock:       # round 3: never between a save's journal trim and its write
+            p.decision_journal.append(entry)
+            p.save()
     except Exception:                                         # noqa: BLE001
         log.exception("could not journal UPSTOX_CONNECTED")
     # If today's 09:20 scan never completed (token was dead / deploy restart),
@@ -291,7 +377,7 @@ def disconnect(request: Request):
         return RedirectResponse("/login", status_code=303)
     for key in (
         "upstox_token", "upstox_user_id", "upstox_user_name",
-        "upstox_connected_at", "upstox_oauth_state",
+        "upstox_connected_at", "upstox_oauth_state", "upstox_oauth_state_at",
     ):
         request.session.pop(key, None)
     db.clear_upstox_token()

@@ -9,8 +9,20 @@ from web import auth as auth_mod
 from web.main import app
 
 
+def _state(resp) -> str:
+    """Row S35: the OAuth state /upstox/login put in Upstox's dialog URL (the
+    callback now refuses a login without it)."""
+    from urllib.parse import parse_qs, urlparse
+    return parse_qs(urlparse(resp.headers["location"]).query)["state"][0]
+
+
 @pytest.fixture
 def env_set(monkeypatch):
+    # Row S35 round 3: a successful connect starts two background jobs; none
+    # may outlive the test.
+    from web import scheduler
+    monkeypatch.setattr(scheduler, "run_option_chain_snapshot", lambda *a, **k: {})
+    monkeypatch.setattr(scheduler, "run_market_fii_snapshot", lambda *a, **k: False)
     monkeypatch.setenv("UPSTOX_API_KEY", "test_key")
     monkeypatch.setenv("UPSTOX_API_SECRET", "test_secret")
     monkeypatch.setenv(
@@ -74,7 +86,7 @@ def test_callback_with_error_param(env_set):
 def test_callback_success_stores_token_in_session(env_set):
     c = _logged_in()
     # First hit /upstox/login so the session has the state cookie set
-    c.get("/upstox/login", follow_redirects=False)
+    st = _state(c.get("/upstox/login", follow_redirects=False))
 
     fake_response = MagicMock()
     fake_response.status_code = 200
@@ -84,7 +96,7 @@ def test_callback_success_stores_token_in_session(env_set):
         "user_name": "Daman",
     }
     with patch("trading.brokers.upstox.httpx.post", return_value=fake_response):
-        r = c.get("/upstox/callback?code=AUTH_CODE", follow_redirects=False)
+        r = c.get(f"/upstox/callback?code=AUTH_CODE&state={st}", follow_redirects=False)
     assert r.status_code == 303
     assert "upstox_connected=1" in r.headers["location"]
 
@@ -109,26 +121,26 @@ def test_callback_state_mismatch_blocks(env_set):
 
 def test_callback_token_exchange_failure(env_set):
     c = _logged_in()
-    c.get("/upstox/login", follow_redirects=False)
+    st = _state(c.get("/upstox/login", follow_redirects=False))
     bad = MagicMock()
     bad.status_code = 401
     bad.text = "invalid_grant"
     with patch("trading.brokers.upstox.httpx.post", return_value=bad):
-        r = c.get("/upstox/callback?code=BAD", follow_redirects=False)
+        r = c.get(f"/upstox/callback?code=BAD&state={st}", follow_redirects=False)
     assert r.status_code == 303
     assert "token_exchange_failed" in r.headers["location"]
 
 
 def test_disconnect_clears_session(env_set):
     c = _logged_in()
-    c.get("/upstox/login", follow_redirects=False)
+    st = _state(c.get("/upstox/login", follow_redirects=False))
     fake = MagicMock()
     fake.status_code = 200
     fake.json.return_value = {
         "access_token": "T", "user_id": "U", "user_name": "X",
     }
     with patch("trading.brokers.upstox.httpx.post", return_value=fake):
-        c.get("/upstox/callback?code=A", follow_redirects=False)
+        c.get(f"/upstox/callback?code=A&state={st}", follow_redirects=False)
     assert c.get("/upstox/status").json()["connected"] is True
 
     r = c.post("/upstox/disconnect", follow_redirects=False)
@@ -167,13 +179,13 @@ def test_sidebar_shows_connect_button_when_not_connected(env_set):
 
 def test_sidebar_shows_user_name_when_connected(env_set):
     c = _logged_in()
-    c.get("/upstox/login", follow_redirects=False)
+    st = _state(c.get("/upstox/login", follow_redirects=False))
     fake = MagicMock()
     fake.status_code = 200
     fake.json.return_value = {
         "access_token": "T", "user_id": "U", "user_name": "Daman",
     }
     with patch("trading.brokers.upstox.httpx.post", return_value=fake):
-        c.get("/upstox/callback?code=A", follow_redirects=False)
+        c.get(f"/upstox/callback?code=A&state={st}", follow_redirects=False)
     r = c.get("/")
     assert "Upstox: Daman" in r.text
