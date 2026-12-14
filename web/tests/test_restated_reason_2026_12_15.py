@@ -109,9 +109,26 @@ def test_an_archived_restatement_writes_the_relabel_into_the_archive(book, monke
     res = ta.run_audit(book, list(docs.values()), cfg=state.cfg())
     row = next(r for r in res["rows"] if r["ticker"] == "BLSE.NS")
     assert row["id"] == aid and row["reason"] == RESTATED and row["reason_before"] == "STOP_LOSS"
-    # a forced re-price of the restated row never relabels the booked reason away
-    c.post("/trades/correct", data={"id": aid, "force": "1"}, follow_redirects=False)
+    # a forced re-price of the restated row is a plain price fix: it sends no reason
+    assert _q(c.post("/trades/correct", data={"id": aid, "force": "1"},
+                     follow_redirects=False))["corrected"] == ["1"]
+    assert calls[-1][0] == aid and "reason" not in calls[-1][1]
     assert docs[aid]["reason"] == RESTATED and docs[aid]["reason_before"] == "STOP_LOSS"
+
+
+def test_an_archived_row_restated_again_keeps_its_booked_reason(book, monkeypatch):
+    """An archived row already relabelled (a first action) that a later action
+    restates again: the kept reason is read from the archived row itself."""
+    t = _trade(ticker="BLSE.NS", qty=100, entry=320.16, exit_=157.47, reason=RESTATED)
+    t.reason_before = "STOP_LOSS"
+    aid = db._trade_key(t.to_dict())
+    docs = {aid: {**t.to_dict(), "_id": aid, "pre_mars": False}}
+    calls = _fake_archive(monkeypatch, docs)
+    _blse_fetchers(monkeypatch)
+    assert _q(_owner().post("/trades/correct", data={"id": aid},
+                            follow_redirects=False))["corrected"] == ["1"]
+    rid, fields = calls[-1]
+    assert rid == aid and fields["reason"] == RESTATED and fields["reason_before"] == "STOP_LOSS"
 
 
 def test_a_second_restatement_keeps_the_reason_it_was_sold_under(book, monkeypatch):
@@ -337,8 +354,76 @@ def test_the_start_up_job_stores_its_marker_only_after_the_relabel_is_saved(monk
     _wire(monkeypatch, book_, settings, archive=[_correction_line(blse)])
     res = scheduler.restated_reason_relabel()
     assert res["status"] == "done" and blse.reason == RESTATED
-    assert settings.stored == {scheduler.RESTATED_RELABEL_MARKER: True}
+    key = "BLSE.NS|2026-10-01T04:05:00|2026-10-07T05:00:00|12424"
+    assert settings.stored == {scheduler.RESTATED_RELABEL_MARKER: True,
+                               scheduler.RESTATED_RELABEL_LIVE: [
+                                   {"key": key, "reason_before": "STOP_LOSS"}]}
     assert scheduler.restated_reason_relabel()["status"] == "done_before"
+
+
+def test_a_book_an_older_build_saved_over_is_relabelled_again(monkeypatch):
+    """Review of 15 Dec (critic C1): a new deploy relabels and stores the
+    marker, then fails its health check; the old build still serving saves its
+    own copy of the book (BLSE: STOP_LOSS again). The next start-up of the new
+    build relabels it again instead of trusting the marker."""
+    blse = _restated_blse()                          # the book as the old build saved it
+    book_ = _Book([blse])
+    key = "BLSE.NS|2026-10-01T04:05:00|2026-10-07T05:00:00|12424"
+    settings = _Settings({scheduler.RESTATED_RELABEL_MARKER: True,
+                          scheduler.RESTATED_RELABEL_LIVE: [{"key": key, "reason_before": "STOP_LOSS"}]})
+    saves = []
+    _wire(monkeypatch, book_, settings, archive_error=AssertionError("no archive read"))
+    book_.save = lambda: saves.append(1) or True
+    res = scheduler.restated_reason_relabel()
+    assert res["status"] == "reapplied" and blse.reason == RESTATED and blse.reason_before == "STOP_LOSS"
+    line = book_.decision_journal[-1]
+    assert line["action"] == ta.RELABEL_ACTION and line["reapplied"] is True and saves == [1]
+    # once it reads relabelled again, later start-ups change nothing
+    assert scheduler.restated_reason_relabel()["status"] == "done_before" and saves == [1]
+
+
+def test_a_reapply_whose_save_is_refused_tries_again(monkeypatch):
+    blse = _restated_blse()
+    book_ = _Book([blse])
+    key = "BLSE.NS|2026-10-01T04:05:00|2026-10-07T05:00:00|12424"
+    settings = _Settings({scheduler.RESTATED_RELABEL_MARKER: True,
+                          scheduler.RESTATED_RELABEL_LIVE: [{"key": key, "reason_before": "STOP_LOSS"}]})
+    sched = _wire(monkeypatch, book_, settings, save_ok=False)
+    assert scheduler.restated_reason_relabel()["status"] == "reapply_unsaved"
+    assert len(sched.jobs) == 1
+
+
+def test_a_failed_archive_relabel_stores_no_marker(monkeypatch):
+    t = _trade(ticker="ARC.NS", reason="STOP_LOSS")
+    book_ = _Book([])
+    settings = _Settings()
+
+    def down(key):
+        raise RuntimeError("archive write timed out")
+    sched = _wire(monkeypatch, book_, settings, archive=[_correction_line(t, where="archive")],
+                  relabel=down)
+    res = scheduler.restated_reason_relabel()
+    assert res["status"] == "incomplete" and res["failed"] and settings.stored == {}
+    assert len(sched.jobs) == 1
+
+
+def test_a_busy_book_makes_the_job_try_again(monkeypatch):
+    from contextlib import contextmanager
+
+    import trading.modes as modes
+    blse = _restated_blse()
+    book_ = _Book([blse])
+    settings = _Settings()
+    sched = _wire(monkeypatch, book_, settings, archive=[_correction_line(blse)])
+
+    @contextmanager
+    def busy(timeout=None):
+        raise modes.ModeBusy("a scan holds the book")
+        yield
+    monkeypatch.setattr(modes, "holding_mode_lock", busy)
+    res = scheduler.restated_reason_relabel()
+    assert res["status"] == "busy" and settings.stored == {} and blse.reason == "STOP_LOSS"
+    assert len(sched.jobs) == 1 and sched.jobs[0][2]["kwargs"] == {"attempt": 2}
 
 
 @pytest.mark.parametrize("case", ["journal_unread", "save_refused", "book_not_durable"])
@@ -545,3 +630,15 @@ def test_the_database_helpers_raise_when_they_cannot_read(monkeypatch):
         db.relabel_archived_trade("a")
     with pytest.raises(RuntimeError):
         db.find_journal_archive_lines(("TRADE_PRICE_CORRECTED",))
+
+
+def test_the_recheck_waits_for_the_durable_book(monkeypatch):
+    blse = _restated_blse()
+    book_ = _Book([blse])
+    key = "BLSE.NS|2026-10-01T04:05:00|2026-10-07T05:00:00|12424"
+    settings = _Settings({scheduler.RESTATED_RELABEL_MARKER: True,
+                          scheduler.RESTATED_RELABEL_LIVE: [{"key": key, "reason_before": "STOP_LOSS"}]})
+    sched = _wire(monkeypatch, book_, settings)
+    book_._durable_book_loaded = False
+    assert scheduler.restated_reason_relabel()["status"] == "book_not_durable"
+    assert blse.reason == "STOP_LOSS" and book_.decision_journal == [] and len(sched.jobs) == 1

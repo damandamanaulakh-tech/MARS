@@ -1475,6 +1475,10 @@ def _valuation_precompute_job() -> None:
 
 # Row S6 one-time start-up step (see restated_reason_relabel).
 RESTATED_RELABEL_MARKER = "restated_reason_2026_12_15"
+# the live trades the step relabelled, kept beside the marker: a book an older
+# build saves over after a failed deploy is checked against it at every
+# start-up (review of 15 Dec, critic C1)
+RESTATED_RELABEL_LIVE = "restated_reason_2026_12_15_live"
 RESTATED_RELABEL_DELAY_S = 240        # after the boot catch-up (120 s) has begun
 RESTATED_RELABEL_RETRY_S = 900        # could not finish: try again in 15 minutes
 RESTATED_RELABEL_TRIES = 8            # ... up to 2 hours; then at the next start-up
@@ -1535,8 +1539,9 @@ def restated_reason_relabel(attempt: int = 1) -> dict:
 
     if not db.is_connected():
         return again("no_database")
-    if db.load_settings(doc_id="migrations").get(RESTATED_RELABEL_MARKER):
-        return {"status": "done_before"}
+    marks = db.load_settings(doc_id="migrations")
+    if marks.get(RESTATED_RELABEL_MARKER):
+        return _recheck_restated_relabel(list(marks.get(RESTATED_RELABEL_LIVE) or []), again)
     p = state.portfolio()
     if not getattr(p, "_durable_book_loaded", False) or db.recovered_pending():
         # a fallback book holds none of the live trades: every line would read
@@ -1562,10 +1567,42 @@ def restated_reason_relabel(attempt: int = 1) -> dict:
         return again("busy")
     if out["failed"] or not saved:
         return again("incomplete", **out)
-    db.save_settings({RESTATED_RELABEL_MARKER: True}, doc_id="migrations")
+    db.save_settings({RESTATED_RELABEL_MARKER: True, RESTATED_RELABEL_LIVE: out["live"]},
+                     doc_id="migrations")
     log.info("row S6 relabel: %d relabelled, %d already, %d not found (of %d lines)",
              len(out["relabelled"]), len(out["already"]), len(out["missing"]), out["lines"])
     return {"status": "done", **out}
+
+
+def _recheck_restated_relabel(live: list, again) -> dict:
+    """Every later start-up: a live trade the step relabelled that reads its
+    booked reason again (a book saved over by an older build after a failed
+    deploy) is relabelled again. Cheap: no archive read; the book is locked
+    only when something needs it."""
+    from datetime import datetime as _dt
+
+    from trading.engine import _CA_LOCK
+    from trading.modes import MODE_LOCK_WAIT_S, ModeBusy, holding_mode_lock
+
+    from . import db, state, trade_audit
+    if not live:
+        return {"status": "done_before"}
+    p = state.portfolio()
+    if not getattr(p, "_durable_book_loaded", False) or db.recovered_pending():
+        return again("book_not_durable")
+    if not trade_audit.needs_reapply(p, live):
+        return {"status": "done_before"}
+    try:
+        with trade_audit.APPLY_LOCK:
+            with holding_mode_lock(timeout=MODE_LOCK_WAIT_S), _CA_LOCK:
+                done = trade_audit.reapply_relabels(p, live, now=_dt.utcnow())
+                saved = bool(p.save()) if done else True
+    except ModeBusy:
+        return again("busy")
+    if not saved:
+        return again("reapply_unsaved", reapplied=done)
+    log.warning("row S6 relabel re-applied to %d trade(s) a saved book had lost", len(done))
+    return {"status": "reapplied", "reapplied": done}
 
 
 def valuation_catchup_if_stale(where: str = "catchup", now_ist=None) -> bool:

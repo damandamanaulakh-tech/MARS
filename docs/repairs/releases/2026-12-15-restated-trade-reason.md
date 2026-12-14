@@ -48,20 +48,63 @@ strategy and counted the trade in the momentum sample.
 - **Trades restated before this build (BLSE)** are relabelled once, by
   `scheduler.restated_reason_relabel`, run 4 minutes after start-up:
   - It finds them ONLY from the journal's TRADE_PRICE_CORRECTED lines of kind closed that carry a
-    corporate action. It reads the in-memory journal and the archived journal
-    (`db.find_journal_archive_lines`, a filtered read of the archive's `action` field).
+    corporate action and no `reason_after` (a line this build wrote was relabelled by the tap
+    itself). It reads, in this order, a copy of the in-memory journal, the local overflow file and the
+    whole archived journal (`db.find_journal_archive_lines`, a filtered read of the archive's `action`
+    field, up to 3 minutes, off every lock). A save that moves a line out of memory meanwhile has
+    already written it to the archive, which is read afterwards. A read that matches more than 20,000
+    lines is refused, never taken as complete.
   - `ca_applied` is not used: a holding that absorbed a split while held carries it too, and its exit
     is real.
   - A live trade is relabelled in the book. An archived row goes through `db.relabel_archived_trade`,
     which keeps the booked reason and never overwrites one already kept.
   - Each relabel writes one TRADE_REASON_RELABELED journal line. Nothing but the reason changes.
-  - The marker `restated_reason_2026_12_15` is stored only when the archived journal was read, every
-    relabel landed and the book save was confirmed. Otherwise the step runs again at the next
-    start-up. A scan holding the book makes it wait 10 minutes (up to 6 tries).
+    An archived row relabelled by an earlier start-up whose book save (and so its journal line) never
+    landed gets its line at the next start-up (`journaled_late`).
+  - It runs only on the durable book: a start-up whose first book read was refused works on a
+    fallback book that holds none of the live trades.
+  - The marker `restated_reason_2026_12_15` is stored only when the journal was read in full, every
+    relabel landed and the book save was confirmed. Otherwise the step tries again every 15 minutes (up
+    to 8 tries) and at the next start-up. A scan holding the book counts as one of those tries.
+  - Beside the marker it keeps the live trades it relabelled (`restated_reason_2026_12_15_live`). Every
+    later start-up checks them: one that reads its booked reason again (a book an older build saved
+    over after a failed deploy, as on 28 Sep) is relabelled again, journaled `reapplied`. This check
+    reads no archive and locks the book only when something needs it.
   - It runs after start-up, not inside it: a slow start-up fails Render's health check
     (28 Sep 2026).
   - The "already corrected" guard reads the relabel lines too, so a relabelled trade is still refused
     as already corrected.
+
+## Review (15 Dec)
+
+An independent review (three readers, two skeptics per reader, one completeness critic) returned 13
+findings plus one from the critic. 4 were upheld, 8 split one to one and 1 refuted. Every upheld or
+split finding was either fixed or answered:
+
+1. **The relabel could store its marker on a fallback book** (start-up after a refused book read):
+   every live trade read "not found". It now waits for the durable book.
+2. **The archive read was capped at 500 lines, oldest first, and a cut-off read counted as complete.**
+   It now reads up to 20,000 lines and refuses more. One skeptic noted the live archive held a single
+   TRADE_PRICE_CORRECTED line on 25 Nov; the guard costs nothing.
+3. **A line moved from memory to the archive between the two reads was in neither.** Memory is now
+   copied first, then the overflow file, then the archive.
+4. **An archived row could be relabelled with its journal line lost** (save refused, then a restart).
+   The next start-up writes the line, marked late.
+5. **The marker was global while a live relabel lives in the book** (critic): an older build saving
+   over the book after a failed deploy would undo it for good. The relabelled live trades are kept with
+   the marker and checked at every start-up.
+6. **Screens, the Kelly reason and the journal said the booked exit "fired on an unadjusted price"**,
+   which is not true of every exit (a maximum-hold exit fires on calendar days). They now say the exit
+   was booked on figures not adjusted for the split/bonus. As your row says, every restated trade gets
+   the label, so a restated maximum-hold trade leaves the sample too.
+7. **Tests:**
+   - two job paths had no test (no marker after a failed archive write; the busy-book retry);
+   - one assertion could not fail (the forced re-price of an archived row);
+   - the archived half of "a second restatement keeps the booked reason" was untested.
+   All are now tested, and the mutation count below is re-measured.
+
+Refuted: that the archive scan always overruns its time limit (not measured). It runs off every lock,
+with a 3-minute limit and in-process retries.
 
 ## What does not change
 
@@ -74,8 +117,8 @@ strategy and counted the trade in the momentum sample.
 
 ## Tests
 
-`web/tests/test_restated_reason_2026_12_15.py`, 22 tests. Each S6 guard is pinned: switching any of 29
-of them off turns a test red (29 of 29 mutations caught). They cover:
+`web/tests/test_restated_reason_2026_12_15.py`, 36 tests. Each S6 guard is pinned: switching any of 48
+of them off turns a test red (48 of 48 mutations caught). They cover:
 
 - a live and an archived restatement relabelled, with the booked reason kept;
 - a second restatement that keeps the first booked reason;
