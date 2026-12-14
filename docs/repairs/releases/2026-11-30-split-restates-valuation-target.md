@@ -288,7 +288,9 @@ live; with this change it is skipped and named instead.
 * **The audit route does not check that an ex-date is in the past** (the
   engine's adjuster does). Older than this change. If it ever restated a
   position for a future-dated action, the guard in change 3 would withhold the
-  valuation-exit judgement until that date.
+  valuation-exit judgement until that date. *(Closed by CA-02, row S36, 14 Dec 2026: the audit
+  counts only actions effective by the audit day - see
+  `2026-12-14-audit-future-corporate-actions.md`.)*
 
 ## Found while measuring VAL-17 — recorded as CA-01, not fixed here
 

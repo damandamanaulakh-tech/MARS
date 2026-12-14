@@ -64,3 +64,40 @@ Each guard below is pinned by a test that fails without it (9 mutations, each ca
   nothing; after it, it restates once and records the action; a repeat is refused.
 - One audit day for every row; a cached result is reused on the same day and recomputed on the next.
 - The audit page lists the announced action and no restatement.
+
+## Review, 14 Dec
+
+An independent review (three readers, two skeptics per finding, a completeness critic) upheld five
+findings and the critic added four; all are fixed, each pinned by a test that fails without it (22
+mutations, each caught):
+
+1. **Money: the 09:15 cut-over guessed when Upstox adjusts its candles.** Nothing measures whether
+   Upstox back-adjusts the evening before an ex-date, at the open or later. A candle series read at
+   09:10 and reused at 09:16 (the candle cache is 30 minutes) was scaled x2: a right fill read wrong,
+   and a Correct tap would rewrite it at double the price or restate a holding at twice its cost.
+   Guessing early instead credits cash and lets the adjuster split the holding again. **Now no fill of
+   a name is corrected from the session before its ex-date to the session after** (`unsettled_dates`:
+   trading sessions on the shared calendar, holidays skipped). The row is shown with the reason; the
+   ex-date adjuster handles the ex-date, as it always has. The tap re-checks it.
+2. **The "announced" note promised the adjuster would restate every action.** A rights issue is never
+   applied, and a consolidation that leaves less than one share is not applied by the adjuster either.
+   Announced rights are listed apart ("never applied automatically"), a sub-share consolidation is
+   named as one ("settle by hand"), and the note says the adjuster acts from 09:15 on the ex-date if
+   the app runs within 5 sessions of it.
+3. **A Correct tap could book a holding of 0 shares** (a consolidation on a tiny holding; the adjuster
+   refuses it). The row is shown and never corrected.
+4. **An audit restatement never queued the stock's history re-fetch** (the adjuster's own re-fetch
+   skips a key already recorded): the stored series stayed half raw, half adjusted, which the exit pass
+   reads as a -50% crash. The tap now queues the re-fetch, and a restart still owes it (the journal's
+   TRADE_PRICE_CORRECTED line of an open restatement counts like CORPORATE_ACTION_APPLIED).
+5. **A holding the old fault already restated before its ex-date** was hidden by the fix and offered a
+   wrong correction. It is now flagged ("restated before its ex-date by an earlier audit tap") and
+   never corrected by the audit; it needs a hand fix.
+6. **A page read on one audit day and tapped on another** (or across 09:15) applied rows the owner
+   never saw. The Correct forms carry the page's audit day; a tap on a different one changes nothing
+   ("the audit changed since you opened it").
+7. The "one audit day for every row" claim now has its own test, and the "Correct all N flagged" count
+   leaves out the rows held back.
+
+Rejected by the skeptics, not changed: the acceptance wording for closed trades (it means "an action
+after the fill that has not happened"), and test-quality notes that did not reproduce.

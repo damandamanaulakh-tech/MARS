@@ -772,9 +772,10 @@ async def correct_trade_prices(request: Request):
     if side not in ("", "BUY", "SELL"):
         side = ""
     force = (form.get("force") or "") == "1"
+    seen_asof = (form.get("ca_asof") or "").strip()     # row S36 review: the page's audit day
     # the audit read can fetch candles for up to the time budget: off the
     # event loop, so /healthz and every other page keep answering meanwhile
-    q = await run_in_threadpool(_correct_trades, ids, all_flagged, side, force)
+    q = await run_in_threadpool(_correct_trades, ids, all_flagged, side, force, seen_asof)
     return RedirectResponse("/trades?" + urlencode({"audit": "1", **q}) + "#audit",
                             status_code=303)
 
@@ -785,7 +786,8 @@ def _row_name(rid: str) -> str:
     return parts[1] if parts[0] == "POS" and len(parts) > 1 else parts[0]
 
 
-def _correct_trades(ids: list, all_flagged: bool, side: str, force: bool) -> dict:
+def _correct_trades(ids: list, all_flagged: bool, side: str, force: bool,
+                    seen_asof: str = "") -> dict:
     """Audit read + rewrite + save under trade_audit.APPLY_LOCK, so a double
     tap can never apply one correction twice. Returns the redirect params."""
     from .. import db, trade_audit
@@ -795,6 +797,14 @@ def _correct_trades(ids: list, all_flagged: bool, side: str, force: bool) -> dic
         result = _run_trade_audit(p, cfg, db)
         if result.get("error"):
             return {"audit_error": str(result["error"])[:200]}
+        got = result.get("ca_asof") or {}
+        now_asof = f"{got.get('day', '')}|{got.get('preopen') or ''}"
+        if seen_asof and seen_asof != now_asof:
+            # row S36 review: the page was read on another audit day (or the
+            # other side of 09:15) - the rows it showed are not the ones now
+            return {"audit_error": "the audit changed since you opened it (a new day or "
+                                   "09:15 passed) - nothing was changed; reopen it and "
+                                   "check again"}
         if all_flagged:
             # a row that needs the corporate-action record first is never
             # corrected on a guess; it stays flagged on the page

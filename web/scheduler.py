@@ -770,7 +770,9 @@ def _refetch_owed_from_journal(p) -> set:
     for e in (p.decision_journal or [])[-3000:]:
         act = e.get("action")
         ts = str(e.get("ts") or "")
-        if act == "CORPORATE_ACTION_APPLIED" and ts >= cutoff:
+        restated = (act == "TRADE_PRICE_CORRECTED" and e.get("kind") == "open"
+                    and e.get("corporate_action"))     # row S36 review: an audit restatement
+        if (act == "CORPORATE_ACTION_APPLIED" or restated) and ts >= cutoff:
             last_applied[e.get("ticker")] = max(ts, last_applied.get(e.get("ticker"), ""))
         elif act == "HISTORY_REFETCHED":
             last_refetch[e.get("ticker")] = max(ts, last_refetch.get(e.get("ticker"), ""))
