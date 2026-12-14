@@ -137,8 +137,9 @@ one-page record, every number checked against the code, is
   TORNTPHARM, CONCOR, PNB, DIVISLAB, FEDERALBNK — await these taps.
 - **🟢 Order ticket (Scan page):** like a broker order form. Type the
   ticker, then fill only what YOU want to control — qty (blank = app
-  sizes it), Market or Limit (limit waits for your price, valid for the
-  day, expires 15:25), your own stop %, your own target % (blank =
+  sizes it), Market or Limit (limit waits for your price until 15:25 of
+  its trading day - placed after 15:25 or on a closed day, until the next
+  trading day's 15:25 - then expires), your own stop %, your own target % (blank =
   preset). Resting limit orders show in their own list with a CANCEL
   button; every placement/fill/cancel/expiry is journaled.
 - **🎹 Tap any piano note:** every cell/name in the Parameter Piano

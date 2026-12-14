@@ -584,7 +584,7 @@ def test_a_scan_whose_rotation_sold_then_met_the_close_records_the_buy_not_made(
 
 @pytest.mark.parametrize("refusal,sold_rest", [
     ("intraday_quote_expired_before_exit", True),     # held for later; the cut goes on (review of 9 Dec)
-    ("intraday_market_closed", True),                 # one intraday name's own refusal (round 3 critic)
+    ("intraday_market_closed", False),                # raised only outside the session: the cut waits too
     ("market_closed_at_booking", False),              # the cut waits for the next session
 ])
 def test_the_drawdown_cut_holds_a_refused_name_and_never_raises(tmp_path, monkeypatch, refusal, sold_rest):
@@ -735,10 +735,15 @@ def test_15_25_passing_while_a_fill_waits_for_the_book_books_nothing(eng, monkey
 
 # ------------------------------------- review of 9 Dec, round 3: the critic
 
-def test_the_kill_switch_holds_an_intraday_names_own_refusal_and_sells_the_rest(eng, monkeypatch):
-    """An intraday holding past its 15:25 deadline refuses its own sale (the
-    square-off owns it). That refusal is about that name only: the kill switch
-    holds it and goes on selling the rest. Only the market closing stops it."""
+def test_the_kill_switch_stops_at_an_intraday_holdings_own_after_close_refusal(eng, monkeypatch):
+    """An intraday holding's own refusal (`intraday_market_closed`) is raised
+    only outside the session - the market has closed for every holding - so
+    the kill switch treats it as the close: it journals it and stops. (An
+    earlier cut read it as "past 15:25" and went on to the next name.) The
+    real path reaches it only when 15:30:00 passes between a holding's price
+    check and its booking - the kill switch leaves a due intraday holding to
+    the square-off, and no price is usable after the close - so the refusal
+    is stubbed here."""
     _intraday(eng, "A.NS")
     _hold(eng, "B.NS")
     _frames(monkeypatch, eng, ["A.NS", "B.NS"])
@@ -746,32 +751,37 @@ def test_the_kill_switch_holds_an_intraday_names_own_refusal_and_sells_the_rest(
     eng._clock[0] = _utc(15, 20)
     monkeypatch.setattr("trading.engine.score_for_mode", lambda *a, **k: (80.0, {}))
     _latched_kill_switch(eng, monkeypatch)
+    monkeypatch.setattr(eng, "_sweep_due_intraday", lambda: [])
     real_close = eng._close
+    tried = []
 
     def close(ticker, *a, **k):
-        if ticker == "A.NS":
-            raise ValueError("intraday_market_closed")
+        if a and a[1] == "KILL_SWITCH":
+            tried.append(ticker)
+            if ticker == "A.NS":
+                raise ValueError("intraday_market_closed")
         return real_close(ticker, *a, **k)
     monkeypatch.setattr(eng, "_close", close)
-    monkeypatch.setattr(eng, "_sweep_due_intraday", lambda: [])
     monkeypatch.setattr(eng.portfolio, "save", lambda *a, **k: True)
-    eng.refresh()
-    assert [(t.ticker, t.reason) for t in eng.portfolio.trades] == [("B.NS", "KILL_SWITCH")]
-    assert "A.NS" in eng.portfolio.positions
-    held = [j for j in eng.portfolio.decision_journal
+    eng.refresh()                                     # does not raise
+    assert tried == ["A.NS"]                          # stopped at it, like the close
+    assert not [t for t in eng.portfolio.trades if t.reason == "KILL_SWITCH"]
+    assert [j for j in eng.portfolio.decision_journal
             if j.get("ticker") == "A.NS" and "intraday_market_closed" in str(j)]
-    assert held                                       # the held name is journaled, not silent
 
 
 def _crossing_scan(tmp_path, monkeypatch, cross_at):
     """The rotation scan with an intraday holding due at 15:25 today. The
     engine clock starts at 15:20 and moves past 15:25 at `cross_at`
-    ("fetch" = the history fetch, "scoring" = after the fetch, while picks
-    are scored, "rotation" = the rotation step, None = never). Returns the engine and the order of the steps it took."""
+    ("fetch" = the history fetch, "scoring" = right after it, "scoring_loop"
+    = while the first name is scored, "gate_loop" = while the first pick is
+    gated, "last_gate" = while the last pick is gated, "rotation" = the rotation step, "after_booking" = right after the
+    booking loop, None = never). Returns the engine and the order of the steps it took."""
     from trading.tests.test_audit_s4_s9_2026_10_02 import _scan_engine
     clock = freeze_engine(monkeypatch, datetime(2026, 12, 8, 15, 20, tzinfo=IST))
     e = _scan_engine(tmp_path, monkeypatch, event=None)
     e.cfg.category_budgets_enabled = False
+    e.cfg.custom_universe = ("UPP.NS", "UPP2.NS")     # two names: a crossing inside a loop is seen
     e.portfolio.cash = 50_00_000.0
     _intraday(e, "DAY.NS")
     import trading.engine as engine_mod
@@ -784,7 +794,11 @@ def _crossing_scan(tmp_path, monkeypatch, cross_at):
     real_fetch = engine_mod.fetch_daily
 
     def fetch(tickers, period="6mo"):
-        out = real_fetch(tickers, period=period)
+        if isinstance(tickers, str):
+            tickers = [tickers]
+        out = real_fetch([t for t in tickers if t != "UPP2.NS"], period=period)
+        if "UPP2.NS" in tickers:
+            out["UPP2.NS"] = real_fetch(["UPP.NS"], period=period)["UPP.NS"].copy()
         if cross_at == "fetch" and "fetch" not in steps:
             clock[0] = _utc(15, 25, 30)
         steps.append("fetch")
@@ -808,6 +822,36 @@ def _crossing_scan(tmp_path, monkeypatch, cross_at):
         steps.append("rotation")
         return out
     monkeypatch.setattr(e, "_rotation_exits", rotation)
+    import trading.quality as quality_mod
+    real_quality = quality_mod.quality_score
+
+    def quality(*a, **k):                              # called once per name in the scoring loop
+        if cross_at == "scoring_loop" and "q" not in steps:
+            clock[0] = _utc(15, 25, 30)
+        steps.append("q")
+        return real_quality(*a, **k)
+    monkeypatch.setattr(quality_mod, "quality_score", quality)
+    real_persist = e._check_entry_persistence
+
+    def persist(*a, **k):                              # from scan() itself: once per pick in the gate loop
+        import sys
+        if sys._getframe(1).f_code.co_name != "scan":
+            return real_persist(*a, **k)               # the planning / booking steps' own checks
+        if cross_at == "gate_loop" and "persist" not in steps:
+            clock[0] = _utc(15, 25, 30)
+        if cross_at == "last_gate" and steps.count("persist") == 1:   # the second (last) pick
+            clock[0] = _utc(15, 25, 30)
+        steps.append("persist")
+        return real_persist(*a, **k)
+    monkeypatch.setattr(e, "_check_entry_persistence", persist)
+    real_buys = e._journal_rotation_buys
+
+    def after_booking(*a, **k):                        # right after the booking loop
+        if cross_at == "after_booking":
+            clock[0] = _utc(15, 25, 30)
+        steps.append("booked")
+        return real_buys(*a, **k)
+    monkeypatch.setattr(e, "_journal_rotation_buys", after_booking)
     real_open = e._open
     monkeypatch.setattr(e, "_open", lambda pick, *a, **k: steps.append("open:" + pick["ticker"]) or real_open(pick, *a, **k))
     e.scan()
@@ -838,3 +882,34 @@ def test_a_scan_crossing_15_25_during_rotation_squares_off_before_booking(tmp_pa
 def test_a_scan_that_ends_before_15_25_does_not_square_off(tmp_path, monkeypatch):
     _, steps = _crossing_scan(tmp_path, monkeypatch, None)
     assert "sweep" not in steps and "open:UPP.NS" in steps          # the pick still books
+    assert steps.count("q") >= 2 and steps.count("persist") >= 2    # the loop tests below see two names
+
+
+def test_a_scan_crossing_15_25_inside_the_scoring_loop_squares_off_before_the_next_name(tmp_path, monkeypatch):
+    """Review (14 Dec): scoring ~1,200 names is the slowest part of a pass; a
+    crossing there is acted on at the next name, not after the whole loop."""
+    _, steps = _crossing_scan(tmp_path, monkeypatch, "scoring_loop")
+    assert steps.count("sweep") == 1
+    first_q = steps.index("q")
+    assert first_q < steps.index("sweep") < steps.index("q", first_q + 1)
+
+
+def test_a_scan_crossing_15_25_inside_the_gate_loop_squares_off_before_the_next_pick(tmp_path, monkeypatch):
+    _, steps = _crossing_scan(tmp_path, monkeypatch, "gate_loop")
+    assert steps.count("sweep") == 1
+    first = steps.index("persist")
+    assert first < steps.index("sweep") < steps.index("persist", first + 1)
+
+
+def test_a_scan_crossing_15_25_on_the_last_pick_gate_squares_off_before_rotation(tmp_path, monkeypatch):
+    _, steps = _crossing_scan(tmp_path, monkeypatch, "last_gate")
+    assert steps.count("persist") == 2 and steps.count("sweep") == 1
+    last = len(steps) - 1 - steps[::-1].index("persist")
+    assert last < steps.index("sweep") < steps.index("rotation")
+
+
+def test_a_scan_crossing_15_25_after_booking_squares_off_in_the_matrix_build(tmp_path, monkeypatch):
+    """The work after booking (the scan matrix reads every ranked row) is
+    watched too, not only the scan's last line."""
+    _, steps = _crossing_scan(tmp_path, monkeypatch, "after_booking")
+    assert steps.count("sweep") == 1 and steps.index("booked") < steps.index("sweep")

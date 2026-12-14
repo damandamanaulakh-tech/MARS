@@ -196,21 +196,26 @@ its fix (7 mutations, each caught):
    after 15:25. They run again inside the book lock, right before the booking.
 
 
-## Final check for anything missed, 9 Dec
+## Final check for anything missed, 9 Dec (corrected 14 Dec)
 
-A final reader looked for findings the three rounds had missed and found three more; all are fixed,
-each pinned by a test that fails without it (6 mutations, each caught):
+A final reader looked for findings the three rounds had missed; a review of those fixes (14 Dec)
+corrected two of them. As shipped, each is pinned by a test that fails without it (9 mutations,
+each caught):
 
 1. **Money: a rotation pass running past 15:25 squared off intraday holdings only at its start and
    end.** A scan holds the mode lock, so the 15:25 square-off job waits for it; on a long pass an
    intraday holding stayed open past its deadline, and past 15:30 overnight if the pass ended after
-   the close. The scan now squares off due intraday holdings itself when the deadline passes during
-   the pass: after the slow history fetch, before rotation, and at the top of the booking loop, at most
-   once per pass, and only for a deadline that lay ahead when the pass began.
-2. **The kill switch and the drawdown ladder stopped selling when one intraday holding refused its
-   own sale** (`intraday_market_closed`, past its 15:25 deadline - the square-off owns it). That
-   refusal concerns that holding only: it is held and journaled, and the rest keep selling. Only the
-   market closing (`market_closed_at_booking`) stops the pass.
+   the close. The scan now watches the deadline throughout: after the history fetch, at every name
+   of the scoring loop (scoring ~1,200 names is the slowest part of a composite pass - the first
+   cut missed it), at every pick of the gate loop, after the gate pass, at every booking, and through
+   the scan-matrix build after booking. The watch is a clock read; once a deadline that lay ahead
+   when the pass began has passed, it squares off once (the scan's last line still squares off too).
+2. **Corrected: `intraday_market_closed` is raised only outside the session**, not "past 15:25" as
+   the first cut said. It means the market has closed for every holding, so the kill switch and the
+   drawdown ladder treat it as the close: journal it and stop (the first cut let them go on to the
+   next name, a change that described a case that cannot happen; it is undone). The real path meets
+   it only when 15:30:00 passes between a holding's price check and its booking.
 3. **The order ticket said "valid for the day" / "expires at 15:25".** It now states the rule: valid
    until 15:25 of its trading day; an order placed after 15:25, or on a closed day, lasts until the
-   next trading day's 15:25. The same words are in the `OWNER_ORDER_PLACED` journal line.
+   next trading day's 15:25. The same words are in the `OWNER_ORDER_PLACED` journal line and in the
+   owner's manual (docs/APP_BRIEF.md).

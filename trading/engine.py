@@ -421,6 +421,11 @@ class TradingEngine:
         # 15:25 square-off job waits for it; a long pass squares off itself
         # when an intraday deadline that lay ahead at its start passes.
         scan_next_due = self._next_intraday_deadline()
+
+        def _watch_deadline() -> None:
+            # Cheap (a clock read) until the deadline passes; then one sweep.
+            nonlocal scan_next_due
+            scan_next_due = self._sweep_if_crossed(scan_next_due)
         cfg = self.cfg
 
         def _context_line(entry: dict) -> None:
@@ -462,7 +467,7 @@ class TradingEngine:
             bench = fetch_daily([cfg.benchmark], period=history_period).get(cfg.benchmark)
             if side_pass:
                 self._side_daily_keep(universe, history_period, history, cover, bench)
-        scan_next_due = self._sweep_if_crossed(scan_next_due)     # the fetch may have crossed 15:25
+        _watch_deadline()                                          # the fetch may have crossed 15:25
         # Owner order 2026-11-26: the index-versus-typical-stock gap, read
         # once a pass by the Momentum scan (two years of bars for the whole
         # list are in hand here). Display only — nothing below reads it.
@@ -746,6 +751,7 @@ class TradingEngine:
 
         ranked: List[dict] = []
         for t in universe:
+            _watch_deadline()                  # scoring ~1,200 names can cross 15:25
             if t not in signal_history or signal_history[t].empty:
                 continue
             if cfg.mode == "intraday":
@@ -1274,6 +1280,7 @@ class TradingEngine:
             getattr(cfg, "intraday_entries_enabled", True)))
         cleared: list = []
         for pick in picks:
+            _watch_deadline()
             with de.capture(pick["decision"]):
                 if intraday_off:
                     de.put(pick["decision"], "intraday_switch", False, True,
@@ -1531,7 +1538,7 @@ class TradingEngine:
             except ValueError as exc:
                 skipped.extend({"ticker": pk["ticker"], "reason": str(exc)} for pk in cleared)
                 cleared = []
-        scan_next_due = self._sweep_if_crossed(scan_next_due)     # scoring may have crossed 15:25
+        _watch_deadline()                                          # the gate pass may have crossed 15:25
         self._rotation_funded = []
         try:
             rotated_out = [] if side_pass else self._rotation_exits(
@@ -1546,7 +1553,7 @@ class TradingEngine:
 
         market_closed_mid_pass = False      # row S13
         for pick in cleared:
-            scan_next_due = self._sweep_if_crossed(scan_next_due)
+            _watch_deadline()
             if market_closed_mid_pass or not self._trading_allowed(datetime.utcnow()):
                 # Row S13: the market closed during this pass - no pick is
                 # re-fetched, sized or booked; the next session's scan rescores.
@@ -1643,6 +1650,7 @@ class TradingEngine:
                 return ""
 
         def _all_structures(tkr: str) -> dict:
+            _watch_deadline()                  # the matrix build reads every row
             # Owner ask 2026-07-26: every candle structure is its OWN
             # parameter, not one lumped "candle confirm" lane. 18 structures
             # (10 bullish / 6 bearish / 2 neutral) recorded per stock.
@@ -2503,11 +2511,11 @@ class TradingEngine:
                 except ValueError as exc:
                     if str(exc).startswith("position_gone"):
                         continue        # row S12
-                    if str(exc).startswith("market_closed_at_booking"):
+                    if str(exc).startswith(("market_closed_at_booking", "intraday_market_closed")):
+                        # both mean the market is closed (an intraday holding's own
+                        # refusal is raised only outside the session)
                         de.journal_exit(self.portfolio, decision, "held", str(exc))
                         break           # row S13: the rest waits; the new day resets (owner 8 Dec)
-                    # An intraday holding's own refusal (past its 15:25 deadline, the
-                    # square-off owns it) holds that name only; the rest keep selling.
                     if not self._held_for_later(exc):
                         raise           # review of 9 Dec: an expired 1-minute candle waits too
                     de.journal_exit(self.portfolio, decision, "held", str(exc))
@@ -5993,10 +6001,9 @@ class TradingEngine:
                 except ValueError as exc:
                     if str(exc).startswith("position_gone"):
                         continue        # row S12
-                    if str(exc).startswith("market_closed_at_booking"):
+                    if str(exc).startswith(("market_closed_at_booking", "intraday_market_closed")):
                         de.journal_exit(p, decision, "held", str(exc))
-                        break           # row S13: the pending cut finishes next session
-                    # An intraday holding's own refusal holds that name only (S13 round 3).
+                        break           # row S13: the pending cut finishes next session (both mean closed)
                     if not self._held_for_later(exc):   # row X8; review of 9 Dec: expired candle too
                         raise
                     de.journal_exit(p, decision, "held", str(exc))
