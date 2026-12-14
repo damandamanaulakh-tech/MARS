@@ -104,6 +104,10 @@ def test_owner_paths_report_quote_expiry_without_debit_or_filled_order(tmp_path,
         assert response.status_code == 303 and 'intraday_quote_expired_before_booking' in response.headers['location']
         assert 'no position was opened' in client.get(response.headers['location']).text
     else:
+        # 2026-12-09 (row S13 review): the orders module reads its own clock for
+        # the order's day validity; it runs at NOW, like the order (placed at NOW).
+        from datetime import datetime as _dt
+        monkeypatch.setattr('trading.orders.datetime',type('_AtNow',(_dt,),{'utcnow':classmethod(lambda c: NOW.replace(tzinfo=None))}))
         order=orders.place_limit(p,ticker='AAA.NS',limit_price=101.,qty=10,now=NOW.replace(tzinfo=None))
         assert orders.process_open_orders(e,now=NOW.replace(tzinfo=None)) == []
         assert order['status'] == 'open' and order['note'] == 'intraday_quote_expired_before_booking'

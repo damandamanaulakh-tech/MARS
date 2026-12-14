@@ -19,7 +19,7 @@ down every single decision it makes — nothing is ever hidden or deleted.
 | **your login** | The ONE thing only you can do. Any time of day — the moment you connect, a missed morning scan runs itself |
 | 08:50 | Refreshes the full NSE list from Upstox (auto — ~2,400+ stocks, new listings enter same day) |
 | 09:20 | Scans the market: momentum first (a fresh ~50-stock slice of the whole NSE list daily, spread across the alphabet, plus everything held), then intraday, short, swing, positional — all five categories execute trades (your order 2026-08-30) |
-| every 30 min, 09:15-15:30 | Checks every stop and target at live prices (your order 2026-09-10). While a scan is running, the scan itself runs this check between categories, so no 30-minute slot is skipped (your order 2026-10-04) |
+| every 30 min, 09:15-15:30 | Checks every stop and target at live prices (your order 2026-09-10). While a scan is running, the scan itself runs this check between categories, so no 30-minute slot is skipped (your order 2026-10-04). One more check runs at 15:20 (your order 2026-12-08). Nothing is bought or sold after 15:30:00: the 15:30 run only records, and anything due then waits for the next session's first check (09:20-09:30) |
 | 14:30 | A second scan of all five categories (Intraday and Ocean within their own cash share; the other four on whatever cash is left — your orders 2026-10-04 and 2026-11-30 — it used to scan one category and stop at 60% invested) |
 | 15:25 | Force-sells every intraday position — no exceptions, ever |
 | 15:35 | Marks all positions at the closing prices (no buying or selling after 15:30) |
@@ -137,8 +137,9 @@ one-page record, every number checked against the code, is
   TORNTPHARM, CONCOR, PNB, DIVISLAB, FEDERALBNK — await these taps.
 - **🟢 Order ticket (Scan page):** like a broker order form. Type the
   ticker, then fill only what YOU want to control — qty (blank = app
-  sizes it), Market or Limit (limit waits for your price, valid for the
-  day, expires 15:25), your own stop %, your own target % (blank =
+  sizes it), Market or Limit (limit waits for your price until 15:25 of
+  its trading day - placed after 15:25 or on a closed day, until the next
+  trading day's 15:25 - then expires), your own stop %, your own target % (blank =
   preset). Resting limit orders show in their own list with a CANCEL
   button; every placement/fill/cancel/expiry is journaled.
 - **🎹 Tap any piano note:** every cell/name in the Parameter Piano

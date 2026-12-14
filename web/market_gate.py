@@ -37,7 +37,13 @@ def trading_blocked(cfg=None) -> Optional[str]:
     if cfg is not None and not bool(getattr(cfg, "market_hours_only", True)):
         return None
     if is_market_open():
-        return None
+        # Row S13: the shared calendar reads the whole 15:30 minute as open;
+        # the session ends at 15:30:00 to the second.
+        from datetime import datetime as _dt
+        from trading.intraday_recovery import in_session
+        if in_session(_dt.utcnow()):
+            return None
+        return "after_close"
     return market_state()
 
 

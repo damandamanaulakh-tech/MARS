@@ -417,6 +417,15 @@ class TradingEngine:
         if side_pass and self.cfg.mode != "intraday":
             raise ValueError("side_pass is the intraday 5-minute pass only")
         self.square_off_intraday()  # overdue exits precede slow history/scoring
+        # Row S13 review (9 Dec, round 3): a scan holds the mode lock, so the
+        # 15:25 square-off job waits for it; a long pass squares off itself
+        # when an intraday deadline that lay ahead at its start passes.
+        scan_next_due = self._next_intraday_deadline()
+
+        def _watch_deadline() -> None:
+            # Cheap (a clock read) until the deadline passes; then one sweep.
+            nonlocal scan_next_due
+            scan_next_due = self._sweep_if_crossed(scan_next_due)
         cfg = self.cfg
 
         def _context_line(entry: dict) -> None:
@@ -458,6 +467,7 @@ class TradingEngine:
             bench = fetch_daily([cfg.benchmark], period=history_period).get(cfg.benchmark)
             if side_pass:
                 self._side_daily_keep(universe, history_period, history, cover, bench)
+        _watch_deadline()                                          # the fetch may have crossed 15:25
         # Owner order 2026-11-26: the index-versus-typical-stock gap, read
         # once a pass by the Momentum scan (two years of bars for the whole
         # list are in hand here). Display only — nothing below reads it.
@@ -741,6 +751,7 @@ class TradingEngine:
 
         ranked: List[dict] = []
         for t in universe:
+            _watch_deadline()                  # scoring ~1,200 names can cross 15:25
             if t not in signal_history or signal_history[t].empty:
                 continue
             if cfg.mode == "intraday":
@@ -1269,6 +1280,7 @@ class TradingEngine:
             getattr(cfg, "intraday_entries_enabled", True)))
         cleared: list = []
         for pick in picks:
+            _watch_deadline()
             with de.capture(pick["decision"]):
                 if intraday_off:
                     de.put(pick["decision"], "intraday_switch", False, True,
@@ -1526,6 +1538,8 @@ class TradingEngine:
             except ValueError as exc:
                 skipped.extend({"ticker": pk["ticker"], "reason": str(exc)} for pk in cleared)
                 cleared = []
+        _watch_deadline()                                          # the gate pass may have crossed 15:25
+        self._rotation_funded = []
         try:
             rotated_out = [] if side_pass else self._rotation_exits(
                 cleared, now, entries_blocked=entries_blocked, history=history,
@@ -1537,7 +1551,16 @@ class TradingEngine:
         if rotated_out:
             cleared = [pk for pk in cleared if pk["ticker"] not in rotated_out]
 
+        market_closed_mid_pass = False      # row S13
         for pick in cleared:
+            _watch_deadline()
+            if market_closed_mid_pass or not self._trading_allowed(datetime.utcnow()):
+                # Row S13: the market closed during this pass - no pick is
+                # re-fetched, sized or booked; the next session's scan rescores.
+                market_closed_mid_pass = True
+                skipped.append({"ticker": pick["ticker"], "reason": "market_closed_at_booking",
+                                "category": self._loss_halt_category(pick, cfg)})
+                continue
             with de.capture(pick["decision"]):
                 if not ir.auto_entry_allowed(cfg.mode, datetime.utcnow(), cfg):
                     skipped.append({"ticker": pick["ticker"], "reason": "intraday_entry_deadline"})
@@ -1582,6 +1605,13 @@ class TradingEngine:
                 try:
                     self._open(pick, qty, fill, entry_now, initial_stop=initial_stop)
                 except ValueError as exc:
+                    if str(exc).startswith("market_closed_at_booking"):
+                        # Row S13: the close came during this pass - no later
+                        # pick books either; the next session's scan rescores.
+                        skipped.append({"ticker": pick["ticker"], "reason": "market_closed_at_booking",
+                                        "category": self._loss_halt_category(pick, cfg)})
+                        market_closed_mid_pass = True
+                        continue
                     if str(exc).startswith(("intraday_", "costs_", "portfolio_save_", "category_budget_", "strategy_batch_", "quote_stale")):
                         skipped.append({"ticker": pick["ticker"], "reason": str(exc),
                                         "category": self._loss_halt_category(pick, cfg)})
@@ -1594,6 +1624,7 @@ class TradingEngine:
         self._journal_budget_full(skipped, now)
         self._journal_intraday_off(skipped, now)
         self._journal_loss_halt(skipped, now)
+        self._journal_rotation_buys(opened, skipped)
 
         if side_pass:
             self._finish_side_pass(decisions, ranked, everest_picks, opened, skipped, now,
@@ -1604,7 +1635,7 @@ class TradingEngine:
             return ScanResult(ts=now, ranked=ranked, picks=picks, opened=opened, skipped=skipped)
 
         self.portfolio.last_scan = now.isoformat()
-        if self._trading_allowed(now):
+        if self._trading_allowed(now) and not market_closed_mid_pass:
             self.portfolio.last_scan_live = now.isoformat()
 
         def _candle_label(tkr: str) -> str:
@@ -1619,6 +1650,7 @@ class TradingEngine:
                 return ""
 
         def _all_structures(tkr: str) -> dict:
+            _watch_deadline()                  # the matrix build reads every row
             # Owner ask 2026-07-26: every candle structure is its OWN
             # parameter, not one lumped "candle confirm" lane. 18 structures
             # (10 bullish / 6 bearish / 2 neutral) recorded per stock.
@@ -2170,7 +2202,22 @@ class TradingEngine:
         stop_flags = self._stop_overdue_flags(history, now, marking_only)
         exits: list[str] = list(deadline_exits) + early_stops
         no_quote_held: list[str] = []
+        # Row S13 review (9 Dec): the 15:20 check holds the mode lock, so the
+        # 15:25 square-off job cannot run until this pass ends. The pass itself
+        # squares off once the earliest intraday deadline passes - at the top of
+        # whichever holding the loop is on, and again at the end - instead of
+        # only when the loop happens to reach a due intraday name.
+        # Only a deadline still ahead when the loop starts: one already passed
+        # was handled (or found unpriced) by the recovery at the top of this
+        # pass, and re-sweeping it would only re-save and re-fetch (review of
+        # 9 Dec, round 3).
+        loop_start = ir.utc(datetime.utcnow())
+        next_due = min((d for d in (ir.deadline(p) for p in self.portfolio.positions.values())
+                        if d is not None and d > loop_start), default=None)
         for ticker in list(self.portfolio.positions.keys()):
+            if next_due is not None and ir.utc(datetime.utcnow()) >= next_due:
+                next_due = None
+                exits.extend(self._sweep_due_intraday())
             pos = self.portfolio.positions.get(ticker)
             if pos is None:
                 continue  # an earlier deadline recovery may close several names
@@ -2311,7 +2358,7 @@ class TradingEngine:
                 except ValueError as exc:
                     if str(exc).startswith("position_gone"):
                         continue        # row S12: the owner sold it meanwhile
-                    if not str(exc).startswith("quote_stale"):
+                    if not self._held_for_later(exc):
                         raise
                     de.journal_exit(self.portfolio, decision, "held", str(exc))
                     continue
@@ -2383,6 +2430,13 @@ class TradingEngine:
                     with self.portfolio._lock:
                         if self.portfolio.positions.get(ticker) is not pos:
                             continue    # row S12: the owner sold it before the book was free
+                        try:
+                            # Row S13 (review of 9 Dec): the same booking check as
+                            # every buy and sale - one named MARKET_CLOSED_AT_BOOKING
+                            # line per holding and day.
+                            self._booking_check(ticker, "BUY", "PYRAMID_ADD", now)
+                        except ValueError:
+                            continue
                         if not qe.fill_fresh(prices, ticker, datetime.utcnow()):
                             continue    # row X8: aged past 60 s waiting for the book
                         if self.portfolio.entry_block_reason():
@@ -2457,8 +2511,13 @@ class TradingEngine:
                 except ValueError as exc:
                     if str(exc).startswith("position_gone"):
                         continue        # row S12
-                    if not str(exc).startswith("quote_stale"):
-                        raise
+                    if str(exc).startswith(("market_closed_at_booking", "intraday_market_closed")):
+                        # both mean the market is closed (an intraday holding's own
+                        # refusal is raised only outside the session)
+                        de.journal_exit(self.portfolio, decision, "held", str(exc))
+                        break           # row S13: the rest waits; the new day resets (owner 8 Dec)
+                    if not self._held_for_later(exc):
+                        raise           # review of 9 Dec: an expired 1-minute candle waits too
                     de.journal_exit(self.portfolio, decision, "held", str(exc))
                     continue
                 exits.append(ticker)
@@ -2475,11 +2534,40 @@ class TradingEngine:
                                            cut_allowed=not marking_only,
                                            marks=marks))
 
+        if next_due is not None and ir.utc(datetime.utcnow()) >= next_due:
+            exits.extend(self._sweep_due_intraday())   # row S13 review: the pass crossed 15:25 after its loop
         self._record_equity(marks, now)
         self.portfolio.save()
         summary = self._summary_dict(marks)
         summary["exits_this_refresh"] = exits
         return summary
+
+    def _next_intraday_deadline(self):
+        """The earliest intraday deadline still ahead (UTC), or None."""
+        now = ir.utc(datetime.utcnow())
+        return min((d for d in (ir.deadline(p) for p in list(self.portfolio.positions.values()))
+                    if d is not None and d > now), default=None)
+
+    def _sweep_if_crossed(self, next_due):
+        """Square off once when `next_due` has passed; returns the deadline
+        still to watch (None once swept)."""
+        if next_due is not None and ir.utc(datetime.utcnow()) >= next_due:
+            self._sweep_due_intraday()
+            return None
+        return next_due
+
+    def _sweep_due_intraday(self) -> list:
+        """Row S13 review (9 Dec): square off due intraday holdings from inside a
+        long pass (the 15:25 job waits for the pass's mode lock). Never raises:
+        when another thread holds the mode lock, that pass or the minute job
+        squares off instead."""
+        from .modes import ModeBusy
+        if not any(ir.is_due(p, datetime.utcnow()) for p in list(self.portfolio.positions.values())):
+            return []
+        try:
+            return self.square_off_intraday()
+        except ModeBusy:
+            return []
 
     # ---------- internals ----------
 
@@ -2590,6 +2678,10 @@ class TradingEngine:
                        passed=fresh)
             if not fresh:
                 raise ValueError("quote_stale_before_booking")
+        if cfg.mode != "intraday":
+            # Row S13: market hours re-checked at the booking itself (intraday
+            # has its own 15:25 deadline above). Before anything is written.
+            self._booking_check(pick["ticker"], "BUY", "entry", now)
         decision = copy.deepcopy(pick.get("decision") or de.new(pick["ticker"], cfg.mode, pick.get("entry_path", "direct"), now, pick.get("history")))
         decision.setdefault("market_context", ci.unavailable(pick["ticker"], now))
         de.put(decision, "entry_deadline_final", ir.utc(now).isoformat(), "Before intraday square-off deadline", passed=True,
@@ -3360,10 +3452,12 @@ class TradingEngine:
                     except ValueError as exc:
                         if str(exc).startswith("position_gone"):
                             continue    # row S12: sold by the owner meanwhile
-                        if not str(exc).startswith("quote_stale"):
+                        if not self._held_for_later(exc):
                             raise
                         entry["action"] = "DANGER_EXIT_HALF_WAITING"
-                        entry["why"] += " (price older than 60 s at booking: waits for the next check)"
+                        entry["why"] += (" (market closed at booking: waits for the next session)"
+                                         if "market_closed" in str(exc) else
+                                         " (price older than 60 s at booking: waits for the next check)")
             self.portfolio.decision_journal.append(entry)
             if entry.get("action") == "DANGER_EXIT_HALF_WAITING":
                 continue        # row X8: not done - the next check retries it
@@ -3826,6 +3920,7 @@ class TradingEngine:
         # group that cannot be carried out as rehearsed - never half a group
         # (review of 3 Dec).
         rotated: list = []
+        self._rotation_funded = []     # review of 9 Dec: what each sale was rehearsed to fund
         i = 0
         while i < len(chosen):
             gid = chosen[i]["group"]
@@ -3864,12 +3959,70 @@ class TradingEngine:
                 for c in members:
                     self._rotation_sell(c, live, datetime.utcnow(), fresh, min_prog, cash_floor, rotated)
             except ValueError as exc:
-                if not str(exc).startswith(("quote_stale", "position_gone")):
+                if not self._held_for_later(exc):
                     raise
                 log.warning("rotation sale held: %s", exc)
+                sold_here = [c["s"]["ticker"] for c in members if c["s"]["ticker"] in rotated]
+                if sold_here:
+                    # Review of 9 Dec: the rehearsed buy needed the whole group;
+                    # part of it sold before the refusal (the close, an old
+                    # price, an owner sale). Say so - the buy will not open on
+                    # these proceeds this pass.
+                    held_here = [c["s"]["ticker"] for c in members if c["s"]["ticker"] not in rotated]
+                    picks = sorted({x for c in members for x in (c.get("enables") or [c.get("fund")]) if x})
+                    self.portfolio.decision_journal.append({
+                        "ts": datetime.utcnow().isoformat(), "action": "ROTATION_GROUP_CUT",
+                        "sold": sold_here, "held": held_here, "picks": picks, "reason": str(exc),
+                        "why": (f"The buy of {', '.join(picks) or 'the pick'} was rehearsed on the sale of "
+                                f"{', '.join(sold_here + held_here)} together. {', '.join(sold_here)} sold; "
+                                f"{', '.join(held_here)} did not ({exc}). The rest of the plan stops; the "
+                                "opening loop still decides on the cash the book now has, and a "
+                                "ROTATION_BUY_NOT_MADE line follows if the buy does not open."),
+                    })
                 break
             i += len(members)
         return rotated
+
+    def _journal_rotation_buys(self, opened: list, skipped: list) -> None:
+        """Review of 9 Dec: a rotation sale's record says the rehearsed buy
+        opens. When the buy is then refused in the opening loop (the close at
+        its booking, an old price, the cash re-check), say so: one
+        ROTATION_BUY_NOT_MADE line, and the sold trade's record carries
+        buy_opened False (or True) for the trade check page. Never raises."""
+        try:
+            funded = getattr(self, "_rotation_funded", None) or []
+            if not funded:
+                return
+            reasons = {}
+            for r in skipped:
+                if r.get("ticker"):
+                    reasons[r["ticker"]] = r.get("reason")
+            for f in funded:
+                not_made = [x for x in f["picks"] if x not in opened]
+                gate = None
+                for tr in reversed(self.portfolio.trades[-50:]):
+                    if tr.ticker == f["sold"] and tr.reason == "ROTATION_EXIT":
+                        gate = ((((getattr(tr, "trade_evidence", None) or {}).get("exit") or {})
+                                 .get("gates") or {}).get("rotation"))
+                        break
+                if isinstance(gate, dict) and isinstance(gate.get("value"), dict):
+                    gate["value"]["buy_opened"] = not not_made
+                    if not_made:
+                        gate["value"]["buy_refused"] = {x: reasons.get(x) or "not opened" for x in not_made}
+                if not_made:
+                    why = ", ".join(f"{x}: {reasons.get(x) or 'not opened'}" for x in not_made)
+                    self.portfolio.decision_journal.append({
+                        "ts": datetime.utcnow().isoformat(), "action": "ROTATION_BUY_NOT_MADE",
+                        "sold": f["sold"], "picks": not_made,
+                        "reasons": {x: reasons.get(x) for x in not_made},
+                        "why": (f"The sale of {f['sold']} was rehearsed to let {', '.join(not_made)} "
+                                f"open; the buy was not made this pass ({why}). The cash stays in the "
+                                "book; the next pass decides again."),
+                    })
+        except Exception:
+            log.exception("rotation buy record failed")
+        finally:
+            self._rotation_funded = []
 
     ROTATION_MAX_REHEARSALS = 40   # rehearsals of the opening loop per rotation
 
@@ -3918,6 +4071,12 @@ class TradingEngine:
         with de.capture(decision):
             self._close(t, px, "ROTATION_EXIT", now)
         rotated.append(t)
+        funded = getattr(self, "_rotation_funded", None)
+        picks_for = list(c["enables"]) or ([fund] if fund else [])
+        if funded is not None and picks_for:
+            # every kind of rotation sale: a pick it let open, the cash-floor
+            # ticket, or the top-up of today's picks (round 3: all recorded)
+            funded.append({"sold": t, "picks": picks_for})
         freed = self.portfolio.cash - cash_before
         fund_score = next((pk.get("score") for pk in fresh if pk["ticker"] == fund), None)
         with_ = f" together with the sale of {', '.join(partners)}" if partners else ""
@@ -4384,6 +4543,7 @@ class TradingEngine:
         pos = self.portfolio.positions[ticker]
         if pos.mode == "intraday" and not ir.in_session(datetime.utcnow()):
             raise ValueError("intraday_market_closed")
+        self._booking_check(ticker, "SELL_PARTIAL", reason[:40], now)       # row S13
         if pos.qty <= 1:
             self._close(ticker, raw_price, reason, now)
             return
@@ -4445,6 +4605,7 @@ class TradingEngine:
         if (getattr(self.portfolio.positions[ticker], "mode", "") == "intraday"
                 and not ir.in_session(datetime.utcnow())):
             raise ValueError("intraday_market_closed")
+        self._booking_check(ticker, "SELL", reason, now)                    # row S13
         pos = self.portfolio.positions[ticker]
         close_evidence = copy.deepcopy(getattr(pos, "intraday_close", {}) or {})
         if close_evidence:
@@ -4758,8 +4919,12 @@ class TradingEngine:
 
     def _market_state(self, now: Optional[datetime] = None) -> str:
         """market_state() on the engine's clock — see _ist(). A journal line
-        that names the wrong session is the lying-screen class."""
-        return market_state(self._ist(now))
+        that names the wrong session is the lying-screen class. Row S13: the
+        15:30 minute after 15:30:00 reads "after_close"."""
+        state = market_state(self._ist(now))
+        if state == "open" and not ir.in_session(now if now is not None else datetime.utcnow()):
+            return "after_close"
+        return state
 
     def _trading_allowed(self, now: Optional[datetime] = None) -> bool:
         """Can a position be opened or closed RIGHT NOW?
@@ -4771,7 +4936,49 @@ class TradingEngine:
         """
         if not bool(getattr(self.cfg, "market_hours_only", True)):
             return True
-        return is_market_open(self._ist(now))
+        # Row S13 (EXR-13): the shared calendar has minute precision and reads
+        # the whole 15:30 minute as open (a DABUR sale booked at 15:30:25);
+        # the session ends at 15:30:00 to the second, as intraday recovery
+        # already reads it.
+        clock = now if now is not None else datetime.utcnow()
+        return is_market_open(self._ist(clock)) and ir.in_session(clock)
+
+    def _held_for_later(self, exc) -> bool:
+        """Row S13: a booking refused for a reason the next check retries -
+        an old price (X8), a holding the owner sold meanwhile (S12), or the
+        market closing before the booking (S13). The pass goes on."""
+        return str(exc).startswith(("quote_stale", "intraday_quote_expired",
+                                    "position_gone", "market_closed_at_booking",
+                                    # review of 9 Dec: an intraday holding's own
+                                    # after-close refusal waits the same way
+                                    "intraday_market_closed"))
+
+    def _booking_check(self, ticker: str, side: str, rule: str, decided_at=None) -> None:
+        """Row S13 (owner "OK": re-check market hours right before every buy
+        and sale; anything not done by 15:30 waits for the next session and is
+        journaled). Called at the booking itself, after every slow step (quote
+        fetches, lock waits, saves). One MARKET_CLOSED_AT_BOOKING line per
+        holding, side and day; raises ValueError("market_closed_at_booking")."""
+        clock = datetime.utcnow()
+        if self._trading_allowed(clock):
+            return
+        day = self._ist(clock).date().isoformat()
+        seen = getattr(self, "_mcab_seen", None)
+        if seen is None or seen.get("day") != day:
+            seen = self._mcab_seen = {"day": day, "keys": set()}
+        key = (ticker, side)
+        if key not in seen["keys"]:
+            seen["keys"].add(key)
+            ist = self._ist(clock)
+            self.portfolio.decision_journal.append({
+                "ts": clock.isoformat(), "action": "MARKET_CLOSED_AT_BOOKING",
+                "ticker": ticker, "side": side, "rule": rule,
+                "decided_at": decided_at.isoformat() if hasattr(decided_at, "isoformat") else decided_at,
+                "checked_at": clock.isoformat(), "market_state": self._market_state(clock),
+                "why": (f"{side} {ticker} reached its booking at {ist:%H:%M:%S} IST, after the "
+                        f"15:30 close - nothing booked. It waits for the next session (09:15 IST)."),
+            })
+        raise ValueError("market_closed_at_booking")
 
     def _measured_kelly(self, now: datetime):
         """The measured-Kelly reading for this scan, or None when switched off.
@@ -5494,7 +5701,7 @@ class TradingEngine:
                         with de.capture(decision):
                             self._close(ticker, price, reason, clock)
                     except ValueError as exc:
-                        if not str(exc).startswith(("quote_stale", "intraday_quote_expired", "position_gone")):
+                        if not self._held_for_later(exc):
                             raise
                         continue   # the full loop re-fetches and decides (row X8)
                     sold.append(ticker)
@@ -5794,7 +6001,10 @@ class TradingEngine:
                 except ValueError as exc:
                     if str(exc).startswith("position_gone"):
                         continue        # row S12
-                    if not str(exc).startswith("quote_stale"):   # row X8
+                    if str(exc).startswith(("market_closed_at_booking", "intraday_market_closed")):
+                        de.journal_exit(p, decision, "held", str(exc))
+                        break           # row S13: the pending cut finishes next session (both mean closed)
+                    if not self._held_for_later(exc):   # row X8; review of 9 Dec: expired candle too
                         raise
                     de.journal_exit(p, decision, "held", str(exc))
                     continue
