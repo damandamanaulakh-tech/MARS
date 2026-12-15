@@ -39,10 +39,11 @@ def _clean():
 
 # -------------------------------------------------------------- Positions --
 @pytest.mark.parametrize("st, words", [
-    ("waiting", "waiting for a price to confirm it"),
-    ("unconfirmed", "did not move by the ratio"),
+    ("waiting", "waiting for a price that shows a trade"),
+    ("unconfirmed", "the price is still on the old basis"),
+    ("duplicate", "held as a likely revised date"),
     ("expired", "not carried out"),
-    ("unchecked", "never priced in its window"),
+    ("duplicate_closed", "the same action as one already applied"),
 ])
 def test_the_positions_row_names_an_action_the_check_has_not_applied(book, st, words):
     pos = _pos()
@@ -52,6 +53,9 @@ def test_the_positions_row_names_an_action_the_check_has_not_applied(book, st, w
     book.positions = {pos.ticker: pos}
     page = _owner().get("/positions").text
     assert f'data-ca-check="{st}"' in page and words in page and "ca_check_marker" in page
+    # the hold is promised only while the action is open (review of 15 Dec)
+    promise = "no sale, mark or check uses a price that already shows it"
+    assert (promise in page) == (st in ("waiting", "unconfirmed", "duplicate"))
 
 
 def test_an_applied_action_shows_no_marker(book):
@@ -62,13 +66,19 @@ def test_an_applied_action_shows_no_marker(book):
 
 
 # ------------------------------------------------------------ owner sale --
+def _sessions():
+    """The latest trading session up to today and the one before it (review of
+    15 Dec: a calendar 'today' turned the test red on weekends and holidays)."""
+    win = ca.recent_sessions(_today_ist())
+    return win[0], win[1]
+
+
 def test_an_owner_sale_on_the_other_basis_is_refused_with_its_own_message(book):
-    today = _today_ist()
-    prev = [d for d in ca.recent_sessions(today) if d < today.isoformat()][0]
+    ex, prev = _sessions()
     pos = _pos(entry_date=datetime(2026, 10, 1, 4, 0))
     pos.session_marks = {prev: 320.0}
-    pos.ca_pending = {f"BLSE|{today.isoformat()}": {"state": "unconfirmed", "ratio": 2.0,
-                                                     "ex_date": today.isoformat(), "subject": "Bonus 1:1"}}
+    pos.ca_pending = {f"BLSE|{ex}": {"state": "unconfirmed", "ratio": 2.0,
+                                    "ex_date": ex, "subject": "Bonus 1:1"}}
     book.positions = {pos.ticker: pos}
     r = _owner().post(f"/positions/{pos.ticker}/sell", data={"price": "160", "shown_qty": "100"},
                       follow_redirects=False)
@@ -76,7 +86,47 @@ def test_an_owner_sale_on_the_other_basis_is_refused_with_its_own_message(book):
     assert pos.ticker in book.positions and book.positions[pos.ticker].qty == 100
     page = _owner().get(f"/positions?error=split_waiting&t={pos.ticker}").text
     assert 'data-split-waiting="1"' in page and "Nothing was sold" in page
+    assert "within 30 minutes" not in page and "Upstox login" in page
 
+
+def test_an_owner_sale_at_an_old_price_on_the_day_of_the_restatement_has_its_own_message(book):
+    ex, prev = _sessions()
+    today = _today_ist().isoformat()
+    pos = _pos(qty=200, entry_price=160.08, entry_date=datetime(2026, 10, 1, 4, 0))
+    pos.ca_applied = [f"BLSE|{ex}"]
+    pos.ca_pending = {f"BLSE|{ex}": {"state": "applied", "check": "confirmed", "ratio": 2.0,
+                                    "ex_date": ex, "applied_day": today, "ref_price": 320.0,
+                                    "ref_day": prev}}
+    book.positions = {pos.ticker: pos}
+    r = _owner().post(f"/positions/{pos.ticker}/sell", data={"price": "320", "shown_qty": "200"},
+                      follow_redirects=False)
+    assert _q(r)["error"] == ["split_old_price"]
+    assert book.positions[pos.ticker].qty == 200
+    page = _owner().get(f"/positions?error=split_old_price&t={pos.ticker}").text
+    assert 'data-split-old-price="1"' in page and "sell again at today's price" in page
+
+
+def test_an_owner_sale_on_a_live_price_settles_the_action_first(book, monkeypatch):
+    """Review of 15 Dec: the sale's own live quote was never shown to the
+    price check, so an owner with a live price was refused all day."""
+    from trading import quote_evidence as qe
+    ex, prev = _sessions()
+    pos = _pos(entry_date=datetime(2026, 10, 1, 4, 0))
+    pos.session_marks = {prev: 320.0}
+    pos.ca_pending = {f"BLSE|{ex}": {"state": "waiting", "ratio": 2.0, "ex_date": ex,
+                                    "subject": "Bonus 1:1", "kind": "bonus", "symbol": "BLSE"}}
+    book.positions = {pos.ticker: pos}
+    now = datetime.utcnow()
+    batch = qe.QuoteBatch({pos.ticker: 160.4}, evidence={pos.ticker: qe.make(160.4, "upstox", now)})
+    monkeypatch.setattr(state, "marks", lambda tickers, max_age=None: (qe.QuoteBatch(dict(batch), evidence=dict(batch.evidence)), True))
+    act = {"symbol": "BLSE", "ex_date": ex, "kind": "bonus", "ratio": 2.0, "subject": "Bonus 1:1",
+           "isin": "", "source": "test"}
+    monkeypatch.setattr("trading.corporate_actions.actions_for_many", lambda syms: {"BLSE": [act]})
+    r = _owner().post(f"/positions/{pos.ticker}/sell", data={}, follow_redirects=False)
+    assert "error" not in _q(r), _q(r)
+    assert pos.ticker not in book.positions
+    sold = book.trades[-1]
+    assert sold.qty == 200 and sold.exit_price < 161
 
 # ------------------------------------------------------------- the audit --
 def test_the_audit_never_restates_a_holding_judged_not_carried_out(tmp_path):
@@ -85,15 +135,22 @@ def test_the_audit_never_restates_a_holding_judged_not_carried_out(tmp_path):
     control = ta.audit_position(_pos(), lambda *a: _daily(), lambda *a: None, BLSE_CA, cfg=cfg, now=now)
     assert control["restate"]["qty"] == 200 and not control.get("correction_held")
     held = _pos()
-    held.ca_pending = {KEY: {"state": "unconfirmed", "ratio": 2.0, "ex_date": "2026-10-06"}}
+    held.ca_pending = {KEY: {"state": "expired", "ratio": 2.0, "ex_date": "2026-10-06"}}
     r = ta.audit_position(held, lambda *a: _daily(), lambda *a: None, BLSE_CA, cfg=cfg, now=now)
     assert r["ca_not_carried"] == [KEY] and "not carried out" in r["correction_held"]
     assert r["corrected"] is None and r["delta_cash"] == 0.0
-    # waiting is not a verdict: the audit offers the restatement as before
-    waiting = _pos()
-    waiting.ca_pending = {KEY: {"state": "waiting", "ratio": 2.0, "ex_date": "2026-10-06"}}
-    w = ta.audit_position(waiting, lambda *a: _daily(), lambda *a: None, BLSE_CA, cfg=cfg, now=now)
-    assert not w.get("correction_held")
+    # an action still being checked is not a verdict - and not the audit's to
+    # restate either: the engine applies it when a price confirms it
+    for st in ("waiting", "unconfirmed"):
+        open_ = _pos()
+        open_.ca_pending = {KEY: {"state": st, "ratio": 2.0, "ex_date": "2026-10-06"}}
+        w = ta.audit_position(open_, lambda *a: _daily(), lambda *a: None, BLSE_CA, cfg=cfg, now=now)
+        assert w["ca_open"] == [KEY] and "has not settled" in w["correction_held"]
+        assert "not carried out" not in w["correction_held"]
+    dup = _pos()
+    dup.ca_pending = {KEY: {"state": "duplicate_closed", "ratio": 2.0, "ex_date": "2026-10-06"}}
+    d = ta.audit_position(dup, lambda *a: _daily(), lambda *a: None, BLSE_CA, cfg=cfg, now=now)
+    assert d["ca_duplicate"] == [KEY] and "same action" in d["correction_held"]
 
 
 def test_the_audit_never_restates_a_trade_sold_while_judged_not_carried_out(tmp_path):
@@ -106,3 +163,46 @@ def test_the_audit_never_restates_a_trade_sold_while_judged_not_carried_out(tmp_
     t.trade_evidence = {"exit": {"corporate_action_check": {KEY: {"state": "expired", "ratio": 2.0}}}}
     r = ta.audit_trade(t, lambda *a: _daily(), lambda *a: None, BLSE_CA, cfg=cfg, now=now)
     assert r["ca_not_carried"] == [KEY] and "not carried out" in r["correction_held"]
+
+
+def test_a_trade_sold_while_the_action_was_open_is_named_for_it(tmp_path):
+    cfg = Config(state_dir=str(tmp_path))
+    now = datetime(2026, 12, 14, 5, 30)
+    t = _trade(ticker="BLSE.NS", qty=100, entry=320.16, exit_=318.0, reason="OWNER_SELL",
+               entry_dt=datetime(2026, 10, 1, 4, 0), exit_dt=datetime(2026, 10, 6, 5, 0))
+    t.trade_evidence = {"exit": {"corporate_action_check": {KEY: {"state": "unconfirmed", "ratio": 2.0}}}}
+    r = ta.audit_trade(t, lambda *a: _daily(), lambda *a: None, BLSE_CA, cfg=cfg, now=now)
+    assert r["ca_open"] == [KEY] and "booked on the old share basis" in r["correction_held"]
+
+
+def test_the_cached_audit_is_recomputed_when_the_price_check_changes_its_verdict():
+    """Review of 15 Dec (completeness check): a row cached while the action was
+    waiting outlived the verdict, and the tap restated a ruled-out split."""
+    class P:
+        trades, cash = [], 1000.0
+    pos = _pos()
+    pos.ca_pending = {KEY: {"state": "waiting", "ratio": 2.0, "ex_date": "2026-10-06"}}
+    P.positions = {pos.ticker: pos}
+    before = ta.book_signature(P, [])
+    pos.ca_pending = {KEY: {"state": "unconfirmed", "ratio": 2.0, "ex_date": "2026-10-06"}}
+    assert ta.book_signature(P, []) != before
+
+
+def test_the_correct_tap_refuses_a_restatement_the_price_check_holds(tmp_path):
+    cfg = Config(state_dir=str(tmp_path))
+    now = datetime(2026, 12, 14, 5, 30)
+    pos = _pos()
+    row = ta.audit_position(pos, lambda *a: _daily(), lambda *a: None, BLSE_CA, cfg=cfg, now=now)
+    assert row["restate"]["qty"] == 200 and not row.get("correction_held")
+
+    class P:
+        trades, cash, decision_journal = [], 1_000_000.0, []
+        positions = {pos.ticker: pos}
+
+        def save(self):
+            pass
+    pos.ca_pending = {KEY: {"state": "unconfirmed", "ratio": 2.0, "ex_date": "2026-10-06"}}
+    out = ta.apply_corrections(P(), {"rows": [row], "ca_asof": row.get("ca_asof")}, [row["id"]],
+                               cfg=cfg, now=now, force=True)
+    assert out["done"] == [] and "has not settled" in out["refused"][0]["why"]
+    assert pos.qty == 100 and pos.entry_price == 320.16
