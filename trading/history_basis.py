@@ -153,6 +153,9 @@ def detectable(ratio: float) -> bool:
     return ratio > 0 and abs(math.log(ratio)) >= DETECT_LOG - 1e-12
 
 
+BREAK = 2                   # a run boundary that tells no direction
+
+
 def _seams(close: np.ndarray, lr: float) -> np.ndarray:
     """seam[i] = +1 a drop of the ratio from bar i-1 to i (older bar raw vs
     newer adjusted), -1 a rise of the ratio, 0 none."""
@@ -175,11 +178,11 @@ def _restate(frame: pd.DataFrame, mask: np.ndarray, factor: float) -> pd.DataFra
     out = frame.copy()
     for c in OHLC:
         if c in out.columns:
-            col = out[c].to_numpy(dtype=float)
+            col = np.array(out[c], dtype=float, copy=True)
             col[mask] = col[mask] / factor
             out[c] = col.astype(frame[c].dtype, copy=False)
     if "Volume" in out.columns:
-        col = out["Volume"].to_numpy(dtype=float)
+        col = np.array(out["Volume"], dtype=float, copy=True)
         col[mask] = col[mask] * factor
         out["Volume"] = col.astype(frame["Volume"].dtype, copy=False)
     out.attrs.update(frame.attrs)
@@ -270,6 +273,12 @@ def _one(frame, a: Action, divisor: np.ndarray, days: np.ndarray, cross_seam: bo
                 if gap <= 5:
                     d = math.log(close[j] / close[j - 1])
                     seam[j] = 1 if abs(d + lr) < abs(d) else (-1 if abs(d - lr) < abs(d) else 0)
+                else:
+                    # the first day after the ex-date came late (no trade, or
+                    # posted late): the step carries several days' moves, so
+                    # it says nothing about the basis - a break, read neither
+                    # way; the days before it need their own evidence
+                    seam[j] = BREAK
         # runs: maximal stretches with no seam inside
         run_id = np.cumsum(seam != 0)
         runs = np.unique(run_id)
@@ -299,6 +308,8 @@ def _one(frame, a: Action, divisor: np.ndarray, days: np.ndarray, cross_seam: bo
                 older, newer = int(runs[k]), int(runs[k + 1])
                 # the seam sits on the first row of the newer run
                 s = seam[np.flatnonzero(run_id == newer)[0]]
+                if s == BREAK:
+                    continue
                 if older in run_level and newer not in run_level and newer not in bad:
                     lv = run_level[older] - s
                     if lo <= lv <= hi:

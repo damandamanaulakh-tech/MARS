@@ -1,0 +1,424 @@
+"""Row S22 (EXR-04, audit U12; owner S7 "stored history is adjusted with the
+company's own ratio"; owner 15 Dec "Also rewrite stored history"): one share
+basis inside a held stock's stored daily history.
+
+After a real split/bonus, Upstox can serve the first post-split day while its
+older days are still on the old share price, never adjust at all (VRLLOG 2025),
+or adjust only part of a series (DHARAN, FISCHER, MONEYBOXX, SUMEETINDS) - all
+measured on public candles 15 Dec 2026. The merged stored chart then shows a
+fake one-day crash, and the score check / danger tripwires sold on it. These
+tests pin the pure rule (trading/history_basis.py): which stored days are on
+the old basis (same-day evidence first), restating them with the company's
+ratio, never dividing a day twice, pausing when it cannot tell, and leaving a
+real crash after the ex-date visible.
+"""
+from __future__ import annotations
+
+import math
+from datetime import datetime
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from trading import history_basis as hb
+from trading.paper import PaperPosition
+
+T = "2026-12-14"                      # ex-date (a Monday)
+KEY = "BLSE|" + T
+
+
+def _clean(n=520, end="2026-12-16", seed=0, p0=300.0):
+    """A new-basis (fully adjusted) daily frame ending two sessions after T."""
+    rng = np.random.default_rng(seed)
+    idx = pd.bdate_range(end=end, periods=n)
+    c = p0 * np.exp(np.cumsum(rng.normal(0, 0.015, n)))
+    o = c * (1 + rng.normal(0, 0.004, n))
+    h, l = np.maximum(o, c) * 1.01, np.minimum(o, c) * 0.99
+    v = rng.integers(100_000, 500_000, n).astype(float)
+    return pd.DataFrame({"Open": o, "High": h, "Low": l, "Close": c, "Volume": v}, index=idx).astype("float32")
+
+
+def _raw(clean, r, rows=None, before=T):
+    """Put rows (default: every day before `before`) back on the OLD basis."""
+    out = clean.copy()
+    mask = (out.index < pd.Timestamp(before)) if rows is None else np.isin(np.arange(len(out)), rows)
+    out.loc[mask, ["Open", "High", "Low", "Close"]] *= r
+    out.loc[mask, "Volume"] /= r
+    return out
+
+
+def _copy(raw_frame, depth=400, before=T, label="raw"):
+    pre = raw_frame.index < pd.Timestamp(before)
+    return {d.strftime("%Y-%m-%d"): (float(raw_frame.loc[d, "Close"]), label)
+            for d in raw_frame.index[pre][-depth:]}
+
+
+def _act(r=2.0, refs=(), **kw):
+    return hb.Action(KEY, T, r, refs=list(refs), **kw)
+
+
+def _err(a, b):
+    return float(np.max(np.abs(np.log(a["Close"].to_numpy(float) / b["Close"].to_numpy(float)))))
+
+
+# ------------------------------------------------------------------ shapes --
+def test_u12_raw_days_before_the_split_are_restated_with_the_company_ratio():
+    clean = _clean()
+    out = hb.classify(_raw(clean, 2.0), [_act(2.0)])
+    assert out.actions[0]["state"] == "restated" and out.changed
+    assert _err(out.frame, clean) < 1e-5
+    assert out.paused(hb.WINDOW_MOMENTUM) == {"score": None, "danger": None}
+
+
+def test_the_same_with_the_apps_own_copy_as_evidence():
+    clean = _clean()
+    raw = _raw(clean, 2.0)
+    out = hb.classify(raw, [_act(2.0, [hb.Ref("copy", _copy(raw))])])
+    assert out.actions[0]["evidence"]["copy"] == 400 and _err(out.frame, clean) < 1e-5
+
+
+def test_history_upstox_already_adjusted_is_never_divided_twice():
+    clean = _clean()
+    raw_copy = _copy(_raw(clean, 2.0))
+    for refs in ([], [hb.Ref("copy", raw_copy)]):
+        out = hb.classify(clean, [_act(2.0, refs)])
+        assert not out.changed and out.frame is clean
+        assert out.actions[0]["restated"] == 0
+
+
+def test_a_rebased_year_merged_over_old_days_leaves_no_step():
+    """The opposite mixture: the 1-year top-up merged an adjusted window over
+    raw older days, a step about a year back."""
+    clean = _clean()
+    pre = np.flatnonzero(clean.index < pd.Timestamp(T))
+    mixed = _raw(clean, 2.0, rows=pre[:-250])
+    for refs in ([], [hb.Ref("copy", _copy(_raw(clean, 2.0)))]):
+        out = hb.classify(mixed, [_act(2.0, refs)])
+        assert _err(out.frame, clean) < 1e-5 and out.actions[0]["restated"] == len(pre) - 250
+
+
+def test_an_upstox_patch_of_raw_days_inside_an_adjusted_stretch():
+    """DHARAN (r 2, ex 2025-04-04): three raw days inside adjusted ones."""
+    clean = _clean()
+    pre = np.flatnonzero(clean.index < pd.Timestamp(T))
+    out = hb.classify(_raw(clean, 2.0, rows=pre[-30:-27]), [_act(2.0)])
+    assert out.actions[0]["restated"] == 3 and _err(out.frame, clean) < 1e-5
+
+
+def test_a_copy_taken_after_an_early_rebase_is_never_divided_twice():
+    clean = _clean()
+    adj_copy = _copy(clean, label="adj")          # copied after Upstox re-based early
+    out = hb.classify(clean, [_act(2.0, [hb.Ref("copy", adj_copy)])])
+    assert not out.changed
+    out = hb.classify(_raw(clean, 2.0), [_act(2.0, [hb.Ref("copy", adj_copy)])])
+    assert _err(out.frame, clean) < 1e-5
+
+
+def test_volume_is_multiplied_and_prices_divided_on_restated_days_only():
+    clean = _clean()
+    raw = _raw(clean, 2.0)
+    out = hb.classify(raw, [_act(2.0)]).frame
+    pre = clean.index < pd.Timestamp(T)
+    assert np.allclose(out["Volume"][pre], raw["Volume"][pre] * 2.0)
+    assert np.allclose(out["High"][pre], raw["High"][pre] / 2.0, rtol=1e-6)
+    assert (out[~pre].to_numpy() == raw[~pre].to_numpy()).all()
+
+
+def test_idempotent():
+    clean = _clean()
+    once = hb.classify(_raw(clean, 2.0), [_act(2.0)]).frame
+    twice = hb.classify(once, [_act(2.0)])
+    assert not twice.changed and twice.frame is once
+
+
+def test_days_on_or_after_the_ex_date_never_change_and_a_real_crash_stays_visible():
+    clean = _clean()
+    crash = clean.copy()
+    crash.iloc[-1, :4] *= 0.5                     # a real -50% day after the split
+    out = hb.classify(_raw(crash, 2.0), [_act(2.0)])
+    post = crash.index >= pd.Timestamp(T)
+    assert (out.frame[post].to_numpy() == crash[post].to_numpy()).all()
+    assert _err(out.frame, crash) < 1e-5
+    real = float(crash["Close"].iloc[-1] / crash["Close"].iloc[-2])
+    assert real < 0.55
+    assert out.frame["Close"].iloc[-1] / out.frame["Close"].iloc[-2] == pytest.approx(real, rel=1e-5)
+
+
+# ------------------------------------------------------- small ratios ---
+def test_a_small_bonus_is_decided_by_the_copy_and_paused_without_it():
+    clean = _clean()
+    raw = _raw(clean, 1.1)
+    out = hb.classify(raw, [_act(1.1, [hb.Ref("copy", _copy(raw, depth=520))])])
+    assert out.actions[0]["state"] == "restated" and _err(out.frame, clean) < 1e-5
+    out = hb.classify(raw, [_act(1.1)])
+    assert out.actions[0]["state"] == "undecided" and out.actions[0]["reason"] == "ratio_too_small"
+    assert not out.changed
+    assert out.paused(hb.WINDOW_MOMENTUM) == {"score": "ratio_too_small", "danger": "ratio_too_small"}
+
+
+def test_a_small_bonus_seen_only_by_a_few_marks_still_pauses():
+    clean = _clean()
+    raw = _raw(clean, 1.1)
+    marks = {d: (p, "raw") for d, (p, _) in list(_copy(raw).items())[-5:]}
+    out = hb.classify(raw, [_act(1.1, [hb.Ref("marks", marks, "mark")])])
+    assert out.actions[0]["evidence"] == {"marks": 5}
+    assert out.actions[0]["state"] == "undecided" and out.paused(hb.WINDOW_MOMENTUM)["danger"]
+
+
+def test_ratios_the_step_cannot_tell_need_evidence_and_others_are_read_at_the_ex_date():
+    clean = _clean()
+    assert hb.classify(_raw(clean, 1.5), [_act(1.5)]).actions[0]["state"] == "restated"
+    out = hb.classify(_raw(clean, 1.2), [_act(1.2)])
+    assert out.actions[0]["state"] == "undecided"
+
+
+def test_a_late_first_day_after_the_ex_date_is_not_read_as_a_step():
+    """The first post-ex bar 8 days late with a real +12% drift in between: the
+    step is no longer ratio-sized and must not join the old days to the new
+    basis (it used to leave the fake step in place with nothing paused)."""
+    clean = _clean(end="2026-12-24")
+    clean = clean[(clean.index < pd.Timestamp(T)) | (clean.index >= pd.Timestamp("2026-12-22"))].copy()
+    clean.loc[clean.index >= pd.Timestamp("2026-12-22"), ["Open", "High", "Low", "Close"]] *= 1.12
+    raw = _raw(clean, 2.0)
+    out = hb.classify(raw, [_act(2.0)])
+    assert out.actions[0]["state"] == "undecided" and out.paused(hb.WINDOW_MOMENTUM)["danger"]
+    out = hb.classify(raw, [_act(2.0, [hb.Ref("copy", _copy(raw, depth=520))])])
+    assert out.actions[0]["state"] == "restated"
+
+
+# ---------------------------------------------------- disagreement ---
+def test_the_copy_and_a_mark_disagreeing_on_a_day_decides_nothing_for_it():
+    clean = _clean()
+    raw = _raw(clean, 1.1)
+    copy = _copy(raw, depth=520)
+    d = sorted(copy)[-1]
+    marks = {d: (copy[d][0] * 1.1, "raw")}         # says the stored day is already adjusted
+    out = hb.classify(raw, [_act(1.1, [hb.Ref("copy", copy), hb.Ref("marks", marks, "mark")])])
+    assert out.actions[0]["state"] == "undecided" and out.actions[0]["reason"] == "evidence_conflict"
+
+
+def test_old_days_said_raw_that_run_straight_into_the_days_after_the_ex_date():
+    """The days after the ex-date still trade on the old price (not carried
+    out in the stored days): no division, paused."""
+    clean = _clean()
+    raw_all = clean * 2.0                         # every day on the old basis
+    raw_all["Volume"] = clean["Volume"]
+    out = hb.classify(raw_all, [_act(2.0, [hb.Ref("copy", _copy(raw_all))])])
+    assert not out.changed
+    assert out.actions[0]["reason"] == "boundary_inconsistent"
+
+
+def test_an_undecided_day_outside_the_danger_window_pauses_the_score_only():
+    clean = _clean(n=520)
+    pre = np.flatnonzero(clean.index < pd.Timestamp(T))
+    raw = _raw(clean, 1.1, rows=pre[:-100])        # old raw days 100+ sessions back
+    copy = {d: v for d, v in _copy(raw, depth=520).items() if d >= clean.index[pre[-100]].strftime("%Y-%m-%d")}
+    out = hb.classify(raw, [_act(1.1, [hb.Ref("copy", copy)])])
+    assert out.paused(hb.WINDOW_MOMENTUM) == {"score": "no_evidence", "danger": None}
+    assert out.paused(hb.WINDOW_COMPOSITE) == {"score": None, "danger": None}
+
+
+# -------------------------------------------------- several actions ---
+def test_two_actions_in_one_frame_restate_cumulatively():
+    clean = _clean()
+    t1, t2 = "2026-06-15", T
+    raw = _raw(clean, 5.0, before=t2)
+    raw = _raw(raw, 2.0, before=t1)
+    a1 = hb.Action("BLSE|" + t1, t1, 2.0)
+    a2 = hb.Action(KEY, t2, 5.0)
+    out = hb.classify(raw, [a1, a2])
+    assert _err(out.frame, clean) < 1e-5
+
+
+def test_an_action_not_carried_out_puts_rebased_days_back_on_the_old_price():
+    """A row the market did not carry out (S20 expired) that Upstox re-based
+    anyway: the copy shows the stored days are one ratio low - restored."""
+    clean = _clean()
+    raw_truth = clean * 1.0
+    rebased = _raw(raw_truth, 1 / 2.0)              # Upstox divided the old days by 2
+    a = hb.Action(KEY, T, 2.0, carried=False, refs=[hb.Ref("copy", _copy(raw_truth))])
+    out = hb.classify(rebased, [a])
+    assert _err(out.frame, raw_truth) < 1e-5
+    quiet = hb.classify(raw_truth, [hb.Action(KEY, T, 2.0, carried=False)])
+    assert not quiet.changed and quiet.actions[0]["state"] == "consistent"
+
+
+def test_a_late_executed_split_divides_the_old_days_after_the_row_date():
+    """Critic hole 1: the row said Monday, the market executed on Wednesday
+    (S20: unconfirmed Mon/Tue, confirmed Wed). Mon and Tue are old-basis days
+    too - not 'untouched after the ex-date' (that was a fake rally + U12)."""
+    clean = _clean(end="2026-12-17")
+    wed = "2026-12-16"
+    raw = _raw(clean, 2.0, before=wed)
+    a = hb.Action(KEY, T, 2.0, boundary=wed, refs=[hb.Ref("copy", _copy(raw, before=T))])
+    out = hb.classify(raw, [a])
+    assert _err(out.frame, clean) < 1e-5
+
+
+def test_a_hold_reason_from_the_records_pauses_only_once_a_post_ex_day_exists():
+    clean = _clean()
+    a = _act(2.0, hold_reason="action_unresolved")
+    out = hb.classify(_raw(clean, 2.0), [a])
+    assert out.actions[0]["state"] == "undecided" and out.paused(70)["danger"] == "action_unresolved"
+    before = clean[clean.index < pd.Timestamp(T)]
+    out = hb.classify(before, [_act(2.0, hold_reason="action_unresolved")])
+    assert out.actions[0]["state"] == "consistent" and out.paused(70)["danger"] is None
+
+
+# --------------------------------------------- tolerance at low prices ---
+def test_a_low_priced_stock_rounded_to_the_tick_still_reads_its_basis():
+    """DHARAN 1.03 / 2 = 0.515, served 0.52: within the tick tolerance."""
+    assert hb._tol("source", 0.52) > math.log(0.52 / 0.515)
+    assert hb._tol("source", 500.0) == hb.SAME_SOURCE_TOL
+
+
+# ---------------------------------------------- the holding's records ---
+def _pos(**kw):
+    d = dict(ticker="BLSE.NS", qty=200, entry_price=160.0, entry_date=datetime(2026, 12, 1, 4, 0),
+             sector="IT", peak_price=165.0, entry_score=70.0, reasoning="fixture",
+             stop_price=152.0, target_price=192.0, mode="nifty200_momentum")
+    d.update(kw)
+    return PaperPosition(**d)
+
+
+def test_actions_from_the_s20_records():
+    pos = _pos()
+    pos.ca_applied = [KEY]
+    pos.ca_pending = {KEY: {"state": "applied", "ratio": 2.0, "ex_date": T, "check": "confirmed",
+                            "applied_day": T, "ref_price": 320.0, "ref_day": "2026-12-11",
+                            "old_marks": {"2026-12-10": 318.0, "2026-12-11": 320.0}}}
+    a, = hb.actions_for_position(pos, [], {})
+    assert (a.ratio, a.boundary, a.carried, a.hold_reason) == (2.0, T, True, None)
+    marks = next(r for r in a.refs if r.name == "marks")
+    assert marks.closes == {"2026-12-10": (318.0, "raw"), "2026-12-11": (320.0, "raw")}
+
+
+def test_a_late_confirmed_action_draws_its_boundary_on_the_day_it_was_applied():
+    pos = _pos()
+    pos.ca_applied = [KEY]
+    pos.ca_pending = {KEY: {"state": "applied", "ratio": 2.0, "ex_date": T, "check": "confirmed",
+                            "applied_day": "2026-12-16"}}
+    a, = hb.actions_for_position(pos, [], {})
+    assert a.boundary == "2026-12-16"
+
+
+@pytest.mark.parametrize("rec,expect", [
+    ({"state": "waiting"}, "action_unresolved"),
+    ({"state": "unconfirmed"}, "action_unresolved"),
+    ({"state": "applied", "check": "not_decisive", "suspect_at": "x"}, "action_looks_not_carried_out"),
+])
+def test_records_that_pause(rec, expect):
+    pos = _pos()
+    pos.ca_pending = {KEY: {"ratio": 2.0, "ex_date": T, **rec}}
+    a, = hb.actions_for_position(pos, [], {})
+    assert a.hold_reason == expect
+
+
+def test_an_action_not_carried_out_is_an_old_basis_target():
+    pos = _pos()
+    pos.ca_pending = {KEY: {"ratio": 2.0, "ex_date": T, "state": "expired"}}
+    a, = hb.actions_for_position(pos, [], {})
+    assert a.carried is False
+
+
+def test_a_legacy_apply_takes_its_ratio_from_what_was_applied_first():
+    pos = _pos()
+    pos.ca_applied = [KEY]
+    pos.trade_evidence = {"amendments": [{"reason": "CORPORATE_ACTION",
+                                          "details": {"ex_date": T, "ratio": 2.0}}]}
+    rows = [{"symbol": "BLSE", "ex_date": T, "kind": "bonus", "ratio": 3.0}]
+    a, = hb.actions_for_position(pos, rows, {})
+    assert a.ratio == 2.0 and a.hold_reason is None
+    pos.trade_evidence = {}
+    a, = hb.actions_for_position(pos, rows, {})
+    assert a.ratio == 3.0
+    a, = hb.actions_for_position(pos, rows + [{"symbol": "BLSE", "ex_date": T, "kind": "split", "ratio": 2.0}], {})
+    assert a.hold_reason == "ratio_unknown"
+
+
+def test_a_holding_bought_after_the_ex_date_is_judged_but_never_paused():
+    pos = _pos(entry_date=datetime(2026, 12, 15, 4, 0))
+    rows = [{"symbol": "BLSE", "ex_date": T, "kind": "bonus", "ratio": 1.1}]
+    a, = hb.actions_for_position(pos, rows, {})
+    assert a.hold_if_unknown is False
+    out = hb.classify(_raw(_clean(), 1.1), [a])
+    assert out.paused(hb.WINDOW_MOMENTUM) == {"score": None, "danger": None}
+    b, = hb.actions_for_position(pos, [{"symbol": "BLSE", "ex_date": T, "kind": "bonus", "ratio": 2.0}], {})
+    assert hb.classify(_raw(_clean(), 2.0), [b]).actions[0]["state"] == "restated"
+
+
+def test_a_row_the_holding_should_have_absorbed_is_not_this_rule():
+    """Bought before the ex-date but never restated (audit U2): no action."""
+    pos = _pos()
+    assert hb.actions_for_position(pos, [{"symbol": "BLSE", "ex_date": T, "kind": "bonus", "ratio": 2.0}], {}) == []
+
+
+# ---------------------------------------------------- the pre-ex copy ---
+def test_update_copy_keeps_the_first_value_and_notices_an_early_rebase():
+    clean = _clean(end="2026-12-10")
+    raw = clean * 2.0
+    cp, ev = hb.update_copy(None, "BLSE.NS", T, 2.0, raw)
+    assert ev == ["copied"] and cp["basis"] == "assumed_raw" and len(cp["closes"]) == hb.COPY_DEPTH
+    assert all(v[1] == "raw" for v in cp["closes"].values())
+    later = _clean(end="2026-12-11")              # Upstox re-based the next evening
+    cp2, ev2 = hb.update_copy(cp, "BLSE.NS", T, 2.0, later)
+    assert ev2 == ["adjusted_early"] and cp2["adjusted_early"]
+    d_old = sorted(cp["closes"])[-1]
+    assert cp2["closes"][d_old] == cp["closes"][d_old]          # first value kept
+    d_new = sorted(cp2["closes"])[-1]
+    assert d_new > d_old and cp2["closes"][d_new][1] == "adj"
+
+
+def test_update_copy_never_takes_a_day_on_or_after_the_ex_date():
+    cp, _ = hb.update_copy(None, "BLSE.NS", T, 2.0, _clean())
+    assert max(cp["closes"]) < T
+
+
+def test_update_copy_reads_its_first_basis_from_the_marks():
+    clean = _clean(end="2026-12-10")
+    marks = {d.strftime("%Y-%m-%d"): float(clean.loc[d, "Close"]) * 2.0 for d in clean.index[-3:]}
+    cp, _ = hb.update_copy(None, "BLSE.NS", T, 2.0, clean, marks=marks)
+    assert cp["basis"] == "adj_verified" and all(v[1] == "adj" for v in cp["closes"].values())
+
+
+# ------------------------------------------------------ the doc stamp ---
+def test_stamp_for_records_the_decided_range():
+    clean = _clean()
+    out = hb.classify(_raw(clean, 2.0), [_act(2.0)], cross_seam=False)
+    st = hb.stamp_for(out, "now")
+    # same-day evidence only: no copy, so the old days are not decided for a write
+    assert "from" not in st["keys"][KEY]
+    raw = _raw(clean, 2.0)
+    out = hb.classify(raw, [_act(2.0, [hb.Ref("copy", _copy(raw, depth=520))])], cross_seam=False)
+    st = hb.stamp_for(out, "now")
+    assert st["keys"][KEY]["state"] == "restated" and st["keys"][KEY]["from"] == clean.index[0].strftime("%Y-%m-%d")
+
+
+def test_stamp_merge_keeps_rows_already_on_the_new_basis():
+    clean = _clean()
+    stamp = {"keys": {KEY: {"ratio": 2.0, "ex_date": T, "boundary": T, "state": "restated",
+                            "from": clean.index[0].strftime("%Y-%m-%d")}}}
+    raw_download = _raw(clean, 2.0)                # a raw window over the restated doc
+    out, counts = hb.stamp_merge(clean, stamp, raw_download)
+    assert _err(out, clean) < 1e-5 and counts["divided"] == int((clean.index < pd.Timestamp(T)).sum())
+    same, counts = hb.stamp_merge(clean, stamp, clean.copy())
+    assert counts == {"divided": 0, "kept": 0} and _err(same, clean) < 1e-9
+    odd = clean.copy()
+    odd.iloc[5, :4] *= 1.3                         # a revised print: matches neither
+    kept, counts = hb.stamp_merge(clean, stamp, odd)
+    assert counts["kept"] == 1 and kept.iloc[5]["Close"] == clean.iloc[5]["Close"]
+
+
+def test_a_stamp_is_evidence_on_the_read_side():
+    clean = _clean()
+    pos = _pos()
+    pos.ca_applied = [KEY]
+    pos.ca_pending = {KEY: {"state": "applied", "ratio": 1.1, "ex_date": T, "check": "not_decisive",
+                            "applied_day": T}}
+    stamp = {"keys": {KEY: {"ratio": 1.1, "ex_date": T, "boundary": T, "state": "restated",
+                            "from": clean.index[0].strftime("%Y-%m-%d")}}}
+    a, = hb.actions_for_position(pos, [], {}, stamp, list(hb._days(clean)))
+    out = hb.classify(clean, [a])
+    assert not out.changed and out.actions[0]["state"] == "consistent"
+    assert out.paused(hb.WINDOW_MOMENTUM) == {"score": None, "danger": None}
