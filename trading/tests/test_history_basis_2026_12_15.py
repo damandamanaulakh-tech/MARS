@@ -908,3 +908,21 @@ def test_a_shift_explaining_too_few_odd_rows_is_not_a_rebase():
         download.loc[d, ["Open", "High", "Low", "Close"]] *= 1.05 + 0.04 * k
     out, counts = hb.stamp_merge(clean, stamp, download)
     assert counts["rebase"] == 1.0 and counts["kept"] == 12
+
+
+def test_a_stamped_put_back_is_read_as_on_the_old_basis():
+    """Critic, round 2 (C2): with no copy left, a not-carried 1:10 bonus (too
+    small for a step) is judged by its stamp: the stamped days are on the old
+    basis - consistent, never 'no evidence'."""
+    mkt = _clean(end="2026-12-16")
+    pre = mkt.index < pd.Timestamp(T)
+    stamp = {"keys": {KEY: {"ratio": 1.1, "ex_date": T, "boundary": T, "state": "restated", "carried": False,
+                            "from": hb._days(mkt)[0]}}}
+    days = list(hb._days(mkt))
+    st = hb.stamp_ref(stamp, KEY)
+    ref = hb.Ref("stamp", {d: (None, "adj") for d in days if st["from"] <= d < st["until"]}, "stamp")
+    res = hb.classify(mkt, [hb.Action(KEY, T, 1.1, carried=False, refs=[ref])])
+    assert res.actions[0]["state"] == "consistent" and not res.unknown.any()
+    assert int(pre.sum()) == len(ref.closes)
+    bare = hb.classify(mkt, [hb.Action(KEY, T, 1.1, carried=False)])
+    assert bare.actions[0]["state"] == "undecided"          # without the stamp it cannot tell

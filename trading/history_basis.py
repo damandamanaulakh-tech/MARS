@@ -295,7 +295,7 @@ def _one(frame, a: Action, divisor: np.ndarray, days: np.ndarray, cross_seam: bo
         if used:
             info["evidence"][ref.name] = used
     level[conflict] = np.nan
-    if a.carried and not post.any():
+    if not post.any():
         # nothing after the ex-date in this frame yet (the ex-date's own
         # re-fetch: Upstox's series ends the day before) and the stored days
         # on one basis: nothing to restate - whether the market carried the
@@ -378,12 +378,6 @@ def _one(frame, a: Action, divisor: np.ndarray, days: np.ndarray, cross_seam: bo
                 level[rows & region] = run_level[int(rid)]
             else:
                 level[rows & region] = np.nan
-        undecided_region = region & np.isnan(level)
-        if undecided_region.any() and len(runs) == 1 and not bad and not post.any():
-            # one seamless stretch with no day after the ex-date: consistent,
-            # whatever its basis; nothing to restate, nothing to pause
-            info["state"] = "consistent"
-            return frame, info, unknown
         if boundary_bad:
             info["reason"] = "boundary_inconsistent"
     undecided_region = region & np.isnan(level)
