@@ -286,3 +286,18 @@ Not upheld, stated under Known limits: the order of actions (1 of 2).
 
 Mutation check after the second round: 84 of 84 guards switched off one at a time, each caught by a
 failing test.
+
+## Deployment
+
+PR #261 was squash-merged on 16 Dec 2026 at 02:51 IST, on the owner's "ship S22 after S21 once all
+12 checks pass".
+- Before the merge, at 02:51 IST: all twelve CI checks were green on be36579; the live book's last
+  save was confirmed at 19:31:02 IST on 15 Dec (nothing had run since the close), `write_error`
+  None, pending exports 0; the day's rotation had finished 5 of 5 segments; the market was closed.
+- Main and deployed revision: eaa8f37ffb8fead7c079bd991b7fa644b62578e2.
+- `/healthz` at 02:53:36 IST: `build_commit` eaa8f37, book save confirmed 02:53:09 IST, `write_error`
+  None, pending exports 0, saved book 13.44 MiB of 16.
+- Runtime proof still owed: the next split or bonus on a held name journals PRE_EX_HISTORY_COPIED
+  before its ex-date, then HISTORY_BASIS_STORED (or RESTATED on the read side) with no danger or
+  score sale. When Upstox re-bases relative to the ex-date is still to be measured (CHOICEIN ex
+  18 Dec, BOSCHLTD ex 23 Dec).
