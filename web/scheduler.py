@@ -3853,8 +3853,10 @@ def _session_refresh() -> None:
     # (`_run_category_rotation`), so the check happens either way.
     try:
         with holding_mode_lock(timeout=SESSION_EXIT_LOCK_WAIT_S):
-            # Owner order 2026-10-21: the 09:15 pass is the FIRST exit pass
-            # of an ex-date — a split must be absorbed before it (BLSE).
+            # Owner order 2026-10-21: a split must be absorbed before any exit
+            # pass of an ex-date (BLSE). With the 30-minute interval the first
+            # one is the 09:20 rotation's refresh or this 09:30 pass, not 09:15
+            # (EXR-03; row S21 holds an old price out until the new basis trades).
             apply_corporate_actions_job("session")
             state.engine().refresh()
             _mark_exit_pass()

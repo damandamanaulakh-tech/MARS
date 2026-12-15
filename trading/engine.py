@@ -5633,10 +5633,37 @@ class TradingEngine:
                                 "the position by hand.")
                     if quote is not None and self.portfolio.positions.get(ticker) is pos:
                         # row S21: a price on the new basis lifts the hold on an
-                        # action applied on the company's ratio
+                        # action applied on the company's ratio; a price still on
+                        # the old basis is remembered, and two of them after the
+                        # ex-date name the action as looking not carried out
                         with self.portfolio._lock:
-                            if _ca.prove_new_basis(pos, quote["price"], today_iso, now.isoformat()):
-                                changed = True
+                            proved = _ca.prove_new_basis(pos, quote["price"], today_iso, now.isoformat())
+                            suspect = _ca.note_old_price(pos, quote["price"], today_iso, now.isoformat())
+                        for key in proved:
+                            rec = pos.ca_pending.get(key) or {}
+                            changed = True
+                            self.portfolio.decision_journal.append({
+                                "ts": now.isoformat(), "action": "CORPORATE_ACTION_NEW_BASIS_SEEN",
+                                "ticker": ticker, "key": key, "price": quote["price"],
+                                "source": quote["source"], "received_at": quote["received_at"],
+                                "ref_price": rec.get("ref_price"), "ref_day": rec.get("ref_day"),
+                                "why": (f"{ticker}: {quote['price']:,.2f} is on the new basis of "
+                                        f"{rec.get('subject') or key} (old price {rec.get('ref_price')} "
+                                        f"on {rec.get('ref_day')}): prices are used again for its exits, "
+                                        f"marks and checks (row S21).")})
+                        for key in suspect:
+                            rec = pos.ca_pending.get(key) or {}
+                            changed = True
+                            self.portfolio.decision_journal.append({
+                                "ts": now.isoformat(), "action": "CORPORATE_ACTION_SUSPECT",
+                                "ticker": ticker, "key": key, "held_prices": rec.get("held_prices"),
+                                "ref_price": rec.get("ref_price"),
+                                "why": (f"{ticker}: {rec.get('subject') or key} was applied on the company's "
+                                        f"ratio, but the price keeps trading on the old basis "
+                                        f"({', '.join(f'{x:,.2f}' for x in rec.get('held_prices') or [])} against "
+                                        f"{rec.get('ref_price')} before the ex-date): the action looks not "
+                                        f"carried out. Its exits stay held (the restated quantity at the old "
+                                        f"price would be a false sale) - check the holding by hand (row S21).")})
                     if (quote is not None and self.portfolio.positions.get(ticker) is pos
                             and (now_ist.hour, now_ist.minute) >= _ca.OPEN_IST
                             and _ca.price_conflict(pos, quote["price"], today_iso) is None):
@@ -5862,14 +5889,27 @@ class TradingEngine:
                 return None
             qm = check.pop("quote_mark", None)
             ref_price, ref_day = check.get("ref_price"), check.get("ref_day")
+            mark_before = dict(getattr(pos, "last_mark", None) or {})
             if check.get("status") in _ca.UNPRICED_CHECKS:
                 # row S21: the freshest price certainly on the old basis - the
-                # session mark the check used, or the last mark received before
-                # 09:00 IST on the ex-date (read BEFORE the restatement moves it)
+                # session mark the check used, or the holding's last mark when
+                # it is certainly on the old basis and traded later (read
+                # BEFORE the restatement moves it)
                 ob = _ca.old_basis_mark(pos, ca["ex_date"])
-                if ob is not None and (not ref_day or ob[0] >= str(ref_day)):
+                if ob is not None and (not ref_day or ob[0] > str(ref_day)):
                     ref_day, ref_price = ob
             body = _ca.apply_to_position(pos, ca, **({"quote_mark": qm} if qm else {}))
+            if (not qm and not getattr(pos, "last_mark", None) and ref_price
+                    and float(mark_before.get("price") or 0) > 0):
+                # row S21 (review of 15 Dec): a mark the restatement dropped (seen
+                # after the pre-open began) is kept on the holding's new basis -
+                # divided when it is on the old one, as it is when it already
+                # shows the action - so the book never loses its mark
+                mp = float(mark_before["price"])
+                on_new = _ca.basis_verdict(float(ca["ratio"]), ref_price, mp) == "moved"
+                pos.last_mark = {**mark_before, "price": mp if on_new else mp / float(ca["ratio"]),
+                                 "corporate_actions": list(mark_before.get("corporate_actions") or [])
+                                 + [_ca.ca_key(ca)]}
             # every applied action is recorded: the duplicate check and the
             # booking guard read it (row S20)
             rec = (getattr(pos, "ca_pending", None) or {}).get(_ca.ca_key(ca))
@@ -5935,7 +5975,7 @@ class TradingEngine:
             "why": why,
         })
 
-    def _absorb_corporate_actions(self, where: str, quotes=None, asked=None) -> None:
+    def _absorb_corporate_actions(self, where: str, quotes=None, asked=None) -> dict:
         """The ex-date adjuster as the first step of refresh() / scan() - and,
         row S20, again right after the pass's own quote fetch with those
         quotes, so an action they confirm is applied before any exit, mark or
@@ -5948,11 +5988,12 @@ class TradingEngine:
             log.exception("corporate-action adjuster failed before %s", where)
         if quotes is not None:
             try:
-                self._drop_ca_conflicts(quotes, datetime.utcnow(), where)
+                return self._drop_ca_conflicts(quotes, datetime.utcnow(), where)
             except Exception:                       # noqa: BLE001
                 log.exception("corporate-action price filter failed in %s", where)
+        return {}
 
-    def _drop_ca_conflicts(self, quotes, now, where: str = "") -> list:
+    def _drop_ca_conflicts(self, quotes, now, where: str = "") -> dict:
         """Row S20 (review of 15 Dec): a price on the other basis than its
         holding - the action still open while the price shows it, or an old
         price on the day the price confirmed it - is taken out of this pass's
@@ -5961,7 +6002,7 @@ class TradingEngine:
         it. The holding is treated as unquoted this pass (the exit waits, the
         last mark stands). CORPORATE_ACTION_PRICE_HELD once a day per name."""
         from . import corporate_actions as _ca
-        dropped = []
+        dropped = {}
         if not quotes:
             return dropped
         today = _ca._ist_date(now).isoformat()
@@ -5979,7 +6020,7 @@ class TradingEngine:
             ev = getattr(quotes, "evidence", None)
             if isinstance(ev, dict):
                 ev.pop(ticker, None)
-            dropped.append(ticker)
+            dropped[ticker] = why
             if not any(e.get("action") == "CORPORATE_ACTION_PRICE_HELD" and e.get("ticker") == ticker
                        and str(e.get("ts", "")).startswith(now.date().isoformat())
                        for e in self.portfolio.decision_journal[-300:]):
@@ -5989,8 +6030,8 @@ class TradingEngine:
                     "why": ((f"{ticker}: the price {px:,.2f} already shows a split/bonus the app has "
                              f"not applied yet - it is not used for any exit, mark or check until the "
                              f"price check settles the action (row S20).") if why == "pending" else
-                            (f"{ticker}: the price {px:,.2f} is still the price from before the split/"
-                             f"bonus applied on the company's ratio (no trade on the new basis seen "
+                            (f"{ticker}: the price {px:,.2f} is still on the old share basis of the "
+                             f"split/bonus applied on the company's ratio (no trade on the new basis seen "
                              f"yet) - not used for any exit, mark or check until one is (row S21).")
                             if why == "unproven" else
                             (f"{ticker}: the price {px:,.2f} is from before today's split/bonus "

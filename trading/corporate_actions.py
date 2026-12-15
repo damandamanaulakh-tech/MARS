@@ -545,11 +545,12 @@ def price_conflict(pos, price, today_iso: str) -> Optional[str]:
     return None
 
 
-def prove_new_basis(pos, price, today_iso: str, when: str) -> bool:
-    """Row S21: an executable price on or after the ex-date that is not the
-    pre-ex price proves a trade on the new basis for every action applied on
-    the company's ratio: from then on prices are used again. Replaces the
-    records (never changes one in place). True when anything changed."""
+def prove_new_basis(pos, price, today_iso: str, when: str) -> list:
+    """Row S21: an executable price on or after the ex-date that is on the new
+    basis (nearer the reference divided by the ratio than the reference) proves
+    a trade on it for every action applied on the company's ratio: from then on
+    prices are used again. Replaces the records (never changes one in place).
+    Returns the keys it proved (the caller journals each)."""
     pend = getattr(pos, "ca_pending", None) or {}
     hits = [k for k, rec in pend.items()
             if isinstance(rec, dict) and rec.get("state") == "applied"
@@ -557,39 +558,70 @@ def prove_new_basis(pos, price, today_iso: str, when: str) -> bool:
             and str(rec.get("ex_date", "")) <= today_iso and _f(rec.get("ref_price"))
             and not unproven_old_price(rec, price)]
     if not hits:
-        return False
+        return []
     new = dict(pend)
     for k in hits:
         new[k] = {**pend[k], "proven_at": when, "proven_price": round(float(price), 4)}
     pos.ca_pending = new
-    return True
+    return hits
+
+
+def note_old_price(pos, price, today_iso: str, when: str) -> list:
+    """Row S21: a price held as the old one (unproven) is remembered on its
+    record (up to 5 distinct). Two different ones on a day after the ex-date
+    mean the name is trading on the old basis: the applied action looks not
+    carried out. Returns the keys that became 'suspect' now (journaled once;
+    the hold stands - using the price would book the restated quantity)."""
+    pend = getattr(pos, "ca_pending", None) or {}
+    px = round(float(price), 2)
+    new, suspect = dict(pend), []
+    for k, rec in pend.items():
+        if not (isinstance(rec, dict) and unproven_old_price(rec, price)):
+            continue
+        seen = [round(float(x), 2) for x in (rec.get("held_prices") or [])]
+        if px in seen and rec.get("suspect_at"):
+            continue
+        seen = (seen + ([px] if px not in seen else []))[-5:]
+        fields = {"held_prices": seen}
+        if (not rec.get("suspect_at") and len(seen) >= 2
+                and today_iso > str(rec.get("ex_date", ""))):
+            fields["suspect_at"] = when
+            suspect.append(k)
+        new[k] = {**rec, **fields}
+    if new != pend:
+        pos.ca_pending = new
+    return suspect
 
 
 # Row S21 (EXR-03): an action applied on the company's ratio without a price
-# that showed it (S7). Until a price on the new basis is seen, a price still at
-# the pre-ex level is yesterday's undivided trade (no trade yet today, or a
-# halted name) and must not meet the restated levels.
+# that showed it (S7). Until a price on the new basis is seen, a price still on
+# the old basis is yesterday's undivided trade (no trade yet today, or a halted
+# name) and must not meet the restated levels.
 UNPRICED_CHECKS = ("not_decisive", "no_reference", "window_end_unpriced")
-# How close to the pre-ex reference a price must be to count as that same
-# price: ln(1.03). ASSUMED from the measured gap between a session's last trade
-# and its official close (400 name-days, 16 Nov-14 Dec 2026: median 0.085%,
-# p99 1.01%, max 1.87%). A ratio whose new basis falls inside the band itself
-# (a bonus of 1:16 or smaller) cannot be told and is never held.
-PRICE_BAND_LOG = math.log(1.03)
+# The ratios this hold can tell: the line between the two bases (the
+# geometric midpoint, sqrt(ratio)) lies beyond the biggest real ex-date move.
+# ln(1.2) x 2: ASSUMED from the S20 map (no real ex-date moved more than 20%
+# beyond its ratio in 737 back-adjusted ex-dates; 170 ex-dates in 2025-26 by
+# NSE bhavcopy: max 14%). Held: a 1:2 bonus (1.5) and up, a consolidation to
+# 0.69 or less. Not held: 1:3 (1.33) and smaller, where a real ex-date move can
+# cross the line (review of 15 Dec: the 3% band held real prices).
+HOLD_RATIO_LOG = 2 * math.log(1.2)
 
 
 def unproven_old_price(rec: dict, price) -> bool:
-    """Row S21: True when `price` is still the pre-ex price of an action that
-    was applied on the company's ratio and has not yet been seen on the new
-    basis. Direction-free: within the band of the undivided reference."""
+    """Row S21: True when `price` is still on the old basis (nearer the
+    reference than the reference divided by the ratio) for an action applied
+    on the company's ratio that has not yet been seen on the new basis.
+    Direction-aware (review of 15 Dec: a stale price more than 3% from a stale
+    reference 'proved' itself)."""
     q, ref, r = _f(price), _f((rec or {}).get("ref_price")), _f((rec or {}).get("ratio"))
     if not q or not ref or not r or q <= 0 or ref <= 0 or r <= 0:
         return False
     if rec.get("state") != "applied" or rec.get("check") not in UNPRICED_CHECKS or rec.get("proven_at"):
         return False
-    if abs(math.log(r)) <= 2 * PRICE_BAND_LOG:
+    if abs(math.log(r)) < HOLD_RATIO_LOG:
         return False
-    return abs(math.log(q / ref)) <= PRICE_BAND_LOG
+    return basis_verdict(r, ref, q) == "not_moved"
 
 
 def unresolved(pos) -> bool:
@@ -642,10 +674,12 @@ def reference_mark(pos, ca: dict, today_iso: str) -> Optional[tuple]:
 
 
 def old_basis_mark(pos, ex_date_iso: str) -> Optional[tuple]:
-    """(day, price) of the holding's last mark RECEIVED before 09:00 IST on the
-    ex-date - certainly on the old basis (the pre-open match from ~09:08
-    already trades on the new one). Any source: before the ex-date a stored
-    close is not yet back-adjusted. None when there is no such mark."""
+    """(day, price) of the holding's last mark certainly on the old basis, or
+    None. A live quote counts when received before 09:00 IST on the ex-date
+    (the pre-open match from ~09:08 already trades on the new basis), dated by
+    its receipt day. A stored close counts only when it was received before the
+    ex-date itself and traded before it, dated by its own trading day (review
+    of 15 Dec: the ex-date's 08:30 top-up can store back-adjusted bars)."""
     from .portfolio_marks import last_mark
     mark = last_mark(pos)
     if not mark:
@@ -655,9 +689,15 @@ def old_basis_mark(pos, ex_date_iso: str) -> Optional[tuple]:
     except (TypeError, ValueError):
         return None
     t = t.replace(tzinfo=timezone.utc) if t.tzinfo is None else t.astimezone(timezone.utc)
+    recv_day = (t + timedelta(hours=5, minutes=30)).date().isoformat()
+    if mark.get("source") == "stored_close":
+        asof = str(mark.get("asof") or "")[:10]
+        if not asof or asof >= ex_date_iso or recv_day >= ex_date_iso:
+            return None
+        return asof, float(mark["price"])
     if t >= _ex_preopen_utc(ex_date_iso):
         return None
-    return (t + timedelta(hours=5, minutes=30)).date().isoformat(), float(mark["price"])
+    return recv_day, float(mark["price"])
 
 
 def _restate_session_marks(pos, ca: dict) -> None:

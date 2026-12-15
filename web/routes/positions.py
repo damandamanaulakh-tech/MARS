@@ -145,8 +145,9 @@ def _ca_check_rows(pos) -> list:
         if (state == "applied" and rec.get("check") in UNPRICED_CHECKS and not rec.get("proven_at")
                 and unproven_old_price(rec, rec.get("ref_price"))):
             # row S21: applied on the company's ratio, no price on the new
-            # basis seen yet - the old price is held out
-            state = "unproven"
+            # basis seen yet - the old price is held out; 'suspect' once two
+            # different prices traded on the old basis after the ex-date
+            state = "suspect" if rec.get("suspect_at") else "unproven"
         elif state not in ("waiting", "unconfirmed", "duplicate", "expired", "duplicate_closed"):
             continue
         last = rec.get("last") or {}
@@ -1040,10 +1041,13 @@ def _sell_one(ticker: str, typed: str, shown: str = ""):
             # open split/bonus first - as every engine pass does with its
             # quotes - so a confirmed action is applied before the booking, and
             # a price on the other basis is never used (it leaves `prices`)
-            eng._absorb_corporate_actions("owner_sale_quote", prices, asked=[ticker])
+            held_out = eng._absorb_corporate_actions("owner_sale_quote", prices, asked=[ticker]) or {}
             if ticker not in prices:
-                return RedirectResponse(f"/positions?error=split_waiting&t={quote(ticker)}",
-                                        status_code=303)
+                # which side the price is on decides the message (review of
+                # 15 Dec): it shows an action not applied yet, or it is still
+                # on the old basis of one already applied
+                err = "split_waiting" if held_out.get(ticker, "pending") == "pending" else "split_old_price"
+                return RedirectResponse(f"/positions?error={err}&t={quote(ticker)}", status_code=303)
         px = prices.get(ticker)
         if px and px > 0 and live and (not isinstance(prices, qe.QuoteBatch) or qe.executable(prices, ticker, live_only=True)):
             quote_ev = qe.observation(prices, ticker)
@@ -1125,8 +1129,9 @@ def _owner_sell_many(p, eng, tickers, reason, put_owner_gate):
     # row S20 (review of 15 Dec, round 2): the live prices in hand settle an
     # open split/bonus first, as a single Sell does (outside the book lock)
     had = set(prices)
+    held_out = {}
     try:
-        eng._absorb_corporate_actions("owner_sale_quote", prices, asked=list(tickers))
+        held_out = eng._absorb_corporate_actions("owner_sale_quote", prices, asked=list(tickers)) or {}
     except Exception:                                   # noqa: BLE001
         log.exception("corporate-action check before a bulk owner sale failed")
     held_for_split = had - set(prices)
@@ -1137,7 +1142,10 @@ def _owner_sell_many(p, eng, tickers, reason, put_owner_gate):
             left_open.append(f"{t}: market closed before it was reached")
             continue
         if t in held_for_split:
-            left_open.append(f"{t}: split/bonus not settled yet - the price shows it, the holding does not; left open")
+            if held_out.get(t, "pending") == "pending":
+                left_open.append(f"{t}: split/bonus not settled yet - the price shows it, the holding does not; left open")
+            else:
+                left_open.append(f"{t}: split/bonus applied - the price is still on the old share basis; left open")
             continue
         px = prices.get(t)
         if not px or px <= 0:
@@ -1170,7 +1178,7 @@ def _owner_sell_many(p, eng, tickers, reason, put_owner_gate):
         elif outcome == "split_waiting":
             left_open.append(f"{t}: split/bonus not settled yet - the price shows it, the holding does not; left open")
         elif outcome == "split_old_price":
-            left_open.append(f"{t}: today's split/bonus is applied and the price is from before it - left open")
+            left_open.append(f"{t}: split/bonus applied - the price is still on the old share basis; left open")
         else:
             left_open.append(f"{t}: {why}")
     return closed, already_sold, no_price, left_open

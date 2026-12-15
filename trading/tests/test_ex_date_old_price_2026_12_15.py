@@ -12,6 +12,8 @@ first price on the new basis, and a real loss is never held.
 """
 from __future__ import annotations
 
+import math
+
 from datetime import date, datetime, timedelta
 
 import pytest
@@ -75,13 +77,18 @@ def test_a_real_loss_is_never_held(eng):
 
 
 def test_a_halted_name_is_still_held_the_next_morning(eng):
+    """A next-morning pass driven on its own clock: the stale price is still
+    the old one, held out of the pass and refused at booking."""
     pos, _ = _applied(eng)
     nxt = datetime(2026, 12, 16, 4, 30)
     batch = _quotes(905.0, nxt)
-    eng._absorb_corporate_actions("refresh_quotes", batch)
-    # the adjuster's own clock is the real one here; the conflict itself is
-    # read for the next day directly
-    assert ca.price_conflict(pos, 905.0, "2026-12-16") == "unproven"
+    eng.apply_corporate_actions(today=date(2026, 12, 16), now=nxt, actions_for=lambda s: [],
+                                quotes=batch, asked=[pos.ticker])
+    held = eng._drop_ca_conflicts(batch, nxt, "refresh_quotes")
+    assert held == {pos.ticker: "unproven"} and pos.ticker not in batch
+    assert not pos.ca_pending[KEY].get("proven_at")
+    with pytest.raises(ValueError, match="^quote_stale_corporate_action:unproven$"):
+        eng._close(pos.ticker, 905.0, "TAKE_PROFIT", nxt)
     assert ca.price_conflict(pos, 905.0, "2027-01-20") == "unproven"     # no time lift
 
 
@@ -155,6 +162,78 @@ def test_a_bonus_too_small_to_tell_is_never_held(eng):
     pos, line = _applied(eng, ratio=1.05, subject="Bonus 1:20")
     assert line["price_check"]["status"] == "not_decisive"
     assert ca.price_conflict(pos, 905.0, EX) is None
+
+
+@pytest.mark.parametrize("ratio, held", [(1.5, True), (1.45, True), (1.4, False), (1.3333, False),
+                                         (0.69, True), (0.75, False)])
+def test_only_ratios_whose_line_lies_beyond_a_real_ex_date_move_are_held(ratio, held):
+    """The line between the bases (sqrt of the ratio) must lie beyond the
+    biggest real ex-date move (20%, ASSUMED from the S20 map); below that a
+    real price can cross it (review of 15 Dec: the 3% band held real prices)."""
+    assert ca.HOLD_RATIO_LOG == pytest.approx(2 * math.log(1.2))
+    rec = {"state": "applied", "check": "not_decisive", "ratio": ratio, "ref_price": 900.0}
+    assert ca.unproven_old_price(rec, 900.0) is held
+
+
+def test_a_stale_price_away_from_a_stale_reference_does_not_prove_itself(eng):
+    """Review of 15 Dec: the app's last price was 905 at 13:00; the close it
+    never saw was 940. The stale 940 at 09:16 used to 'prove' the new basis
+    (more than 3% away) and sold as TAKE_PROFIT."""
+    pos, _ = _applied(eng)
+    batch = _quotes(940.0)
+    eng._absorb_corporate_actions("refresh_quotes", batch)
+    assert pos.ticker not in batch and not pos.ca_pending[KEY].get("proven_at")
+    with pytest.raises(ValueError, match=":unproven$"):
+        eng._close(pos.ticker, 940.0, "TAKE_PROFIT", AT_10)
+
+
+def test_a_stored_close_counts_only_from_before_the_ex_date(eng):
+    """Review of 15 Dec: the ex-date's 08:30 top-up can store back-adjusted
+    bars; a stored close received that morning is no old-basis price."""
+    pos = _pos()
+    pos.last_mark = {"price": 603.33, "source": "stored_close", "asof": "2026-12-14",
+                     "received_at": "2026-12-15T03:15:00+00:00", "provider_time": None}
+    assert ca.old_basis_mark(pos, EX) is None
+    pos.last_mark["received_at"] = "2026-12-14T12:00:00+00:00"
+    assert ca.old_basis_mark(pos, EX) == ("2026-12-14", 603.33)
+    pos.last_mark.update(asof="2026-12-15", received_at="2026-12-14T12:00:00+00:00")
+    assert ca.old_basis_mark(pos, EX) is None
+
+
+@pytest.mark.parametrize("seen, expected", [(905.0, 603.33), (603.0, 603.0)])
+def test_a_mark_the_restatement_drops_is_kept_on_the_new_basis(eng, seen, expected):
+    """Review of 15 Dec: a mark seen after 09:00 on the ex-date was dropped and,
+    with the old price held out, the holding had no mark at all (every scan
+    entry and the kill switch wait for a full set of marks)."""
+    pos = _pos()
+    pos.last_mark = {"price": seen, "source": "quote_response",
+                     "received_at": "2026-12-15T03:40:00+00:00", "asof": None, "provider_time": None}
+    eng.portfolio.positions = {pos.ticker: pos}
+    _run(eng, _act(**BONUS_1_2))
+    assert pos.last_mark["price"] == pytest.approx(expected, abs=0.01)
+    assert KEY in pos.last_mark["corporate_actions"]
+
+
+def test_the_hold_lifts_with_a_journal_line(eng):
+    pos, _ = _applied(eng)
+    eng._absorb_corporate_actions("refresh_quotes", _quotes(604.0))
+    seen = _journal(eng, "CORPORATE_ACTION_NEW_BASIS_SEEN")
+    assert len(seen) == 1 and seen[0]["key"] == KEY and seen[0]["price"] == 604.0
+    assert seen[0]["ref_price"] == 905.0
+
+
+def test_two_old_prices_after_the_ex_date_name_the_action_suspect(eng):
+    """A row applied on the ratio that the market did not carry out: prices keep
+    trading on the old basis. The hold stands (the restated quantity at the old
+    price would be a false sale) and the owner is told once."""
+    pos, _ = _applied(eng)
+    for i, px in enumerate((906.0, 910.0, 912.0)):
+        t = datetime(2026, 12, 16, 4, 30) + timedelta(minutes=30 * i)
+        eng.apply_corporate_actions(today=date(2026, 12, 16), now=t, actions_for=lambda s: [],
+                                    quotes=_quotes(px, t), asked=[pos.ticker])
+    lines = _journal(eng, "CORPORATE_ACTION_SUSPECT")
+    assert len(lines) == 1 and "looks not carried out" in lines[0]["why"]
+    assert pos.ca_pending[KEY]["suspect_at"] and ca.price_conflict(pos, 912.0, "2026-12-16") == "unproven"
 
 
 def test_a_confirmed_action_is_not_this_rule(eng):

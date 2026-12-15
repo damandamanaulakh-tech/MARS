@@ -44,3 +44,34 @@ def test_an_owner_sale_at_the_old_price_is_refused_as_from_before_the_restatemen
     r = _owner().post(f"/positions/{pos.ticker}/sell", data={"price": "600", "shown_qty": "450"},
                       follow_redirects=False)
     assert "error" not in _q(r) and pos.ticker not in book.positions
+
+
+def test_a_live_old_price_is_refused_as_on_the_old_basis_not_as_unsettled(book, monkeypatch):
+    """Review of 15 Dec: the live-price Sell mapped an 'unproven' hold to the
+    split_waiting banner, which says the opposite (the price shows a split the
+    holding lacks)."""
+    from trading import quote_evidence as qe
+    from web import state
+    ex, prev = _sessions()
+    pos = _unproven(ex, prev)
+    book.positions = {pos.ticker: pos}
+    now = datetime.utcnow()
+    monkeypatch.setattr(state, "marks", lambda tickers, max_age=None: (
+        qe.QuoteBatch({pos.ticker: 905.0}, evidence={pos.ticker: qe.make(905.0, "upstox", now)}), True))
+    r = _owner().post(f"/positions/{pos.ticker}/sell", data={}, follow_redirects=False)
+    assert _q(r)["error"] == ["split_old_price"] and pos.ticker in book.positions
+    page = _owner().get(f"/positions?error=split_old_price&t={pos.ticker}").text
+    assert "still on the old share basis" in page and "Today's" not in page
+    r = _owner().post("/positions/close-all", data={}, follow_redirects=False)
+    assert pos.ticker in book.positions
+
+
+def test_the_row_tooltip_describes_the_hold_not_the_s20_check(book):
+    ex, prev = _sessions()
+    pos = _unproven(ex, prev)
+    book.positions = {pos.ticker: pos}
+    page = _owner().get("/positions").text
+    assert "applied on the company&#39;s announced ratio" in page or "applied on the company's announced ratio" in page
+    assert "Until it is settled nothing is restated" not in page
+    pos.ca_pending = {k: {**v, "suspect_at": "x"} for k, v in pos.ca_pending.items()}
+    assert 'data-ca-check="suspect"' in _owner().get("/positions").text
