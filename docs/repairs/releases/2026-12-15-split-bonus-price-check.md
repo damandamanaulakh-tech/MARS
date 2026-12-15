@@ -159,3 +159,17 @@ Every upheld finding is fixed and pinned by a test.
 - NSE's list to 31 Mar 2027 holds one share action: BOSCHLTD, split ratio 5, ex 23 Dec.
 - **Live LTP before a name's first trade on an ex-date** cannot be observed from a session (it needs
   the login token). A stale price equal to the reference is no evidence; one that differs is judged.
+
+## Deployment
+
+PR #259 was squash-merged on 15 Dec 2026 at 17:33 IST, on the owner's "ship S20 once all 12 checks
+pass".
+- Before the merge, at 17:33:29 IST: all twelve CI checks were green on 52cd86f; the live book's last
+  save was confirmed at 16:51:20 IST, `write_error` None, pending exports 0; the day's rotation had
+  finished 5 of 5 segments; the weekly block had run on 14 Dec (not due); the market was closed.
+- Main and deployed revision: 1b4a0024acb3f2f651c557692330fa29b454171b.
+- `/healthz` at 17:35:36 IST: `build_commit` 1b4a002, book save confirmed 17:35:03 IST,
+  `write_error` None, pending exports 0.
+- Runtime proof still owed: the next split or bonus on a held name (the next one listed by NSE is
+  BOSCHLTD, ratio 5, ex 23 Dec) shows CORPORATE_ACTION_APPLIED with its price check in the journal,
+  or CORPORATE_ACTION_UNCONFIRMED / PRICE_HELD and the row on Positions while it waits.
