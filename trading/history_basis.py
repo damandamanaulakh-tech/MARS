@@ -270,8 +270,8 @@ def _one(frame, a: Action, divisor: np.ndarray, days: np.ndarray, cross_seam: bo
             if close[i] <= 0:
                 continue
             if ref.kind == "stamp":
-                # the stored doc says this day was already restated
-                got = [0] if a.carried else []
+                # the stored doc says this day is already on the target basis
+                got = [0]
             else:
                 if not price or price <= 0:
                     continue
@@ -295,6 +295,18 @@ def _one(frame, a: Action, divisor: np.ndarray, days: np.ndarray, cross_seam: bo
         if used:
             info["evidence"][ref.name] = used
     level[conflict] = np.nan
+    if a.carried and not post.any():
+        # nothing after the ex-date in this frame yet (the ex-date's own
+        # re-fetch: Upstox's series ends the day before) and the stored days
+        # on one basis: nothing to restate - whether the market carried the
+        # action out shows only from the first day after it (critic, review
+        # round 2: a write here divided and stamped a split the market then
+        # did not carry out). A mixed frame is still put on one basis.
+        ev = level[region & ~np.isnan(level)]
+        seamless = not detectable(r) or not (_seams(close, lr)[1:] != 0).any()
+        if seamless and not conflict[region].any() and (len(ev) == 0 or (ev == ev[0]).all()):
+            info["state"] = "consistent"
+            return frame, info, unknown
     # the first day after the ex-date, when it is the next session
     j = int(np.flatnonzero(post)[0]) if post.any() else -1
     adjacent = (j > 0 and region[j - 1] and close[j - 1] > 0 and close[j] > 0
@@ -405,13 +417,15 @@ def _one(frame, a: Action, divisor: np.ndarray, days: np.ndarray, cross_seam: bo
     elif info["state"] == "none":
         info["state"] = "consistent"
     # the oldest day from which every day up to the boundary has a decided
-    # basis (what a write may stamp as on the new basis)
-    if a.carried:
-        undec = np.flatnonzero(region & np.isnan(level))
-        reg = np.flatnonzero(region)
-        start = int(undec[-1]) + 1 if len(undec) else int(reg[0])
-        if start < n and region[start]:
-            info["decided_from"] = str(days[start])
+    # basis (what a write may stamp as on the target basis: the new one for a
+    # carried action, the old one for an action not carried out - critic,
+    # review round 2: an unstamped put-back was undone by the next download
+    # once the holding was sold)
+    undec = np.flatnonzero(region & np.isnan(level))
+    reg = np.flatnonzero(region)
+    start = int(undec[-1]) + 1 if len(undec) else int(reg[0])
+    if start < n and region[start]:
+        info["decided_from"] = str(days[start])
     return frame, info, unknown
 
 
@@ -647,9 +661,9 @@ def stamp_for(outcome: "Outcome", at: str, old=None) -> dict:
     days = _days(outcome.frame)
     for info in outcome.actions:
         rec = {"ratio": info["ratio"], "ex_date": info["ex_date"], "boundary": info["boundary"],
-               "at": at, "state": info["state"]}
+               "at": at, "state": info["state"], "carried": bool(info["carried"])}
         prev = keys.get(info["key"]) or {}
-        if info["carried"] and info.get("decided_from"):
+        if info.get("decided_from"):
             # every row from this day up to the boundary is on the new basis
             rec["from"] = info["decided_from"]
             rec["state"] = "restated" if (info["restated"] or prev.get("state") == "restated") else "new"
@@ -705,8 +719,15 @@ def stamp_merge(old: Optional[pd.DataFrame], stamp, merged: pd.DataFrame):
     (same source, same day). A raw row (stored x ratio) is divided; a row that
     matches neither keeps the stored one. Returns (frame, counts)."""
     keys = (stamp or {}).get("keys") or {}
-    covered = [(stamp_ref(stamp, k), float(v.get("ratio") or 0)) for k, v in keys.items()]
-    covered = [(c, r) for c, r in covered if c and r > 0 and r != 1]
+    # the factor a raw row of the download stands above the stored one: the
+    # ratio for a carried action; for one not carried out, the stored rows are
+    # on the old basis and a re-based download stands 1/ratio below them
+    covered = []
+    for k, v in keys.items():
+        r = float(v.get("ratio") or 0)
+        if r > 0 and r != 1:
+            covered.append((stamp_ref(stamp, k), r if v.get("carried", True) is not False else 1.0 / r))
+    covered = [(c, r) for c, r in covered if c]
     counts = {"divided": 0, "kept": 0}
     if old is None or old.empty or merged is None or merged.empty or not covered:
         return merged, counts
@@ -839,8 +860,11 @@ def update_copy(copy: Optional[dict], ticker: str, ex_date: str, ratio: float,
             vals = {verdict[days[i]] for i in idx if days[i] in verdict}
             if len(vals) == 1:
                 lab = vals.pop()
-            elif len(vals) > 1:
-                continue                         # conflicting: leave its new days out
+            elif len(vals) > 1 or any_adj:
+                # conflicting, or nothing tells this stretch's basis while an
+                # early re-base was seen (critic, review round 2: labelled
+                # 'raw', a real ratio-sized fall was divided away): left out
+                continue
             else:
                 lab = "raw"
             for i in idx:

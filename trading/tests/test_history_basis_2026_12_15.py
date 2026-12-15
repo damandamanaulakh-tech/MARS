@@ -614,7 +614,10 @@ def test_two_actions_close_together_upstox_perfect_pause_nothing():
 def test_the_first_copy_labels_each_stretch_by_its_own_evidence():
     """rule-low-a: Upstox re-based early and the 1-year top-up merged it over
     raw older days; the first copy's marks see only the recent (re-based)
-    stretch. The older stretch is labelled raw, not 'adj' like the marks."""
+    stretch, which is labelled 'adj'. The older stretch is never given the
+    marks' label - and, with an early re-base seen and nothing telling its own
+    basis, it is left out (critic, review round 2: the same shape arises from
+    a real ratio-sized fall inside a fully re-based history)."""
     clean = _clean(end="2026-12-10")
     mixed = clean.copy()
     pre_old = np.arange(len(mixed)) < len(mixed) - 250
@@ -622,8 +625,72 @@ def test_the_first_copy_labels_each_stretch_by_its_own_evidence():
     marks = {d.strftime("%Y-%m-%d"): float(clean.loc[d, "Close"]) * 2.0 for d in clean.index[-3:]}
     cp, _ = hb.update_copy(None, "BLSE.NS", T, 2.0, mixed, marks=marks)
     days = list(cp["closes"])
-    assert cp["closes"][days[-1]][1] == "adj" and cp["closes"][days[0]][1] == "raw"
-    assert cp["basis"] == "mixed_verified"
+    assert all(cp["closes"][d][1] == "adj" for d in days)
+    assert min(days) == clean.index[-250].strftime("%Y-%m-%d")
+    assert cp["basis"] == "adj_verified"
+
+
+def test_a_real_fall_inside_an_early_rebased_history_is_never_divided_away():
+    """Critic, round 2: Upstox re-based the whole history early, the first copy
+    sees it through the marks, and a real -50% day sits in the old days. The
+    stretch behind the fall has no evidence: left out of the copy, it pauses -
+    the fall is never divided away, read or stored."""
+    truth = _clean(end="2026-12-24")
+    k = len(truth) - 60
+    truth.iloc[:k, :4] *= 2.0                              # a real -50% day at k
+    pre = truth.index < pd.Timestamp(T)
+    upx = truth.copy()
+    upx.loc[~pre, ["Open", "High", "Low", "Close"]] = truth.loc[~pre, ["Open", "High", "Low", "Close"]] / 2
+    upx.loc[pre, ["Open", "High", "Low", "Close"]] /= 2    # re-based early (before the copy)
+    marks = {d.strftime("%Y-%m-%d"): float(truth.loc[d, "Close"]) for d in truth.index[pre][-7:]}
+    cp, _ = hb.update_copy(None, "BLSE.NS", T, 2.0, upx[pre], marks=marks)
+    act = hb.Action(KEY, T, 2.0, refs=[hb.Ref("copy", {d: tuple(v) for d, v in cp["closes"].items()}, "source")])
+    for cross in (True, False):
+        res = hb.classify(upx, [act], cross_seam=cross)
+        c = res.frame["Close"].to_numpy(float)
+        tc = truth["Close"].to_numpy(float)
+        assert c[k] / c[k - 1] == pytest.approx(tc[k] / tc[k - 1], rel=1e-4)   # the real fall, as it traded
+        assert res.actions[0]["state"] == "undecided" and res.unknown[:k].all()
+
+
+def test_nothing_is_restated_or_stamped_before_the_first_day_after_the_ex_date():
+    """Critic, round 2 (C0): the ex-date's re-fetch ends the day before; the
+    copy says raw. Nothing is divided or stamped - the next day shows whether
+    the market carried it out (here it did not: the open test pauses it)."""
+    mkt = _clean(end="2026-12-16")
+    pre = mkt.index < pd.Timestamp(T)
+    cp = {d: (float(mkt.loc[pd.Timestamp(d), "Close"]), "raw") for d in hb._days(mkt[pre])}
+    act = hb.Action(KEY, T, 1.5, refs=[hb.Ref("copy", cp, "source")])
+    w1 = hb.classify(mkt[pre], [act], cross_seam=False)
+    assert w1.actions[0]["state"] == "consistent" and not w1.changed
+    assert "from" not in hb.stamp_for(w1, "t1")["keys"][KEY]
+    w2 = hb.classify(mkt, [act], cross_seam=False)
+    assert w2.actions[0]["reason"] == "not_seen_at_open" and not w2.changed
+    # a carried split: divided once the first day after it exists
+    real = _raw(mkt, 1.5)
+    w3 = hb.classify(real, [hb.Action(KEY, T, 1.5, refs=[hb.Ref("copy", {d: (v[0] * 1.5, "raw") for d, v in cp.items()}, "source")])],
+                     cross_seam=False)
+    assert w3.actions[0]["state"] == "restated" and _err(w3.frame, mkt) < 1e-4
+
+
+def test_a_put_back_is_stamped_so_a_later_download_cannot_undo_it():
+    """Critic, round 2 (C2): an action not carried out that Upstox re-based
+    anyway: the write puts the days back and stamps them, so after the sale
+    the next re-based download is put back too - no step at its edge."""
+    mkt = _clean(end="2026-12-16")
+    pre = mkt.index < pd.Timestamp(T)
+    rebased = mkt.copy()
+    rebased.loc[pre, ["Open", "High", "Low", "Close"]] /= 2.0
+    cp = {d: (float(mkt.loc[pd.Timestamp(d), "Close"]), "raw") for d in hb._days(mkt[pre])}
+    act = hb.Action(KEY, T, 2.0, carried=False, refs=[hb.Ref("copy", cp, "source")])
+    w1 = hb.classify(rebased, [act], cross_seam=False)
+    assert _err(w1.frame, mkt) < 1e-4
+    stamp = hb.stamp_for(w1, "t1")
+    assert stamp["keys"][KEY]["carried"] is False and stamp["keys"][KEY]["from"]
+    merged = w1.frame.copy()
+    merged.iloc[-250:] = rebased.iloc[-250:].to_numpy()      # the 1-year top-up after the sale
+    out, counts = hb.stamp_merge(w1.frame, stamp, merged)
+    assert counts["divided"] > 0 and _err(out, mkt) < 1e-4
 
 
 def test_a_copy_starts_after_an_earlier_action():
