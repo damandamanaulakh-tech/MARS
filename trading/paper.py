@@ -282,6 +282,10 @@ class Portfolio:
     # byte-capped, so on a book of ~56 names one pass overflowed the cap and
     # four positions lost their guard and were half-sold again every pass.
     danger_acted: dict = field(default_factory=dict)   # {"day": iso, "tickers": [...]}
+    # Row S22 (EXR-04): the app's own copies of held stocks' stored closes
+    # taken BEFORE a split/bonus ex-date ("copies", keyed SYMBOL|ex-date) and
+    # the state of each holding's history basis ("state"). Persisted both ways.
+    history_basis: dict = field(default_factory=dict)
     # Owner order 2026-07-30: the starting_capital this book's cash has been
     # synced to. Changing Starting Capital in Settings now really adds/removes
     # cash (journaled CAPITAL_ADJUST) instead of doing nothing to a live book.
@@ -437,6 +441,7 @@ class Portfolio:
             "risk_day_killed": self.risk_day_killed,       # tripped-today flag
             "danger_alerts_start": self.danger_alerts_start,  # danger layer C->B clock
             "danger_acted": self.danger_acted,
+            "history_basis": self.history_basis,   # row S22 pre-ex copies + state
             "capital_base": self.capital_base,   # capital the cash is synced to
             "dd_peak_equity": self.dd_peak_equity,  # drawdown-governor peak
             "dd_cut_level": self.dd_cut_level,      # ladder level already cut
@@ -526,6 +531,7 @@ class Portfolio:
             p.risk_day_killed = bool(data.get("risk_day_killed", False))
             p.danger_alerts_start = data.get("danger_alerts_start")
             p.danger_acted = data.get("danger_acted") or {}
+            p.history_basis = dict(data.get("history_basis") or {})
             # Legacy books predate capital_base. Owner order 2026-08-30
             # ("remove the 25 Lacs thing from the entire history"): the
             # fallback is the CURRENT configured capital, so a file with no

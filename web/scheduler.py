@@ -683,6 +683,19 @@ def _corporate_actions_fetch_job(where: str = "manual", force=None,
             _time.sleep(pace)
     out = {"fetched": fetched, "new": n_new, "failed": failed, "skipped": skipped,
            "names": held}
+    try:
+        _copy_lines = _preex_copy_step(p, where)
+    except Exception:                           # noqa: BLE001
+        log.exception("pre-ex history copy failed")
+        _copy_lines = []
+    if _copy_lines:
+        with p._lock:
+            for x in _copy_lines:
+                p.decision_journal.append(x)
+        try:
+            p.save()
+        except Exception:                       # noqa: BLE001
+            pass
     if symbols is None:
         # one attempt a day over the whole held list: a blocked NSE must not
         # cost 45 s on every 30-minute exit pass (the 08:50 slot and an ISIN
@@ -712,6 +725,194 @@ def _corporate_actions_fetch_job(where: str = "manual", force=None,
     return out
 
 
+# ---------------------------------------------------------------------------
+# Row S22 (EXR-04): one share basis in the STORED history (owner 15 Dec, "Also
+# rewrite stored history"; owner rule S7: the company's own ratio)
+# ---------------------------------------------------------------------------
+def _preex_copy_step(p, where: str) -> list:
+    """The 08:50 part of row S22: copy the stored closes of held names with a
+    split/bonus ahead (never on the ex-date itself - the 08:30 top-up may
+    already hold re-based days), and drop copies no longer needed."""
+    from trading import corporate_actions as tca
+    from trading.history_store import records_to_df
+    from trading.history_basis import COPY_DEPTH
+    from . import db
+    today_iso = _ist_today_iso()
+    _prune_preex_copies(p, today_iso)
+    rows = tca.actions_for_many(list(p.positions))
+    names = sorted({t for t, _, _ in _held_actions_ahead(p, rows, today_iso, False)})
+    if not names or not db.is_connected():
+        return []
+    docs = db.history_docs(names, COPY_DEPTH + 20) or {}
+    frames = {}
+    for t, doc in docs.items():
+        try:
+            f = records_to_df(doc)
+        except Exception:                       # noqa: BLE001
+            f = None
+        if f is not None and len(f):
+            frames[t] = f
+    return _capture_preex_copies(p, frames, rows, today_iso, where)
+
+
+def _held_actions_ahead(p, rows, today_iso: str, include_today: bool) -> list:
+    """(ticker, pos, ca) for every held name with a split/bonus/consolidation
+    row whose ex-date is ahead (or today, for a doc written before today) and
+    after the buy."""
+    from datetime import date as _date, timedelta as _td
+    from trading import corporate_actions as tca
+    from trading.history_basis import COPY_AHEAD_DAYS
+    horizon = (_date.fromisoformat(today_iso) + _td(days=COPY_AHEAD_DAYS)).isoformat()
+    out = []
+    for t, pos in list(p.positions.items()):
+        entry = tca._ist_date(pos.entry_date).isoformat() if getattr(pos, "entry_date", None) else ""
+        for ca in rows.get(tca.bare(t), []) or []:
+            kind = str(ca.get("kind", "")).split("+")[0]
+            ex = str(ca.get("ex_date") or "")
+            if kind not in tca.APPLIED_KINDS or not ca.get("ratio") or not ex:
+                continue
+            ahead = ex > today_iso or (include_today and ex == today_iso)
+            if ahead and ex <= horizon and entry < ex:
+                out.append((t, pos, ca))
+    return out
+
+
+def _capture_preex_copies(p, frames: dict, rows: dict, today_iso: str, where: str,
+                          include_today: bool = False) -> list:
+    """Row S22: keep the app's own copy of each held stock's stored closes
+    BEFORE its split/bonus ex-date - the same-day evidence that later tells
+    which stored days are on the old share price, for every ratio. Taken by
+    the 08:50 job on the days before the ex-date, and from the stored doc the
+    ex-date's 08:30 top-up is about to replace (written before that day).
+    Journals PRE_EX_HISTORY_COPIED once and HISTORY_ADJUSTED_EARLY once."""
+    from datetime import datetime as _dt
+    from trading import corporate_actions as tca, history_basis as hb
+    lines = []
+    for t, pos, ca in _held_actions_ahead(p, rows, today_iso, include_today):
+        frame = frames.get(t)
+        if frame is None:
+            continue
+        key = tca.ca_key(ca)
+        with p._lock:
+            hbs = dict(getattr(p, "history_basis", None) or {})
+            copies = dict(hbs.get("copies") or {})
+            cp, events = hb.update_copy(copies.get(key), t, ca["ex_date"], float(ca["ratio"]), frame,
+                                        marks=getattr(pos, "session_marks", None) or {})
+            if cp is None:
+                continue
+            copies[key] = cp
+            hbs["copies"] = copies
+            p.history_basis = hbs
+            for ev in events:
+                if ev == "copied":
+                    lines.append({"ts": _dt.utcnow().isoformat(), "action": "PRE_EX_HISTORY_COPIED",
+                                  "ticker": t, "key": key, "ex_date": ca["ex_date"], "ratio": ca["ratio"],
+                                  "days": len(cp["closes"]), "first": cp["first"], "last": cp["last"],
+                                  "basis": cp.get("basis"), "where": where,
+                                  "why": (f"{t}: kept the app's own copy of {len(cp['closes'])} stored "
+                                          f"closes before the {ca['subject']} (ex {ca['ex_date']}), to "
+                                          f"check later which stored days are on the old share price "
+                                          f"(row S22).")})
+                elif ev == "adjusted_early":
+                    lines.append({"ts": _dt.utcnow().isoformat(), "action": "HISTORY_ADJUSTED_EARLY",
+                                  "ticker": t, "key": key, "ex_date": ca["ex_date"], "where": where,
+                                  "why": (f"{t}: Upstox re-based the stored history before the "
+                                          f"{ca['ex_date']} ex-date; the earlier copy is kept, and the "
+                                          f"days added from now on are marked as already on the new "
+                                          f"share price (row S22).")})
+    return lines
+
+
+def _prune_preex_copies(p, today_iso: str) -> None:
+    """Copies are kept for held names only, and while their ex-date lies
+    inside the 2-year frame the exit pass reads."""
+    from datetime import date as _date, timedelta as _td
+    from trading import corporate_actions as tca
+    oldest = (_date.fromisoformat(today_iso) - _td(days=800)).isoformat()
+    held = {tca.bare(t) for t in p.positions}
+    with p._lock:
+        hbs = dict(getattr(p, "history_basis", None) or {})
+        copies = hbs.get("copies") or {}
+        keep = {k: v for k, v in copies.items()
+                if str(k).split("|")[0] in held and str((v or {}).get("ex_date") or "") >= oldest}
+        if len(keep) != len(copies):
+            hbs["copies"] = keep
+            p.history_basis = hbs
+
+
+def _history_basis_normalizer(where: str, lines: list, today_iso: str = ""):
+    """Row S22: the step every write of a stored daily history runs before it
+    saves (`normalize(ticker, old_doc, old_frame, new_frame) -> (frame,
+    stamp)`). Rows the doc's stamp already put on the new basis stay there
+    (a raw row from a new download is divided; one that matches neither keeps
+    the stored row). A held stock's split/bonus is judged on the app's own
+    evidence; only days decided by same-day evidence or by sharing a stretch
+    with them are written - never a guess across a step. The doc records
+    what was done (`basis`)."""
+    from datetime import datetime as _dt
+    from trading import corporate_actions as tca, history_basis as hb
+    from . import state
+    p = state.portfolio()
+    today_iso = today_iso or _ist_today_iso()
+    try:
+        rows = tca.actions_for_many(list(p.positions))
+    except Exception:                               # noqa: BLE001
+        rows = {}
+
+    def normalize(ticker, old_doc, old, merged):
+        stamp = (old_doc or {}).get("basis") or None
+        frame, counts = hb.stamp_merge(old, stamp, merged)
+        basis = stamp
+        restated, info = 0, []
+        pos = p.positions.get(ticker)
+        if pos is not None:
+            if old is not None:
+                # the doc this write replaces was written before today: its
+                # days before a split due today are certainly pre-ex
+                lines.extend(_capture_preex_copies(p, {ticker: old}, rows, today_iso, where,
+                                                   include_today=True))
+            copies = (getattr(p, "history_basis", None) or {}).get("copies") or {}
+            acts = hb.actions_for_position(pos, rows.get(tca.bare(ticker), []), copies, stamp,
+                                           list(hb._days(frame)))
+            res = hb.classify(frame, acts, cross_seam=False) if acts else None
+            if res is not None:
+                frame = res.frame
+                basis = hb.stamp_for(res, _dt.utcnow().isoformat(), old=stamp)
+                restated = sum(int(a.get("restated") or 0) for a in res.actions)
+                info = [{k: a.get(k) for k in ("key", "state", "reason", "restated", "first", "last",
+                                               "decided_from")}
+                        for a in res.actions if a.get("state") != "none"]
+        if restated or counts["divided"] or counts["kept"]:
+            lines.append({"ts": _dt.utcnow().isoformat(), "action": "HISTORY_BASIS_STORED",
+                          "ticker": ticker, "where": where, "restated": restated,
+                          "stamp_divided": counts["divided"], "stamp_kept": counts["kept"],
+                          "actions": info,
+                          "why": (f"{ticker}: before saving its stored history, {restated} day(s) "
+                                  f"still on the old share price were divided by the company's "
+                                  f"ratio, {counts['divided']} raw day(s) of the new download were "
+                                  f"put on the basis already stored, and {counts['kept']} day(s) "
+                                  f"that matched neither kept the stored value (row S22).")})
+        return frame, (basis or None)
+    return normalize
+
+
+def _journal_basis_lines(p, lines: list, landed: bool) -> None:
+    """Append the history-basis lines a write produced - a store line only
+    when the write landed (save_history_doc is silent when Mongo is down)."""
+    if not lines:
+        return
+    keep = [x for x in lines if landed or x.get("action") != "HISTORY_BASIS_STORED"]
+    if not keep:
+        return
+    with p._lock:
+        for x in keep:
+            p.decision_journal.append(x)
+    try:
+        p.save()
+    except Exception:                               # noqa: BLE001
+        pass
+
+
 def _refetch_history(ticker: str, where: str, broker=None, today=None) -> bool:
     """REPLACE the stored OHLCV doc of one name with a fresh full (adjusted)
     fetch on its current key. Journals HISTORY_REFETCHED / _FAILED."""
@@ -737,8 +938,20 @@ def _refetch_history(ticker: str, where: str, broker=None, today=None) -> bool:
         df = download_ticker_history(broker, key, HISTORY_REFETCH_YEARS, today or date.today())
         if df is None or df.empty:
             raise RuntimeError("Upstox returned no candles")
-        doc = df_to_records(ticker, df)
+        # row S22: the replacement is put on one share basis first (the old
+        # doc's stamp and the holding's own evidence), like every other write
+        basis_lines: list = []
+        basis = None
+        try:
+            from trading.history_store import records_to_df
+            old_doc = db.load_history_doc(ticker)
+            old = records_to_df(old_doc) if old_doc else None
+            df, basis = _history_basis_normalizer(where, basis_lines)(ticker, old_doc, old, df)
+        except Exception:                       # noqa: BLE001
+            log.exception("history basis check failed before the re-fetch of %s", ticker)
+        doc = df_to_records(ticker, df, basis=basis)
         db.save_history_doc(doc)                # replace_one: the whole series
+        _journal_basis_lines(p, basis_lines, db.is_connected())
         p.decision_journal.append({
             "ts": _dt.utcnow().isoformat(), "action": "HISTORY_REFETCHED",
             "ticker": ticker, "key": key, "bars": doc["n"], "start": doc["start"],
@@ -3623,13 +3836,17 @@ def _do_weekly_pull(eng, broker, _journal) -> int:
         # every deploy, so it never completed and everything sequenced after
         # it never ran. Each run now saves what it fetched and the next run
         # resumes; the ledger below records a real completion either way.
+        basis_lines: list = []
         summ = top_up_history(
             broker, keys,
             load_doc=db.load_history_doc,
             save_doc=db.save_history_doc,
             today=date.today(),
             time_budget_s=float(os.environ.get("SB_TOPUP_BUDGET_S", "2400")),
+            normalize=_history_basis_normalizer("weekly_topup", basis_lines),
         )
+        from . import state as _state
+        _journal_basis_lines(_state.portfolio(), basis_lines, db.is_connected())
         _left = summ.get("remaining", 0)
         _journal("DATA_REFRESH_WEEKLY",
                  f"Weekly OHLCV top-up: {summ['ok']} refreshed, "
@@ -4374,13 +4591,16 @@ def _daily_universe_topup() -> None:
         names = sorted(set(custom) | set(eng.portfolio.positions.keys())
                        | set(study_panel()))
         keys = to_instrument_keys(names)
+        basis_lines: list = []
         summ = top_up_history(
             broker, keys,
             load_doc=db.load_history_doc,
             save_doc=db.save_history_doc,
             today=date.today(),
             fresh_within_days=1,
+            normalize=_history_basis_normalizer("daily_topup", basis_lines),
         )
+        _journal_basis_lines(eng.portfolio, basis_lines, db.is_connected())
         log.info("[daily-topup] custom universe: %s", summ)
         if summ.get("failed"):
             eng.portfolio.decision_journal.append({

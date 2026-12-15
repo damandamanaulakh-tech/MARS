@@ -1413,7 +1413,7 @@ def history_docs(tickers, rows: int = 0) -> dict:
     names = [str(t) for t in (tickers or []) if t]
     if not names:
         return {}
-    proj = {"ticker": 1, "end": 1, "start": 1, "candles": 1}
+    proj = {"ticker": 1, "end": 1, "start": 1, "candles": 1, "basis": 1}
     if rows and int(rows) > 0:
         proj["candles"] = {"$slice": -int(rows)}
     out: dict = {}

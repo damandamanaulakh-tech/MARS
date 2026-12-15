@@ -913,8 +913,23 @@ def download_history_route(request: Request, years: int = 12):
                 if k:
                     keys[t] = k
 
+            # row S22: a held stock's (or a stamped doc's) replacement is put
+            # on one share basis first, like every other write of the store
+            from web.scheduler import _history_basis_normalizer, _journal_basis_lines
+            from trading.history_store import records_to_df as _r2d
+            from web import state as _st
+            basis_lines: list = []
+            normalize = _history_basis_normalizer("owner_download", basis_lines)
+
             def _save(ticker, df):
-                _db.save_history_doc(df_to_records(ticker, df))
+                basis = None
+                try:
+                    old_doc = _db.load_history_doc(ticker)
+                    if old_doc and (old_doc.get("basis") or ticker in _st.portfolio().positions):
+                        df, basis = normalize(ticker, old_doc, _r2d(old_doc), df)
+                except Exception:                       # noqa: BLE001
+                    log.exception("history basis check failed for %s", ticker)
+                _db.save_history_doc(df_to_records(ticker, df, basis=basis))
 
             def _prog(done, total, tkr):
                 with _DL_LOCK:
@@ -923,6 +938,7 @@ def download_history_route(request: Request, years: int = 12):
             years_i = max(1, min(int(years), 20))
             summ = download_history(broker, keys, years_i, date.today(),
                                     save_one=_save, progress=_prog)
+            _journal_basis_lines(_st.portfolio(), basis_lines, _db.is_connected())
             with _DL_LOCK:
                 _DL_STATE.update(running=False, summary=summ)
         except Exception as e:

@@ -159,6 +159,27 @@ def _ca_check_rows(pos) -> list:
     return out
 
 
+def _history_basis_rows(p, pos) -> list:
+    """Row S22: what the app did with this holding's stored price history
+    across a split/bonus - restated with the company's ratio, or paused
+    because the share basis of some stored days cannot be told."""
+    from trading.history_basis import REASON_TEXT
+    out = []
+    states = ((getattr(p, "history_basis", None) or {}).get("state") or {})
+    for key, rec in sorted(states.items()):
+        if not isinstance(rec, dict) or rec.get("ticker") != pos.ticker:
+            continue
+        if rec.get("state") not in ("restated", "undecided"):
+            continue
+        out.append({"key": key, "state": rec["state"], "ex_date": rec.get("ex_date"),
+                    "ratio": rec.get("ratio"), "bars": rec.get("bars"),
+                    "first": rec.get("first"), "last": rec.get("last"),
+                    "paused": list(rec.get("paused") or []),
+                    "since": str(rec.get("since") or "")[:10],
+                    "reason": REASON_TEXT.get(rec.get("reason"), rec.get("reason") or "")})
+    return out
+
+
 def _target_source(pos) -> dict:
     """Where THIS position's target came from (item 19, owner order
     2026-10-21), read from its stored val_target only: the valuation base
@@ -260,7 +281,11 @@ def positions_view(
     danger_tightened: set[str] = set()
     for e in reversed(p.decision_journal or []):
         t = e.get("ticker")
-        if t and t not in latest_score and e.get("current_score") is not None:
+        if t and t not in latest_score and e.get("score_paused"):
+            # row S22: the newest check had no score (the stored history is
+            # not on one share basis yet) - an older number is not shown
+            latest_score[t] = None
+        elif t and t not in latest_score and e.get("current_score") is not None:
             try:
                 latest_score[t] = (float(e["current_score"]), e.get("ts"))
             except (TypeError, ValueError):
@@ -355,6 +380,7 @@ def positions_view(
             "target_price": target_price,
             "target_src": _target_source(pos),
             "ca_check": _ca_check_rows(pos),
+            "history_basis": _history_basis_rows(p, pos),
             "stop_price": stop_price,
             "to_target_pct": (target_price / ltp - 1) * 100 if ltp else 0.0,
             "to_stop_pct": (stop_price / ltp - 1) * 100 if ltp else 0.0,

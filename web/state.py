@@ -110,6 +110,7 @@ def _hydrate_portfolio_from_mongo(p: Portfolio, doc: dict) -> None:
     p.damage_store = dict(doc.get("damage_store", {}) or {})
     p.danger_alerts_start = doc.get("danger_alerts_start")
     p.danger_acted = doc.get("danger_acted") or {}
+    p.history_basis = dict(doc.get("history_basis") or {})
     p.last_save = doc.get("last_save")
     p._durable_book_loaded = True
 
@@ -340,6 +341,7 @@ def _patch_portfolio_save_to_mirror_mongo() -> None:
             "damage_store": self.damage_store,
             "danger_alerts_start": self.danger_alerts_start,
             "danger_acted": self.danger_acted,
+            "history_basis": self.history_basis,
             "last_save": self.last_save,
         }
         info = book_doc.summary(book_doc.measure(doc), tally)

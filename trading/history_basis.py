@@ -1,0 +1,684 @@
+"""Row S22 (EXR-04, audit U12): one share basis inside a held stock's stored
+daily history.
+
+THE FAULT. After a real split or bonus, Upstox can serve the first post-split
+day while its older days are still on the old share price (or never adjust
+them at all: VRLLOG 2025, measured 15 Dec 2026; or adjust only part of a
+series: DHARAN, FISCHER, MONEYBOXX, SUMEETINDS). The app merges that into the
+stored chart, which then shows a fake one-day crash. The score check, the
+score-tightened trail and the danger tripwires read that chart and sell
+(half, then the rest). The opposite mixture also happens: a re-based year
+merged over old days leaves a fake step about a year back.
+
+THE RULE (owner S7, "stored history is adjusted with the company's own
+ratio"). Every stored day before the action is put on the new share basis
+with the company's ratio - but only where the app's OWN evidence says that day
+is still on the old basis; a day already on the new basis is never divided
+twice. Where the app cannot tell, nothing is divided and the consumers whose
+look-back holds such a day pause for that one stock (`paused`); its stop,
+target, trailing stop and holding limit keep selling it on a real fall.
+
+EVIDENCE (same-day comparisons only, no market noise):
+  * the pre-ex copy - the stock's stored closes the app copied BEFORE the
+    ex-date (`copy`, per-day basis labels);
+  * the holding's own old-basis marks (`marks`: the session marks the app
+    recorded before the action was applied, and the record's reference);
+  * a stored doc stamped as already restated (`stamp`).
+Upstox candles fetched after the ex-date are never evidence on their own
+(the CA-01 lesson). Where the ratio is large enough that no real one-day move
+reaches it (|ln r| >= `DETECT_LOG`, the S21 line), a ratio-sized one-day step
+is a basis seam: days between seams share one basis, so evidence for one day
+decides its whole run, and the step tells the basis of a run with no evidence.
+
+What the consumers need is CONSISTENCY (scores and tripwires read returns,
+ATR ratios and volume ratios); the marks, the stop watch and the valuation
+re-mark already read only days on or after the ex-date or carry their own
+guard. So a frame that is consistent but whose absolute basis is unknown is
+not held.
+
+PURE: numpy/pandas only, no network, no config, nothing from web/. The engine
+builds the `Action`s from the position's records; the scheduler uses the same
+rule before it saves a stored doc.
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Optional
+
+import numpy as np
+import pandas as pd
+
+from .corporate_actions import HOLD_RATIO_LOG
+
+# A same-source comparison (the app's copy of the store vs the store) differs
+# only by Upstox's rounding of an adjusted price to the tick: measured max
+# 0.164%, median 0.006% over 169 adjusted bars (15 Dec 2026, s22map/data.md);
+# DHARAN 1.03 / 2 = 0.515 served 0.52 (half a tick on a Re 1 price). ASSUMED:
+# 0.5%, widened to 0.6 tick of the price for low-priced stocks.
+SAME_SOURCE_TOL = math.log(1.005)
+TICK = 0.05
+# A session mark (the last executable quote of the day) vs the official close
+# of that day. ASSUMED 2% (one measured pair: CHOICEIN 15 Dec 775.95 vs 778.10
+# = 0.28%); a mark decides only ratios beyond twice this.
+MARK_TOL = math.log(1.02)
+# A one-day step within this of +/- ln(ratio) is read as a basis seam.
+# ASSUMED 10%.
+SEAM_BAND = math.log(1.10)
+# Seams are read only for ratios whose step no real one-day move reaches: the
+# S21 line (no real ex-date moved more than 20% beyond its ratio in 737
+# back-adjusted ex-dates; 170 in 2025-26 by NSE bhavcopy, max 14%).
+DETECT_LOG = HOLD_RATIO_LOG
+# Look-backs of the consumers (bars from the frame's end). Momentum score: 253
+# bars (12-month return); composite scores: <= 64 (63-day RS); danger
+# tripwires: <= 60 bars, layer floor 70. ASSUMED margins: 260 / 70 / 70.
+WINDOW_MOMENTUM = 260
+WINDOW_COMPOSITE = 70
+WINDOW_DANGER = 70
+OHLC = ("Open", "High", "Low", "Close")
+
+REASON_TEXT = {
+    "no_evidence": "the app has no price of its own from before the split for these days",
+    "evidence_conflict": "the app's own prices disagree with the stored days beyond rounding",
+    "ratio_too_small": "the ratio is too small to tell the two share prices apart without the app's own copy",
+    "boundary_inconsistent": "the days after the ex-date still trade on the old share price",
+    "action_unresolved": "the split itself is not settled yet (S20 is still checking it)",
+    "action_looks_not_carried_out": "the split looks not carried out (S21)",
+    "ratio_unknown": "the ratio of the applied action is not on record",
+}
+
+
+@dataclass
+class Ref:
+    """Same-day reference prices for one action: {iso_day: (price, label)},
+    label 'raw' (old basis of this action) or 'adj' (its new basis)."""
+    name: str                       # copy | marks | stamp
+    closes: dict
+    kind: str = "source"            # source (same provider) | mark (a quote)
+
+
+@dataclass
+class Action:
+    key: str                        # SYMBOL|ex_date
+    ex_date: str
+    ratio: float
+    boundary: str = ""              # first day certainly on the new basis (>= ex_date)
+    carried: bool = True            # False: not carried out - every day belongs on the OLD basis
+    hold_reason: Optional[str] = None   # the records say: do not decide, pause
+    refs: list = field(default_factory=list)
+    hold_if_unknown: bool = True    # False: an unknown day pauses nothing (no record to judge by)
+
+    def __post_init__(self):
+        self.boundary = self.boundary or self.ex_date
+
+
+@dataclass
+class Outcome:
+    frame: pd.DataFrame
+    actions: list                   # one dict per action
+    unknown: np.ndarray             # bool per row: basis undecided and may differ
+    changed: bool
+
+    def paused(self, mode_window: int) -> dict:
+        """Which consumers pause: {'score': reason|None, 'danger': reason|None}."""
+        n = len(self.frame)
+        reason = next((a["reason"] for a in self.actions if a.get("undecided")), None)
+        out = {"score": None, "danger": None}
+        if not reason or n == 0:
+            return out
+        pos = np.flatnonzero(self.unknown)
+        if not len(pos):
+            return out
+        from_end = n - 1 - pos
+        if (from_end < mode_window).any():
+            out["score"] = reason
+        if (from_end < WINDOW_DANGER).any():
+            out["danger"] = reason
+        return out
+
+
+def _days(frame: pd.DataFrame) -> np.ndarray:
+    return np.array([pd.Timestamp(t).strftime("%Y-%m-%d") for t in frame.index], dtype=object)
+
+
+def _tol(kind: str, price: float) -> float:
+    if kind == "mark":
+        return MARK_TOL
+    if price and price > 0:
+        return max(SAME_SOURCE_TOL, math.log1p(0.6 * TICK / price))
+    return SAME_SOURCE_TOL
+
+
+def detectable(ratio: float) -> bool:
+    return ratio > 0 and abs(math.log(ratio)) >= DETECT_LOG - 1e-12
+
+
+def _seams(close: np.ndarray, lr: float) -> np.ndarray:
+    """seam[i] = +1 a drop of the ratio from bar i-1 to i (older bar raw vs
+    newer adjusted), -1 a rise of the ratio, 0 none."""
+    out = np.zeros(len(close), dtype=int)
+    if len(close) < 2:
+        return out
+    with np.errstate(divide="ignore", invalid="ignore"):
+        d = np.log(close[1:] / close[:-1])
+    ok = np.isfinite(d)
+    out[1:][ok & (np.abs(d + lr) <= SEAM_BAND)] = 1
+    out[1:][ok & (np.abs(d - lr) <= SEAM_BAND)] = -1
+    return out
+
+
+def _restate(frame: pd.DataFrame, mask: np.ndarray, factor: float) -> pd.DataFrame:
+    """Prices / factor and volume x factor on the masked rows (what Upstox does
+    itself on the days it adjusts: 169 of 169 volumes x the ratio)."""
+    if not mask.any():
+        return frame
+    out = frame.copy()
+    for c in OHLC:
+        if c in out.columns:
+            col = out[c].to_numpy(dtype=float)
+            col[mask] = col[mask] / factor
+            out[c] = col.astype(frame[c].dtype, copy=False)
+    if "Volume" in out.columns:
+        col = out["Volume"].to_numpy(dtype=float)
+        col[mask] = col[mask] * factor
+        out["Volume"] = col.astype(frame["Volume"].dtype, copy=False)
+    out.attrs.update(frame.attrs)
+    return out
+
+
+def _one(frame, a: Action, divisor: np.ndarray, days: np.ndarray, cross_seam: bool = True):
+    """Classify and restate one action. Returns (frame, info, unknown_mask).
+    `cross_seam` False (a write to the store): a run's basis is never read
+    from the step at its edge - only same-day evidence and the days that share
+    its run decide it."""
+    r = float(a.ratio)
+    lr = math.log(r)
+    close = frame["Close"].to_numpy(dtype=float)
+    n = len(close)
+    post = (days >= a.boundary) if a.carried else np.zeros(n, dtype=bool)
+    region = ~post
+    info = {"key": a.key, "ex_date": a.ex_date, "boundary": a.boundary, "ratio": r,
+            "carried": a.carried, "state": "none", "reason": None, "undecided": False,
+            "restated": 0, "first": None, "last": None, "decided_from": None,
+            "evidence": {}, "unknown_days": 0}
+    unknown = np.zeros(n, dtype=bool)
+    if not region.any():
+        return frame, info, unknown
+    # level per row: carried target new basis -> 0 new, 1 raw (divide);
+    # not carried target old basis -> 0 raw, -1 adjusted (multiply).
+    lo, hi = (0, 1) if a.carried else (-1, 0)
+    if a.hold_reason:
+        if a.carried and not post.any():
+            info["state"] = "consistent"        # nothing after the ex-date yet
+            return frame, info, unknown
+        unknown[region] = True
+        info.update(state="undecided", reason=a.hold_reason, undecided=a.hold_if_unknown,
+                    unknown_days=int(region.sum()))
+        if not a.hold_if_unknown:
+            unknown[:] = False
+        return frame, info, unknown
+    level = np.full(n, np.nan)
+    conflict = np.zeros(n, dtype=bool)
+    level[post] = 0
+    small_marks = abs(lr) <= 2 * MARK_TOL
+    for ref in a.refs:
+        if ref.kind == "mark" and small_marks:
+            continue
+        used = 0
+        for i in np.flatnonzero(region):
+            hit = ref.closes.get(days[i])
+            if not hit:
+                continue
+            price, label = hit
+            if close[i] <= 0:
+                continue
+            if ref.kind == "stamp":
+                # the stored doc says this day was already restated
+                got = [0] if a.carried else []
+            else:
+                if not price or price <= 0:
+                    continue
+                raw = float(price) * (r if label == "adj" else 1.0)
+                hi_lv, lo_lv = (1, 0) if a.carried else (0, -1)
+                want = {hi_lv: raw / divisor[i], lo_lv: raw / (r * divisor[i])}
+                tol = _tol(ref.kind, close[i])
+                got = [lv for lv, w in want.items() if abs(math.log(close[i] / w)) <= tol]
+                if len(got) == 2:
+                    continue                    # ratio inside the tolerance: no evidence
+            if len(got) != 1:
+                if ref.kind == "source":
+                    conflict[i] = True
+                continue
+            used += 1
+            if np.isnan(level[i]):
+                level[i] = got[0]
+            elif level[i] != got[0]:
+                conflict[i] = True
+        if used:
+            info["evidence"][ref.name] = used
+    level[conflict] = np.nan
+    if detectable(r):
+        seam = _seams(close, lr)
+        if a.carried and post.any() and region.any():
+            # the step INTO the first day after the ex-date carries that day's
+            # real move too: read it by the midpoint (S20/S21's basis test),
+            # valid because no real ex-date moved past it - over consecutive
+            # sessions only (a gap of days adds moves)
+            j = int(np.flatnonzero(post)[0])
+            if j > 0 and region[j - 1] and close[j - 1] > 0 and close[j] > 0:
+                gap = (pd.Timestamp(str(days[j])) - pd.Timestamp(str(days[j - 1]))).days
+                if gap <= 5:
+                    d = math.log(close[j] / close[j - 1])
+                    seam[j] = 1 if abs(d + lr) < abs(d) else (-1 if abs(d - lr) < abs(d) else 0)
+        # runs: maximal stretches with no seam inside
+        run_id = np.cumsum(seam != 0)
+        runs = np.unique(run_id)
+        run_level = {}
+        bad = set()
+        for rid in runs:
+            rows = run_id == rid
+            vals = level[rows & ~np.isnan(level)]
+            if (rows & conflict).any() or (len(vals) and (vals != vals[0]).any()):
+                bad.add(int(rid))
+            elif len(vals):
+                run_level[int(rid)] = int(vals[0])
+        # a pre-ex day said raw sits in one run with the days after the ex-date
+        # (no step between them): the days after the ex-date trade on the old
+        # basis - the action is not carried out in the stored days
+        boundary_bad = False
+        if a.carried:
+            for rid in bad:
+                rows = run_id == rid
+                if (rows & post).any() and (rows & region & (level == 1)).any():
+                    boundary_bad = True
+        # propagate levels across seams to runs with no evidence
+        changed = cross_seam
+        while changed:
+            changed = False
+            for k in range(len(runs) - 1):
+                older, newer = int(runs[k]), int(runs[k + 1])
+                # the seam sits on the first row of the newer run
+                s = seam[np.flatnonzero(run_id == newer)[0]]
+                if older in run_level and newer not in run_level and newer not in bad:
+                    lv = run_level[older] - s
+                    if lo <= lv <= hi:
+                        run_level[newer] = lv
+                        changed = True
+                elif newer in run_level and older not in run_level and older not in bad:
+                    lv = run_level[newer] + s
+                    if lo <= lv <= hi:
+                        run_level[older] = lv
+                        changed = True
+        for rid in runs:
+            rows = run_id == int(rid)
+            if int(rid) in run_level:
+                level[rows & region] = run_level[int(rid)]
+            else:
+                level[rows & region] = np.nan
+        undecided_region = region & np.isnan(level)
+        if undecided_region.any() and len(runs) == 1 and not bad and not post.any():
+            # one seamless stretch with no day after the ex-date: consistent,
+            # whatever its basis; nothing to restate, nothing to pause
+            info["state"] = "consistent"
+            return frame, info, unknown
+        if boundary_bad:
+            info["reason"] = "boundary_inconsistent"
+    undecided_region = region & np.isnan(level)
+    if undecided_region.any():
+        unknown[undecided_region] = True
+        if info["reason"] is None:
+            if conflict[region].any():
+                info["reason"] = "evidence_conflict"
+            elif not detectable(r) and not info["evidence"]:
+                info["reason"] = "ratio_too_small" if not a.refs else "no_evidence"
+            else:
+                info["reason"] = "no_evidence"
+        if not a.carried and not post.any() and not (region & ~np.isnan(level)).any():
+            # an action not carried out with no evidence at all: the stored
+            # days are as Upstox served them, consistent unless a seam says not
+            if not detectable(r) or not (_seams(close, lr) != 0).any():
+                unknown[:] = False
+                info["state"] = "consistent"
+                info["reason"] = None
+                return frame, info, unknown
+        info.update(state="undecided", undecided=a.hold_if_unknown,
+                    unknown_days=int(undecided_region.sum()))
+        if not a.hold_if_unknown:
+            unknown[:] = False
+    if a.carried:
+        mask = region & (level == 1)
+        factor = r
+    else:
+        mask = region & (level == -1)
+        factor = 1.0 / r
+    if mask.any():
+        frame = _restate(frame, mask, factor)
+        idx = np.flatnonzero(mask)
+        info.update(restated=int(mask.sum()), first=str(days[idx[0]]), last=str(days[idx[-1]]))
+        if info["state"] == "none":
+            info["state"] = "restated"
+    elif info["state"] == "none":
+        info["state"] = "consistent"
+    # the oldest day from which every day up to the boundary has a decided
+    # basis (what a write may stamp as on the new basis)
+    if a.carried:
+        undec = np.flatnonzero(region & np.isnan(level))
+        reg = np.flatnonzero(region)
+        start = int(undec[-1]) + 1 if len(undec) else int(reg[0])
+        if start < n and region[start]:
+            info["decided_from"] = str(days[start])
+    return frame, info, unknown
+
+
+def classify(frame: Optional[pd.DataFrame], actions: list, cross_seam: bool = True) -> Optional[Outcome]:
+    """Put `frame` on one basis per the actions (newest boundary first).
+    Returns None for an empty frame or no actions; never raises on data."""
+    if frame is None or len(frame) == 0 or not actions or "Close" not in frame.columns:
+        return None
+    days = _days(frame)
+    acts = sorted((a for a in actions if a.ratio and a.ratio > 0 and a.ratio != 1),
+                  key=lambda a: a.boundary, reverse=True)
+    if not acts:
+        return None
+    divisor = np.ones(len(frame))
+    unknown = np.zeros(len(frame), dtype=bool)
+    infos = []
+    out = frame
+    for a in acts:
+        out, info, unk = _one(out, a, divisor, days, cross_seam)
+        infos.append(info)
+        unknown |= unk
+        if a.carried:
+            divisor[days < a.boundary] *= float(a.ratio)
+    changed = out is not frame
+    return Outcome(frame=out, actions=infos, unknown=unknown, changed=changed)
+
+
+# ---------------------------------------------------------------------------
+# the actions of one holding, from the app's own records
+# ---------------------------------------------------------------------------
+STAMP_NEW = ("restated", "new")
+
+
+def _day(value) -> str:
+    return str(value or "")[:10]
+
+
+def stamp_ref(stamp, key: str):
+    """The stored doc's own stamp as evidence: rows from `from` up to the
+    boundary were already put on the new basis by a write of this rule."""
+    rec = ((stamp or {}).get("keys") or {}).get(key) or {}
+    if rec.get("state") not in STAMP_NEW or not rec.get("from"):
+        return None
+    return {"from": _day(rec["from"]), "until": _day(rec.get("boundary") or rec.get("ex_date"))}
+
+
+def _refs(key: str, boundary: str, copies, rec, pos, stamp, frame_days=None) -> list:
+    refs = []
+    cp = (copies or {}).get(key) or {}
+    closes = {}
+    for d, v in (cp.get("closes") or {}).items():
+        try:
+            p, label = v
+            if p and float(p) > 0 and d < boundary:
+                closes[d] = (float(p), "adj" if label == "adj" else "raw")
+        except (TypeError, ValueError):
+            continue
+    if closes:
+        refs.append(Ref("copy", closes, "source"))
+    marks = {}
+    rec = rec or {}
+    for d, p in (rec.get("old_marks") or {}).items():
+        try:
+            if float(p) > 0 and _day(d) < boundary:
+                marks[_day(d)] = (float(p), "raw")
+        except (TypeError, ValueError):
+            continue
+    ref_day, ref_price = _day(rec.get("ref_day")), rec.get("ref_price")
+    try:
+        if ref_day and ref_day < boundary and ref_price and float(ref_price) > 0:
+            marks.setdefault(ref_day, (float(ref_price), "raw"))
+    except (TypeError, ValueError):
+        pass
+    if not rec.get("old_marks") and rec.get("state") == "applied":
+        # applied before this build: the session marks were divided at the
+        # apply, so a day before it carries the new-basis price
+        applied = _day(rec.get("applied_day")) or boundary
+        for d, p in (getattr(pos, "session_marks", None) or {}).items():
+            try:
+                if _day(d) < min(applied, boundary) and float(p) > 0:
+                    marks.setdefault(_day(d), (float(p), "adj"))
+            except (TypeError, ValueError):
+                continue
+    if marks:
+        refs.append(Ref("marks", marks, "mark"))
+    st = stamp_ref(stamp, key)
+    if st:
+        days = {d: (None, "adj") for d in (frame_days or []) if st["from"] <= d < min(st["until"] or boundary, boundary)}
+        if days:
+            refs.append(Ref("stamp", days, "stamp"))
+    return refs
+
+
+def _legacy_ratio(pos, key: str, rows) -> Optional[float]:
+    """The ratio a position absorbed with no S20 record: the amendment the
+    apply wrote first (what was really applied), else the rows; two
+    different ratios = unknown."""
+    ex = key.rsplit("|", 1)[-1][:10]
+    found = set()
+    for row in ((getattr(pos, "trade_evidence", None) or {}).get("amendments") or []):
+        if not isinstance(row, dict) or row.get("reason") != "CORPORATE_ACTION":
+            continue
+        det = row.get("details") or {}
+        if _day(det.get("ex_date")) == ex and det.get("ratio"):
+            try:
+                found.add(round(float(det["ratio"]), 6))
+            except (TypeError, ValueError):
+                pass
+    if not found:
+        for ca in rows or []:
+            if _day(ca.get("ex_date")) == ex and ca.get("ratio") and str(ca.get("kind", "")).split("+")[0] in ("split", "consolidation", "bonus"):
+                found.add(round(float(ca["ratio"]), 6))
+    return found.pop() if len(found) == 1 else None
+
+
+def actions_for_position(pos, rows, copies=None, stamp=None, frame_days=None) -> list:
+    """Every split/bonus/consolidation that can sit inside this holding's
+    stored history, with the evidence the app owns for each (row S22)."""
+    from .corporate_actions import UNRESOLVED, UNPRICED_CHECKS, _ex_day
+    out, seen = [], set()
+    pend = getattr(pos, "ca_pending", None) or {}
+    applied = [str(k) for k in (getattr(pos, "ca_applied", None) or [])]
+    for key in list(dict.fromkeys(applied + list(pend.keys()))):
+        ex = _ex_day(key)
+        if not ex:
+            continue
+        seen.add(key)
+        rec = pend.get(key) if isinstance(pend.get(key), dict) else None
+        if rec is None:
+            r = _legacy_ratio(pos, key, rows)
+            if not r:
+                out.append(Action(key, ex, 2.0, hold_reason="ratio_unknown"))
+                continue
+            out.append(Action(key, ex, r, refs=_refs(key, ex, copies, None, pos, stamp, frame_days)))
+            continue
+        try:
+            r = float(rec.get("ratio") or 0)
+        except (TypeError, ValueError):
+            r = 0.0
+        if r <= 0 or r == 1:
+            continue
+        state = rec.get("state")
+        if state in UNRESOLVED:
+            out.append(Action(key, ex, r, hold_reason="action_unresolved"))
+            continue
+        if state in ("expired", "duplicate_closed"):
+            out.append(Action(key, ex, r, carried=False,
+                              refs=_refs(key, "9999-12-31", copies, rec, pos, stamp, frame_days)))
+            continue
+        if state != "applied":
+            continue
+        if rec.get("suspect_at"):
+            out.append(Action(key, ex, r, hold_reason="action_looks_not_carried_out"))
+            continue
+        boundary = max(ex, _day(rec.get("applied_day")) or ex)
+        out.append(Action(key, ex, r, boundary=boundary,
+                          refs=_refs(key, boundary, copies, rec, pos, stamp, frame_days)))
+    # a row the holding never absorbed because it was bought on or after the
+    # ex-date: its stored history can still carry the old basis. Nothing on
+    # record to judge an unknown day by, so an unknown day pauses nothing.
+    entry = _day(getattr(getattr(pos, "entry_date", None), "isoformat", lambda: "")())
+    for ca in rows or []:
+        kind = str(ca.get("kind", "")).split("+")[0]
+        if kind not in ("split", "consolidation", "bonus") or not ca.get("ratio"):
+            continue
+        ex = _day(ca.get("ex_date"))
+        key = f"{str(ca.get('symbol') or '').upper()}|{ex}"
+        if not ex or key in seen or not entry or ex > entry:
+            continue
+        seen.add(key)
+        out.append(Action(key, ex, float(ca["ratio"]), hold_if_unknown=False,
+                          refs=_refs(key, ex, copies, None, pos, stamp, frame_days)))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# the write side: what a stored doc records about itself
+# ---------------------------------------------------------------------------
+def stamp_for(outcome: "Outcome", at: str, old=None) -> dict:
+    """The doc stamp after a write: per action, whether its days before the
+    boundary are on the new basis and from which day."""
+    keys = dict(((old or {}).get("keys") or {}))
+    if outcome is None:
+        return {"keys": keys} if keys else {}
+    days = _days(outcome.frame)
+    for info in outcome.actions:
+        rec = {"ratio": info["ratio"], "ex_date": info["ex_date"], "boundary": info["boundary"],
+               "at": at, "state": info["state"]}
+        if info["carried"] and info.get("decided_from"):
+            # every row from this day up to the boundary is on the new basis
+            rec["from"] = info["decided_from"]
+            rec["state"] = "restated" if info["restated"] else "new"
+        keys[info["key"]] = rec
+    return {"keys": keys}
+
+
+def stamp_merge(old: Optional[pd.DataFrame], stamp, merged: pd.DataFrame):
+    """Before a new download replaces stamped rows: on each day the stamp says
+    is already on the new basis, the new row must agree with the stored one
+    (same source, same day). A raw row (stored x ratio) is divided; a row that
+    matches neither keeps the stored one. Returns (frame, counts)."""
+    keys = (stamp or {}).get("keys") or {}
+    covered = [(stamp_ref(stamp, k), float(v.get("ratio") or 0)) for k, v in keys.items()]
+    covered = [(c, r) for c, r in covered if c and r > 0 and r != 1]
+    counts = {"divided": 0, "kept": 0}
+    if old is None or old.empty or merged is None or merged.empty or not covered:
+        return merged, counts
+    out = merged.copy()
+    od, md = _days(old), _days(out)
+    pos_old = {d: i for i, d in enumerate(od)}
+    oc = old["Close"].to_numpy(dtype=float)
+    mc = out["Close"].to_numpy(dtype=float)
+    div_rows, keep_rows = [], []
+    for i, d in enumerate(md):
+        j = pos_old.get(d)
+        if j is None or oc[j] <= 0 or mc[i] <= 0:
+            continue
+        factor = 1.0
+        for c, r in covered:
+            if c["from"] <= d < (c["until"] or "9999"):
+                factor *= r
+        if factor == 1.0:
+            continue
+        tol = _tol("source", oc[j])
+        f = math.log(mc[i] / oc[j])
+        if abs(f) <= tol:
+            continue
+        if abs(f - math.log(factor)) <= tol:
+            div_rows.append((i, factor))
+        else:
+            keep_rows.append((i, j))
+    for i, factor in div_rows:
+        for c in OHLC:
+            if c in out.columns:
+                out.iat[i, out.columns.get_loc(c)] = out.iat[i, out.columns.get_loc(c)] / factor
+        if "Volume" in out.columns:
+            out.iat[i, out.columns.get_loc("Volume")] = out.iat[i, out.columns.get_loc("Volume")] * factor
+    for i, j in keep_rows:
+        for c in out.columns:
+            if c in old.columns:
+                out.iat[i, out.columns.get_loc(c)] = old.iat[j, old.columns.get_loc(c)]
+    counts.update(divided=len(div_rows), kept=len(keep_rows))
+    return out, counts
+
+
+# ---------------------------------------------------------------------------
+# the pre-ex copy: the app's own record of a held stock's stored closes, taken
+# before the ex-date (the evidence that decides every ratio, small ones too)
+# ---------------------------------------------------------------------------
+COPY_DEPTH = 520            # bars (the 2-year frame the exit pass reads)
+COPY_AHEAD_DAYS = 14        # calendar days before the ex-date the copy starts
+
+
+def update_copy(copy: Optional[dict], ticker: str, ex_date: str, ratio: float,
+                frame: Optional[pd.DataFrame], marks: Optional[dict] = None):
+    """Add the stored closes dated before the ex-date to the copy. A day
+    already copied keeps its FIRST value; a later value about one ratio below
+    it means the provider re-based early (journaled once) and the days added
+    from then on are labelled on the new basis. Each day carries its own
+    label. Returns (copy, events)."""
+    events = []
+    if frame is None or len(frame) == 0 or not ratio or ratio <= 0 or ratio == 1:
+        return copy, events
+    lr = math.log(float(ratio))
+    days = _days(frame)
+    close = frame["Close"].to_numpy(dtype=float)
+    keep = days < ex_date
+    days, close = days[keep][-COPY_DEPTH:], close[keep][-COPY_DEPTH:]
+    if not len(days):
+        return copy, events
+    cp = dict(copy or {})
+    closes = {d: list(v) for d, v in (cp.get("closes") or {}).items()}
+    first = not closes
+    # the stored doc's basis now: same-day evidence first (the copy's own
+    # days, then the holding's marks - not applied yet, so on the old basis)
+    verdicts = []
+    for d, c in zip(days, close):
+        if c <= 0:
+            continue
+        tol = _tol("source", c)
+        if d in closes:
+            p, label = closes[d]
+            raw = float(p) * (float(ratio) if label == "adj" else 1.0)
+            if abs(math.log(c / raw)) <= tol:
+                verdicts.append("raw")
+            elif abs(math.log(c * float(ratio) / raw)) <= tol:
+                verdicts.append("adj")
+    if not verdicts and marks and abs(lr) > 2 * MARK_TOL:
+        for d, c in zip(days, close):
+            m = marks.get(d)
+            try:
+                m = float(m) if m else None
+            except (TypeError, ValueError):
+                m = None
+            if not m or c <= 0:
+                continue
+            if abs(math.log(c / m)) <= MARK_TOL:
+                verdicts.append("raw")
+            elif abs(math.log(c * float(ratio) / m)) <= MARK_TOL:
+                verdicts.append("adj")
+    now_label = verdicts[-1] if verdicts else "raw"
+    basis = cp.get("basis") or ("assumed_raw" if not verdicts else f"{now_label}_verified")
+    if "adj" in verdicts and not cp.get("adjusted_early") and not first:
+        cp["adjusted_early"] = True
+        events.append("adjusted_early")
+    for d, c in zip(days, close):
+        if d not in closes and c > 0:
+            closes[d] = [round(float(c), 4), now_label]
+    items = sorted(closes.items())[-COPY_DEPTH:]
+    cp.update({"ticker": ticker, "ex_date": ex_date, "ratio": float(ratio),
+               "first": items[0][0], "last": items[-1][0], "basis": basis,
+               "closes": dict(items)})
+    if first:
+        events.append("copied")
+    return cp, events
