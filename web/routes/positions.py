@@ -136,13 +136,21 @@ def _ca_check_rows(pos) -> list:
     applied - waiting for a price, held because the price did not move by the
     ratio, held as a likely duplicate of one applied, ruled out, or closed as
     that duplicate."""
+    from trading.corporate_actions import UNPRICED_CHECKS, unproven_old_price
     out = []
     for key, rec in sorted((getattr(pos, "ca_pending", None) or {}).items()):
-        if not isinstance(rec, dict) or rec.get("state") not in ("waiting", "unconfirmed", "duplicate",
-                                                                 "expired", "duplicate_closed"):
+        if not isinstance(rec, dict):
+            continue
+        state = rec.get("state")
+        if (state == "applied" and rec.get("check") in UNPRICED_CHECKS and not rec.get("proven_at")
+                and unproven_old_price(rec, rec.get("ref_price"))):
+            # row S21: applied on the company's ratio, no price on the new
+            # basis seen yet - the old price is held out
+            state = "unproven"
+        elif state not in ("waiting", "unconfirmed", "duplicate", "expired", "duplicate_closed"):
             continue
         last = rec.get("last") or {}
-        out.append({"key": key, "state": rec["state"], "subject": rec.get("subject") or key,
+        out.append({"key": key, "state": state, "subject": rec.get("subject") or key,
                     "ex_date": rec.get("ex_date"), "ratio": rec.get("ratio"),
                     "ref_price": last.get("ref_price", rec.get("ref_price")),
                     "ref_day": last.get("ref_day", rec.get("ref_day")),
@@ -923,7 +931,7 @@ def _owner_close(p, eng, ticker, price, reason, decision_of, now, expect_qty=Non
                 # row S20: the price shows a split/bonus the holding does not
                 # carry yet - or, on the day the price confirmed one, the price
                 # is from before it
-                if why.endswith(":applied_today"):
+                if why.endswith((":applied_today", ":unproven")):
                     return "split_old_price", why
                 return "split_waiting", why
             if why.startswith("quote_stale"):

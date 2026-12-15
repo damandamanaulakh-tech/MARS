@@ -5631,6 +5631,12 @@ class TradingEngine:
                                 "Rights issue on a held name — not applied: the price "
                                 "effect depends on the issue price (DATA_NEEDED). Check "
                                 "the position by hand.")
+                    if quote is not None and self.portfolio.positions.get(ticker) is pos:
+                        # row S21: a price on the new basis lifts the hold on an
+                        # action applied on the company's ratio
+                        with self.portfolio._lock:
+                            if _ca.prove_new_basis(pos, quote["price"], today_iso, now.isoformat()):
+                                changed = True
                     if (quote is not None and self.portfolio.positions.get(ticker) is pos
                             and (now_ist.hour, now_ist.minute) >= _ca.OPEN_IST
                             and _ca.price_conflict(pos, quote["price"], today_iso) is None):
@@ -5855,6 +5861,14 @@ class TradingEngine:
                 # nothing to restate, no cash, no journal line (review of 15 Dec)
                 return None
             qm = check.pop("quote_mark", None)
+            ref_price, ref_day = check.get("ref_price"), check.get("ref_day")
+            if check.get("status") in _ca.UNPRICED_CHECKS:
+                # row S21: the freshest price certainly on the old basis - the
+                # session mark the check used, or the last mark received before
+                # 09:00 IST on the ex-date (read BEFORE the restatement moves it)
+                ob = _ca.old_basis_mark(pos, ca["ex_date"])
+                if ob is not None and (not ref_day or ob[0] >= str(ref_day)):
+                    ref_day, ref_price = ob
             body = _ca.apply_to_position(pos, ca, **({"quote_mark": qm} if qm else {}))
             # every applied action is recorded: the duplicate check and the
             # booking guard read it (row S20)
@@ -5865,8 +5879,7 @@ class TradingEngine:
                                      "kind": ca.get("kind", ""),
                                      "state": "applied", "check": check.get("status"),
                                      "applied_day": _ca._ist_date(now).isoformat(),
-                                     "ref_price": check.get("ref_price"),
-                                     "ref_day": check.get("ref_day")}
+                                     "ref_price": ref_price, "ref_day": ref_day}
             pos.ca_pending = pend
             # the position IS restated and stamped now: the cash credit and the
             # journal line below must follow whatever the evidence record does
@@ -5976,6 +5989,10 @@ class TradingEngine:
                     "why": ((f"{ticker}: the price {px:,.2f} already shows a split/bonus the app has "
                              f"not applied yet - it is not used for any exit, mark or check until the "
                              f"price check settles the action (row S20).") if why == "pending" else
+                            (f"{ticker}: the price {px:,.2f} is still the price from before the split/"
+                             f"bonus applied on the company's ratio (no trade on the new basis seen "
+                             f"yet) - not used for any exit, mark or check until one is (row S21).")
+                            if why == "unproven" else
                             (f"{ticker}: the price {px:,.2f} is from before today's split/bonus "
                              f"restatement - not used for any exit, mark or check (row S20)."))})
         return dropped

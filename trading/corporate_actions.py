@@ -540,7 +540,56 @@ def price_conflict(pos, price, today_iso: str) -> Optional[str]:
               and rec.get("applied_day") == today_iso and _f(rec.get("ref_price"))):
             if decisive(r) and basis_verdict(r, rec["ref_price"], q) == "not_moved":
                 return "applied_today"
+        elif unproven_old_price(rec, q):
+            return "unproven"
     return None
+
+
+def prove_new_basis(pos, price, today_iso: str, when: str) -> bool:
+    """Row S21: an executable price on or after the ex-date that is not the
+    pre-ex price proves a trade on the new basis for every action applied on
+    the company's ratio: from then on prices are used again. Replaces the
+    records (never changes one in place). True when anything changed."""
+    pend = getattr(pos, "ca_pending", None) or {}
+    hits = [k for k, rec in pend.items()
+            if isinstance(rec, dict) and rec.get("state") == "applied"
+            and rec.get("check") in UNPRICED_CHECKS and not rec.get("proven_at")
+            and str(rec.get("ex_date", "")) <= today_iso and _f(rec.get("ref_price"))
+            and not unproven_old_price(rec, price)]
+    if not hits:
+        return False
+    new = dict(pend)
+    for k in hits:
+        new[k] = {**pend[k], "proven_at": when, "proven_price": round(float(price), 4)}
+    pos.ca_pending = new
+    return True
+
+
+# Row S21 (EXR-03): an action applied on the company's ratio without a price
+# that showed it (S7). Until a price on the new basis is seen, a price still at
+# the pre-ex level is yesterday's undivided trade (no trade yet today, or a
+# halted name) and must not meet the restated levels.
+UNPRICED_CHECKS = ("not_decisive", "no_reference", "window_end_unpriced")
+# How close to the pre-ex reference a price must be to count as that same
+# price: ln(1.03). ASSUMED from the measured gap between a session's last trade
+# and its official close (400 name-days, 16 Nov-14 Dec 2026: median 0.085%,
+# p99 1.01%, max 1.87%). A ratio whose new basis falls inside the band itself
+# (a bonus of 1:16 or smaller) cannot be told and is never held.
+PRICE_BAND_LOG = math.log(1.03)
+
+
+def unproven_old_price(rec: dict, price) -> bool:
+    """Row S21: True when `price` is still the pre-ex price of an action that
+    was applied on the company's ratio and has not yet been seen on the new
+    basis. Direction-free: within the band of the undivided reference."""
+    q, ref, r = _f(price), _f((rec or {}).get("ref_price")), _f((rec or {}).get("ratio"))
+    if not q or not ref or not r or q <= 0 or ref <= 0 or r <= 0:
+        return False
+    if rec.get("state") != "applied" or rec.get("check") not in UNPRICED_CHECKS or rec.get("proven_at"):
+        return False
+    if abs(math.log(r)) <= 2 * PRICE_BAND_LOG:
+        return False
+    return abs(math.log(q / ref)) <= PRICE_BAND_LOG
 
 
 def unresolved(pos) -> bool:
@@ -965,7 +1014,9 @@ def apply_to_position(pos, ca: dict, quote_mark: Optional[dict] = None) -> dict:
                              "provider_time": None, "corporate_actions": done}
         elif mark:
             seen = _mark_time(mark)
-            if held_open or (seen is not None and seen < _ex_open_utc(ex_date)):
+            # row S21: only before 09:00 IST is a price certainly yesterday's;
+            # the pre-open match (~09:08) already trades on the new basis
+            if held_open or (seen is not None and seen < _ex_preopen_utc(ex_date)):
                 pos.last_mark = {**mark, "price": float(mark["price"]) / ratio,
                                  "corporate_actions": done}
             else:
