@@ -2129,7 +2129,11 @@ class TradingEngine:
         # its own corporate-action guard)
         history, basis_report = self._history_basis(history_raw, now)
         basis_score_paused = {t for t, r in basis_report.items() if r["paused"].get("score")}
-        basis_peer_paused = {t for t, r in basis_report.items() if r["paused"].get("danger")}
+        basis_danger_paused = {t for t, r in basis_report.items() if r["paused"].get("danger")}
+        # as a PEER of other holdings a stock is left out only while an
+        # undecided day sits in the 22 closes those readings take (review
+        # round 2: the 70-bar target window kept it out ~49 sessions too long)
+        basis_peer_paused = {t for t, r in basis_report.items() if r.get("peer")}
         bench = fetch_daily([cfg.benchmark], period="6mo").get(cfg.benchmark)
         intraday_names = [t for t, p in self.portfolio.positions.items() if p.mode == "intraday"]
         intraday_history, refresh_data = ({}, {})
@@ -2174,8 +2178,10 @@ class TradingEngine:
                 # Row S22: a stock whose stored history cannot be put on one
                 # basis is left out (None) - no tripwire on it, and as a peer
                 # it counts as missing instead of being re-read from the store
-                danger_history = {**history, **{t: None for t in basis_peer_paused}}
-                self._danger_pass(qe.select(prices, lambda t, px: qe.executable(prices, t, datetime.utcnow())), danger_history, now)
+                danger_history = {**history, **{t: None for t in basis_danger_paused}}
+                peer_history = {**history, **{t: None for t in basis_peer_paused}}
+                self._danger_pass(qe.select(prices, lambda t, px: qe.executable(prices, t, datetime.utcnow())),
+                                  danger_history, now, peer_history=peer_history)
         except Exception:
             log.exception("danger layer pass failed")
             self.portfolio.decision_journal.append({
@@ -2204,10 +2210,13 @@ class TradingEngine:
         # Track which tickers already have a HOLD entry today (avoid spam on
         # multiple refreshes per day) — one why-retained line per ticker per day.
         today_iso = now.date().isoformat()
-        held_today = {
-            e["ticker"] for e in self.portfolio.decision_journal[-200:]
-            if e.get("action") == "HOLD" and e.get("ts", "").startswith(today_iso)
-        }
+        # Row S22 (review round 2): a HOLD line is also written when the
+        # score pause starts or lifts during the day, so Positions never shows
+        # a score the exit pass no longer uses, or hides one it now uses.
+        held_today = {}
+        for e in self.portfolio.decision_journal[-200:]:
+            if e.get("action") == "HOLD" and e.get("ts", "").startswith(today_iso):
+                held_today[e.get("ticker")] = e.get("score_paused") == "history_basis"
 
         # ITEM 19 (owner order 2026-10-21): re-target held k x ATR positions
         # whose valuation record now qualifies (once), and re-mark every
@@ -2398,7 +2407,7 @@ class TradingEngine:
                     de.journal_exit(self.portfolio, decision, "held", str(exc))
                     continue
                 exits.append(ticker)
-            elif ticker not in held_today:
+            elif ticker not in held_today or held_today[ticker] != (ticker in basis_score_paused):
                 # WHY-RETAINED journal entry — why we kept it today
                 upct = (price / pos.entry_price - 1) * 100 if pos.entry_price else 0
                 self.portfolio.decision_journal.append({
@@ -3353,6 +3362,7 @@ class TradingEngine:
             return out, report
         rows = self._ca_rows_cached([t for t, _ in held])
         copies = (getattr(self.portfolio, "history_basis", None) or {}).get("copies") or {}
+        read = set()
         for t, pos in held:
             frame = out[t]
             try:
@@ -3360,17 +3370,25 @@ class TradingEngine:
                 acts = hb.actions_for_position(pos, rows.get(_ca.bare(t), []), copies,
                                                (getattr(frame, "attrs", None) or {}).get("basis"), days)
                 res = hb.classify(frame, acts) if acts else None
+                read.add(t)
                 if res is None:
                     continue
                 window = (hb.WINDOW_MOMENTUM if (getattr(pos, "mode", "") or MOMENTUM_MODE) == MOMENTUM_MODE
                           else hb.WINDOW_COMPOSITE)
                 if res.changed:
                     out[t] = res.frame
-                report[t] = {"paused": res.paused(window), "actions": res.actions}
+                for a in res.actions:
+                    # what THIS action pauses (review round 2: one ticker-level
+                    # pause was written on every undecided action)
+                    age = a.get("unknown_age")
+                    a["paused"] = [c for c, w in (("score", window), ("danger", hb.WINDOW_DANGER))
+                                   if a.get("undecided") and age is not None and age < w]
+                report[t] = {"paused": res.paused(window), "peer": res.peer_paused(),
+                             "actions": res.actions}
             except Exception:                       # noqa: BLE001
                 log.exception("history basis check failed for %s", t)
         try:
-            self._note_history_basis(report, now)
+            self._note_history_basis(report, now, read=read)
         except Exception:                           # noqa: BLE001
             log.exception("history basis journal failed")
         return out, report
@@ -3383,49 +3401,84 @@ class TradingEngine:
         return {"paused": [c for c, v in (rep.get("paused") or {}).items() if v],
                 "actions": acts}
 
-    def _note_history_basis(self, report: dict, now: datetime) -> None:
+    def _note_history_basis(self, report: dict, now: datetime, read=None) -> None:
         """Journal the state changes (RESTATED once; UNDECIDED when it starts
-        and once an IST day while something is paused; DECIDED when it lifts)
-        and keep the state on the book for the Positions page. The guard lives
-        on the book, not in the journal (the XR-060 lesson: the journal is
-        trimmed). Records are MERGED (review of 15 Dec): a holding missing
-        from one pass keeps its record; only holdings no longer held drop."""
+        and once an IST day while something is paused; DECIDED whenever a
+        pause lifts, also when the undecided days age out of what the checks
+        read) and keep the state on the book for the Positions page. The guard
+        lives on the book, not in the journal (the XR-060 lesson: the journal
+        is trimmed). Records are MERGED (review of 15 Dec): a holding missing
+        from one pass keeps its record; for a holding read this pass (`read`),
+        a record whose action is no longer one of its actions (a revised
+        ex-date's twin closed as the same action) retires, and a read-side
+        restatement the stored history no longer needs retires (review round
+        2)."""
         from . import history_basis as hb, corporate_actions as _ca
         today = _ca._ist_date(now).isoformat()
         oldest = (_ca._ist_date(now) - timedelta(days=800)).isoformat()
         held = set(self.portfolio.positions)
+        read = set(report) if read is None else set(read) | set(report)
         with self.portfolio._lock:
             hbs = dict(getattr(self.portfolio, "history_basis", None) or {})
             states = {k: v for k, v in (hbs.get("state") or {}).items()
                       if isinstance(v, dict) and v.get("ticker") in held
                       and str(v.get("ex_date") or "") >= oldest}
             lines = []
+
+            def _subject(t, a):
+                ratio = ("ratio not on record" if a.get("reason") == "ratio_unknown"
+                         else f"ratio {float(a.get('ratio') or 0):g}")
+                return f"{t}: the split/bonus of {a.get('ex_date')} ({ratio})"
+
+            def _decided(t, k, a, prev, why):
+                lines.append({"action": "HISTORY_BASIS_DECIDED", "ticker": t, "key": k,
+                              "resumed": list(prev.get("paused") or []),
+                              "why": f"{_subject(t, a)}: {why}; {hb.resume_text(prev.get('paused'))} (row S22)."})
+
+            for t in read:
+                rep = report.get(t) or {}
+                reported = {a["key"] for a in rep.get("actions") or []}
+                for k, v in list(states.items()):
+                    if v.get("ticker") != t or k in reported:
+                        continue
+                    if v.get("state") == "undecided" and v.get("paused"):
+                        _decided(t, k, v, v, "it is no longer an open split/bonus of this holding "
+                                             "(for example a revised ex-date closed as the same action)")
+                    states.pop(k, None)
             for t, rep in report.items():
-                paused = [c for c, v in (rep.get("paused") or {}).items() if v]
                 for a in rep.get("actions") or []:
                     k = a["key"]
                     prev = states.get(k) or {}
+                    ap = list(a.get("paused") or [])
                     if a.get("undecided"):
                         st = "undecided"
                     elif a.get("restated"):
                         st = "restated"
                     elif prev.get("state") == "undecided" and a.get("state") != "none":
                         st = "decided"
+                    elif (prev.get("state") == "restated" and not prev.get("stored")
+                          and a.get("state") == "consistent"):
+                        # the stored history no longer needs the read-side
+                        # restatement (Upstox or a write put it on one basis)
+                        states.pop(k, None)
+                        continue
                     else:
                         continue                 # nothing new: a stored restatement stays as it was
                     carried = bool(a.get("carried", True))
-                    subject = f"{t}: the split/bonus of {a.get('ex_date')} (ratio {a.get('ratio'):g})"
-                    if prev.get("state") == "undecided" and st != "undecided":
-                        lines.append({"action": "HISTORY_BASIS_DECIDED", "ticker": t, "key": k,
-                                      "why": (f"{subject}: the stored history is on one share basis "
-                                              f"again; the score and danger checks run again (row S22).")})
+                    subject = _subject(t, a)
+                    if prev.get("state") == "undecided" and st != "undecided" and prev.get("paused"):
+                        _decided(t, k, a, prev, "the stored history is on one share basis again")
+                    elif st == "undecided" and prev.get("paused") and not ap and prev.get("state") == "undecided":
+                        _decided(t, k, a, prev, "the days it cannot tell are now older than "
+                                                "what the checks read")
                     if st == "decided":
                         states.pop(k, None)
                         continue
                     rec = {"ticker": t, "state": st, "reason": a.get("reason"), "carried": carried,
-                           "ex_date": a.get("ex_date"), "ratio": a.get("ratio"),
+                           "ex_date": a.get("ex_date"),
+                           "ratio": None if a.get("reason") == "ratio_unknown" else a.get("ratio"),
                            "bars": a.get("restated"), "first": a.get("first"), "last": a.get("last"),
-                           "paused": paused if st == "undecided" else [],
+                           "paused": ap if st == "undecided" else [],
                            "stored": False,
                            "since": prev.get("since") if prev.get("state") == st else now.isoformat(),
                            "journaled_day": prev.get("journaled_day")}
@@ -3446,15 +3499,15 @@ class TradingEngine:
                                       "last": a.get("last"), "evidence": a.get("evidence"),
                                       "where": "exit_pass",
                                       "why": f"{subject}: {what}. Nothing sold (row S22)."})
-                    starts = st == "undecided" and prev.get("state") != "undecided"
-                    if st == "undecided" and (starts or (paused and prev.get("journaled_day") != today)):
+                    starts = st == "undecided" and prev.get("state") != "undecided" and bool(ap)
+                    if st == "undecided" and (starts or (ap and prev.get("journaled_day") != today)):
                         rec["journaled_day"] = today
                         lines.append({"action": "HISTORY_BASIS_UNDECIDED", "ticker": t, "key": k,
-                                      "reason": a.get("reason"), "paused": paused,
+                                      "reason": a.get("reason"), "paused": ap,
                                       "unknown_days": a.get("unknown_days"),
                                       "why": (f"{subject}: the app cannot tell which share price some "
                                               f"stored days are on - {hb.REASON_TEXT.get(a.get('reason'), a.get('reason'))}. "
-                                              f"{hb.paused_text(paused)}; its stop, target, trailing stop and "
+                                              f"{hb.paused_text(ap)}; its stop, target, trailing stop and "
                                               f"holding limit still sell it on a real fall (row S22).")})
                     states[k] = rec
             hbs["state"] = states
@@ -3494,7 +3547,7 @@ class TradingEngine:
             return history
         return {t: f for t, f in history.items() if t not in drop}
 
-    def _danger_pass(self, prices: dict, history: dict, now: datetime) -> None:
+    def _danger_pass(self, prices: dict, history: dict, now: datetime, peer_history=None) -> None:
         """Mode C (alerts, first 7 days) then mode B (auto per-stock defence).
         1 VERIFIED danger trigger on a held name -> tighten stop to -2.5%
         off the live price (never loosened); 2+ -> exit half. Journaled and
@@ -3527,7 +3580,8 @@ class TradingEngine:
         # file. None on any failure, which makes those two abstain instead of
         # guessing; journaled once a day so a silent loss of cover is visible.
         held = list(self.portfolio.positions.keys())
-        ext_map = danger.externals_for(held, history, now) if danger.PANEL_FED else None
+        ext_map = (danger.externals_for(held, history if peer_history is None else peer_history, now)
+                   if danger.PANEL_FED else None)
         if danger.PANEL_FED and ext_map is None and held:
             already = any(
                 e.get("action") == "DANGER_PANELS_UNAVAILABLE"

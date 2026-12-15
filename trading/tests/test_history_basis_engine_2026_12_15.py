@@ -127,10 +127,11 @@ def test_u12_the_morning_after_a_bonus_sells_nothing(eng, monkeypatch):
 def _capture_frames(monkeypatch, eng):
     """What the danger layer and the score read this pass (review of 15 Dec:
     the stop sweep used to sell before S22 ran, so a test proved nothing)."""
-    seen = {"danger": {}, "score": {}}
+    seen = {"danger": {}, "score": {}, "peer": {}}
     real_pass = eng._danger_pass
-    monkeypatch.setattr(eng, "_danger_pass", lambda prices, history, now: (
-        seen["danger"].update(history), real_pass(prices, history, now))[1])
+    monkeypatch.setattr(eng, "_danger_pass", lambda prices, history, now, **kw: (
+        seen["danger"].update(history), seen["peer"].update(kw.get("peer_history") or {}),
+        real_pass(prices, history, now, **kw))[2])
     import trading.engine as engine_mod
     real = engine_mod.score_for_mode
     monkeypatch.setattr(engine_mod, "score_for_mode", lambda mode, t, f, *a, **k: (
@@ -183,12 +184,11 @@ def test_undecided_pauses_the_score_and_the_danger_layer_but_not_the_stop(eng, m
     pos = _pos(last, ratio=1.1, check="not_decisive")
     eng.portfolio.positions = {pos.ticker: pos}
     _wire(monkeypatch, eng, {pos.ticker: _u12(clean, 1.1)}, {pos.ticker: last})
-    seen = {}
-    real_pass = eng._danger_pass
-    monkeypatch.setattr(eng, "_danger_pass", lambda prices, history, now: seen.update(history) or real_pass(prices, history, now))
+    seen = _capture_frames(monkeypatch, eng)
     eng.refresh()
     assert pos.ticker in eng.portfolio.positions
-    assert pos.ticker in seen and seen[pos.ticker] is None       # no tripwire target, no peer
+    assert pos.ticker in seen["danger"] and seen["danger"][pos.ticker] is None    # no tripwire target
+    assert pos.ticker in seen["peer"] and seen["peer"][pos.ticker] is None        # unknown days in the last 22: no peer
     hold = [e for e in _acts(eng, "HOLD") if e.get("ticker") == pos.ticker][-1]
     assert hold["current_score"] is None and hold["score_paused"] == "history_basis"
     und, = _acts(eng, "HISTORY_BASIS_UNDECIDED")
@@ -416,3 +416,141 @@ def test_a_rebase_for_an_action_not_carried_out_is_put_back_and_said_so(eng, mon
     line, = _acts(eng, "HISTORY_BASIS_RESTATED")
     assert line["carried"] is False and "put back on the old share price" in line["why"]
     assert not _acts(eng, "DANGER_EXIT_HALF", "SELL_PARTIAL")
+
+
+# ---------------------------------------------- review round 2 (exit pass) ---
+def test_a_revised_twin_closed_as_the_same_action_retires_its_pause(eng, monkeypatch):
+    """E1: while NSE's revised row is open (S20 'duplicate') it pauses; once
+    S20 closes it as the same action, the record retires and DECIDED says so."""
+    clean = _clean(end="2026-12-15")                  # a bar on the twin's ex-date
+    last = float(clean["Close"].iloc[-1])
+    pos = _pos(last)
+    twin = "BLSE|2026-12-15"
+    pos.ca_pending[twin] = {"state": "duplicate", "ratio": 2.0, "ex_date": "2026-12-15"}
+    eng.portfolio.positions = {pos.ticker: pos}
+    _wire(monkeypatch, eng, {pos.ticker: clean}, {pos.ticker: last})
+    eng.refresh()
+    assert eng.portfolio.history_basis["state"][twin]["state"] == "undecided"
+    pos.ca_pending[twin]["state"] = "duplicate_closed"
+    eng.refresh()
+    assert twin not in eng.portfolio.history_basis["state"]
+    dec, = _acts(eng, "HISTORY_BASIS_DECIDED")
+    assert dec["key"] == twin and "no longer an open split/bonus" in dec["why"]
+
+
+def test_a_read_side_restatement_retires_once_the_store_needs_none(eng, monkeypatch):
+    """E3: the exit pass restated the raw store; later the store is on one
+    basis (Upstox adjusted it): the record that said 'the stored chart is not
+    corrected yet' retires."""
+    clean = _clean()
+    last = float(clean["Close"].iloc[-1])
+    pos = _pos(last)
+    eng.portfolio.positions = {pos.ticker: pos}
+    _wire(monkeypatch, eng, {pos.ticker: _u12(clean)}, {pos.ticker: last})
+    eng.refresh()
+    st = eng.portfolio.history_basis["state"][KEY]
+    assert st["state"] == "restated" and st["stored"] is False
+    _wire(monkeypatch, eng, {pos.ticker: clean}, {pos.ticker: last})
+    eng.refresh()
+    assert KEY not in eng.portfolio.history_basis.get("state", {})
+
+
+def test_old_unknown_days_pause_the_stock_as_a_target_but_not_as_a_peer(eng, monkeypatch):
+    """E4: unknown days 31+ sessions back: inside the 70 bars the tripwires
+    read on this stock, outside the 22 closes another holding's peer reading
+    takes from it."""
+    clean = _clean()
+    last = float(clean["Close"].iloc[-1])
+    pos = _pos(last, ratio=1.1, check="not_decisive")
+    raw = _u12(clean, 1.1)
+    pre = raw.index[raw.index < pd.Timestamp(T)]
+    eng.portfolio.history_basis = {"copies": {KEY: {"ex_date": T, "closes": {
+        d.strftime("%Y-%m-%d"): [float(raw.loc[d, "Close"]), "raw"] for d in pre[-30:]}}}}
+    eng.portfolio.positions = {pos.ticker: pos}
+    _wire(monkeypatch, eng, {pos.ticker: raw}, {pos.ticker: last})
+    seen = _capture_frames(monkeypatch, eng)
+    eng.refresh()
+    assert seen["danger"][pos.ticker] is None
+    assert seen["peer"][pos.ticker] is not None
+    peer = seen["peer"][pos.ticker]
+    assert float(peer["Close"].iloc[-2]) == pytest.approx(float(clean["Close"].iloc[-2]), rel=1e-4)
+
+
+def _report(t, key, state, paused, reason="no_evidence", ratio=2.0, restated=0, undecided=None):
+    a = {"key": key, "ex_date": T, "ratio": ratio, "state": state, "reason": reason,
+         "undecided": state == "undecided" if undecided is None else undecided,
+         "restated": restated, "carried": True, "paused": paused, "unknown_days": 5}
+    return {t: {"paused": {"score": "x" if "score" in paused else None,
+                           "danger": "x" if "danger" in paused else None},
+                "peer": False, "actions": [a]}}
+
+
+def test_decided_names_what_runs_again_and_an_aged_out_pause_is_said(eng):
+    """E5(a)(b)(c): DECIDED names exactly what was paused; a pause whose days
+    age out of the checks' look-back is journaled; an action whose ratio is
+    not on record is never given one."""
+    t = "BLSE.NS"
+    eng.portfolio.positions = {t: _pos(100.0)}
+    now = NEXT_MORNING
+    eng._note_history_basis(_report(t, KEY, "undecided", ["score"]), now, read={t})
+    eng._note_history_basis(_report(t, KEY, "consistent", []), now, read={t})
+    dec, = _acts(eng, "HISTORY_BASIS_DECIDED")
+    assert "the score check and the score-tightened trail run again" in dec["why"]
+    assert "danger" not in dec["why"]
+    eng.portfolio.decision_journal = []
+    eng._note_history_basis(_report(t, KEY, "undecided", ["score", "danger"]), now, read={t})
+    eng._note_history_basis(_report(t, KEY, "undecided", []), now, read={t})
+    dec, = _acts(eng, "HISTORY_BASIS_DECIDED")
+    assert "older than what the checks read" in dec["why"]
+    assert eng.portfolio.history_basis["state"][KEY]["paused"] == []
+    eng.portfolio.decision_journal = []
+    eng.portfolio.history_basis = {}
+    eng._note_history_basis(_report(t, KEY, "undecided", ["score"], reason="ratio_unknown"), now, read={t})
+    und, = _acts(eng, "HISTORY_BASIS_UNDECIDED")
+    assert "ratio not on record" in und["why"] and "ratio 2" not in und["why"]
+    assert eng.portfolio.history_basis["state"][KEY]["ratio"] is None
+
+
+def test_two_undecided_actions_each_keep_their_own_pause(eng, monkeypatch):
+    """E5(d): an old action whose unknown days are past every look-back pauses
+    nothing, while a recent one pauses both."""
+    clean = _clean()
+    last = float(clean["Close"].iloc[-1])
+    old_ex = clean.index[-300].strftime("%Y-%m-%d")
+    old_key = "BLSE|" + old_ex
+    pos = _pos(last, ratio=1.1, check="not_decisive")
+    pos.ca_applied.append(old_key)
+    pos.ca_pending[old_key] = {"state": "applied", "ratio": 1.1, "ex_date": old_ex, "check": "not_decisive",
+                               "applied_day": old_ex, "subject": "Bonus 1:10", "kind": "bonus"}
+    eng.portfolio.positions = {pos.ticker: pos}
+    frame = _u12(clean, 1.1)
+    old = frame.index < pd.Timestamp(old_ex)
+    frame.loc[old, ["Open", "High", "Low", "Close"]] *= 1.1
+    _wire(monkeypatch, eng, {pos.ticker: frame}, {pos.ticker: last})
+    eng.refresh()
+    st = eng.portfolio.history_basis["state"]
+    assert st[old_key]["paused"] == [] and set(st[KEY]["paused"]) == {"score", "danger"}
+
+
+def test_a_hold_line_follows_the_score_pause_within_the_day(eng, monkeypatch):
+    """E6: the score pause starts mid-day: a second HOLD line says so, so
+    Positions never shows the morning's score; the same state later writes
+    no third line."""
+    clean = _clean()
+    last = float(clean["Close"].iloc[-1])
+    pos = _pos(last, ratio=1.1, check="not_decisive")
+    eng.portfolio.positions = {pos.ticker: pos}
+    pos.ca_applied, pos.ca_pending = [], {}
+    _wire(monkeypatch, eng, {pos.ticker: clean}, {pos.ticker: last})
+    eng.refresh()
+    holds = [e for e in _acts(eng, "HOLD") if e["ticker"] == pos.ticker]
+    assert len(holds) == 1 and holds[0]["current_score"] is not None
+    pos.ca_applied = [KEY]
+    pos.ca_pending = {KEY: {"state": "applied", "ratio": 1.1, "ex_date": T, "check": "not_decisive",
+                            "applied_day": T, "subject": "Bonus 1:10", "kind": "bonus"}}
+    _wire(monkeypatch, eng, {pos.ticker: _u12(clean, 1.1)}, {pos.ticker: last})
+    eng.refresh()
+    eng.refresh()
+    holds = [e for e in _acts(eng, "HOLD") if e["ticker"] == pos.ticker]
+    assert len(holds) == 2 and holds[-1]["current_score"] is None
+    assert holds[-1]["score_paused"] == "history_basis"

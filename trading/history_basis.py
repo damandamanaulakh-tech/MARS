@@ -80,6 +80,9 @@ DETECT_LOG = HOLD_RATIO_LOG
 WINDOW_MOMENTUM = 260
 WINDOW_COMPOSITE = 70
 WINDOW_DANGER = 70
+# the peer readings of OTHER holdings (T12W_0094's 21-session basket; the
+# composite sector leg's 21-day return): 22 closes (review round 2, 15 Dec)
+WINDOW_PEER = 22
 OHLC = ("Open", "High", "Low", "Close")
 
 REASON_TEXT = {
@@ -143,6 +146,15 @@ class Outcome:
         if (from_end < WINDOW_DANGER).any():
             out["danger"] = reason
         return out
+
+    def peer_paused(self) -> bool:
+        """An undecided day inside the 22 closes another holding's peer or
+        sector reading takes from this stock."""
+        n = len(self.frame)
+        if n == 0 or not any(a.get("undecided") for a in self.actions):
+            return False
+        pos = np.flatnonzero(self.unknown)
+        return bool(len(pos)) and bool((n - 1 - pos < WINDOW_PEER).any())
 
 
 def _days(frame: pd.DataFrame) -> np.ndarray:
@@ -230,7 +242,8 @@ def _one(frame, a: Action, divisor: np.ndarray, days: np.ndarray, cross_seam: bo
     def _undecided(reason):
         unknown[region] = True
         info.update(state="undecided", reason=reason, undecided=a.hold_if_unknown,
-                    unknown_days=int(region.sum()))
+                    unknown_days=int(region.sum()),
+                    unknown_age=(n - 1 - int(np.flatnonzero(region)[-1])) if a.hold_if_unknown else None)
         if not a.hold_if_unknown:
             unknown[:] = False
         return frame, info, unknown
@@ -309,6 +322,16 @@ def _one(frame, a: Action, divisor: np.ndarray, days: np.ndarray, cross_seam: bo
             # late): the step carries several days' moves - a break, read
             # neither way; the days before it need their own evidence
             seam[j] = BREAK
+        # the first day a write of this rule put on the new basis is a run
+        # boundary (review round 2): the days before it were NOT decided by
+        # that write; once divided, a real ratio-sized move there no longer
+        # looks like a step, so without this break they would take the
+        # stamped days' level with no evidence of their own
+        for ref in a.refs:
+            if ref.kind == "stamp" and ref.closes:
+                i0 = int(np.searchsorted(days.astype(str), min(ref.closes)))
+                if 0 < i0 < n and region[i0] and days[i0 - 1] not in ref.closes:
+                    seam[i0] = BREAK
         # runs: maximal stretches with no seam inside
         run_id = np.cumsum(seam != 0)
         runs = np.unique(run_id)
@@ -362,7 +385,9 @@ def _one(frame, a: Action, divisor: np.ndarray, days: np.ndarray, cross_seam: bo
             else:
                 info["reason"] = "no_evidence"
         info.update(state="undecided", undecided=a.hold_if_unknown,
-                    unknown_days=int(undecided_region.sum()))
+                    unknown_days=int(undecided_region.sum()),
+                    unknown_age=((n - 1 - int(np.flatnonzero(undecided_region)[-1]))
+                                 if a.hold_if_unknown else None))
         if not a.hold_if_unknown:
             unknown[:] = False
     if a.carried:
@@ -412,7 +437,11 @@ def classify(frame: Optional[pd.DataFrame], actions: list, cross_seam: bool = Tr
         out, info, unk = _one(out, a, divisor, days, cross_seam)
         infos.append(info)
         unknown |= unk
-        if a.carried:
+        # the days before a carried action are on its new basis only once the
+        # frame holds a day on or after it (review round 2: a split held back
+        # on the morning of its ex-date divided nothing, so it must not move
+        # an older action's evidence)
+        if a.carried and (days >= a.boundary).any():
             divisor[days < a.boundary] *= float(a.ratio)
     changed = out is not frame
     return Outcome(frame=out, actions=infos, unknown=unknown, changed=changed)
@@ -820,3 +849,15 @@ def paused_text(paused) -> str:
     if "danger" in p:
         return "The danger alarms are paused for this stock (the score check runs)"
     return "Nothing it reads is affected"
+
+
+def resume_text(paused) -> str:
+    """What runs again when a pause lifts (review round 2)."""
+    p = set(paused or [])
+    if p >= {"score", "danger"}:
+        return "the score check, the score-tightened trail and the danger alarms run again"
+    if "score" in p:
+        return "the score check and the score-tightened trail run again"
+    if "danger" in p:
+        return "the danger alarms run again"
+    return "nothing was paused"

@@ -680,3 +680,62 @@ def test_a_small_ratio_copy_leaves_out_new_days_once_an_early_rebase_is_seen():
     assert "adjusted_early" in ev2
     assert len(cp2["closes"]) == 10                           # the 2 new days are left out
     assert all(v[1] == "raw" for v in cp2["closes"].values())  # first values kept
+
+
+# ------------------------------------------------- review round 2 (rule) ---
+def test_a_write_across_a_real_crash_never_lends_its_stamp_to_older_days():
+    """E0: marks only, a real -50% day F in the old days. The first write
+    divides the mark run [F..ex) and stamps from F. On the next read the days
+    before F share no step with F any more (divided, the crash is r^2), but
+    they still have no evidence of their own: they stay undecided."""
+    clean = _clean()
+    truth = clean.copy()
+    f = len(truth) - 40                                   # 38 sessions before T
+    truth.iloc[:f, :4] *= 2.0                             # a real -50% day at F
+    raw = _raw(truth, 2.0)
+    pre = np.flatnonzero(raw.index < pd.Timestamp(T))
+    marks = {raw.index[i].strftime("%Y-%m-%d"): (float(raw["Close"].iloc[i]), "raw") for i in pre[-7:]}
+    act = lambda refs: hb.Action(KEY, T, 2.0, refs=refs)            # noqa: E731
+    w1 = hb.classify(raw, [act([hb.Ref("marks", marks, "mark")])], cross_seam=False)
+    stamp = hb.stamp_for(w1, "t1")
+    frm = stamp["keys"][KEY]["from"]
+    assert frm == raw.index[f].strftime("%Y-%m-%d")
+    days = list(hb._days(w1.frame))
+    st = {d: (None, "adj") for d in days if frm <= d < T}
+    r2 = hb.classify(w1.frame, [act([hb.Ref("marks", marks, "mark"), hb.Ref("stamp", st, "stamp")])])
+    a, = r2.actions
+    assert a["state"] == "undecided" and r2.unknown[:f].all() and not r2.unknown[f:].any()
+    assert r2.paused(hb.WINDOW_MOMENTUM)["score"]
+    # the second write does not move the stamp back either
+    w2 = hb.classify(w1.frame, [act([hb.Ref("marks", marks, "mark"), hb.Ref("stamp", st, "stamp")])],
+                     cross_seam=False)
+    assert hb.stamp_for(w2, "t2", old=stamp)["keys"][KEY]["from"] == frm
+
+
+def test_a_newer_split_with_no_day_after_it_does_not_move_an_older_ones_evidence():
+    """E2: split A (1:1, ex 2026-06-15) carried and adjusted by Upstox, its own
+    old-basis marks on record; split B (1:4) due today, held back, no bar on or
+    after its ex-date yet. A stays consistent."""
+    clean = _clean(end="2026-12-11")
+    ea = "2026-06-15"
+    pre = np.flatnonzero(clean.index < pd.Timestamp(ea))
+    marks = {clean.index[i].strftime("%Y-%m-%d"): (float(clean["Close"].iloc[i]) * 2.0, "raw")
+             for i in pre[-5:]}
+    a = hb.Action("BLSE|" + ea, ea, 2.0, refs=[hb.Ref("marks", marks, "mark")])
+    b = hb.Action(KEY, T, 5.0, hold_reason="action_unresolved")
+    res = hb.classify(clean, [a, b])
+    by = {x["key"]: x for x in res.actions}
+    assert by["BLSE|" + ea]["state"] == "consistent" and not by["BLSE|" + ea]["undecided"]
+    assert not res.unknown.any() and res.paused(hb.WINDOW_MOMENTUM) == {"score": None, "danger": None}
+
+
+def test_each_undecided_action_carries_the_age_of_its_own_newest_unknown_day():
+    """E5(d): the pause of an action is its own, not the holding's."""
+    clean = _clean()
+    old_ex = clean.index[-300].strftime("%Y-%m-%d")
+    a_old = hb.Action("BLSE|" + old_ex, old_ex, 1.1)
+    a_new = _act(1.1)
+    res = hb.classify(_raw(_raw(clean, 1.1), 1.1, before=old_ex), [a_new, a_old])
+    by = {x["key"]: x for x in res.actions}
+    assert by["BLSE|" + old_ex]["unknown_age"] >= 260
+    assert by[KEY]["unknown_age"] < 22
