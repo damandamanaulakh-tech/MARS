@@ -131,6 +131,25 @@ def _decay_floor_for(pos, cfg, cache: dict) -> float:
     return cache[mode]
 
 
+def _ca_check_rows(pos) -> list:
+    """Row S20: the splits/bonuses on this holding the price check has not
+    applied - waiting for a price, held because the price did not move by the
+    ratio, held as a likely duplicate of one applied, ruled out, or closed as
+    that duplicate."""
+    out = []
+    for key, rec in sorted((getattr(pos, "ca_pending", None) or {}).items()):
+        if not isinstance(rec, dict) or rec.get("state") not in ("waiting", "unconfirmed", "duplicate",
+                                                                 "expired", "duplicate_closed"):
+            continue
+        last = rec.get("last") or {}
+        out.append({"key": key, "state": rec["state"], "subject": rec.get("subject") or key,
+                    "ex_date": rec.get("ex_date"), "ratio": rec.get("ratio"),
+                    "ref_price": last.get("ref_price", rec.get("ref_price")),
+                    "ref_day": last.get("ref_day", rec.get("ref_day")),
+                    "quote": last.get("quote")})
+    return out
+
+
 def _target_source(pos) -> dict:
     """Where THIS position's target came from (item 19, owner order
     2026-10-21), read from its stored val_target only: the valuation base
@@ -211,6 +230,12 @@ def positions_view(
 
     tickers = [pos.ticker for pos in p.positions.values()]
     prices, quotes_live = state.marks(tickers)
+    # row S20 (review of 15 Dec, round 2): a holding whose split/bonus is still
+    # open is shown at its last price on its own basis, not at a price that
+    # already shows the action (a false loss, a false 'stop met')
+    from trading import corporate_actions as _ca
+    from trading.portfolio_marks import book_prices as _book_prices
+    prices = _book_prices(p, prices, _ca._ist_date(datetime.utcnow()).isoformat())
 
     # F4: latest journaled current_score per ticker (from HOLD entries) so we
     # can flag positions decaying toward the score-decay exit floor — each
@@ -320,6 +345,7 @@ def positions_view(
             "decay_exempt": _decay_exempt(pos),
             "target_price": target_price,
             "target_src": _target_source(pos),
+            "ca_check": _ca_check_rows(pos),
             "stop_price": stop_price,
             "to_target_pct": (target_price / ltp - 1) * 100 if ltp else 0.0,
             "to_stop_pct": (stop_price / ltp - 1) * 100 if ltp else 0.0,
@@ -893,6 +919,13 @@ def _owner_close(p, eng, ticker, price, reason, decision_of, now, expect_qty=Non
             why = str(exc)
             if why.startswith(_GONE):
                 return "already_sold", "sold by another check before this one"
+            if why.startswith("quote_stale_corporate_action"):
+                # row S20: the price shows a split/bonus the holding does not
+                # carry yet - or, on the day the price confirmed one, the price
+                # is from before it
+                if why.endswith(":applied_today"):
+                    return "split_old_price", why
+                return "split_waiting", why
             if why.startswith("quote_stale"):
                 return "no_fresh_price", why
             if why.startswith(("market_closed_at_booking", "intraday_market_closed")):
@@ -994,6 +1027,15 @@ def _sell_one(ticker: str, typed: str, shown: str = ""):
         # it is still under 60 s when the book is written. A typed price is
         # the owner's own and is not a quote.
         prices, live = state.marks([ticker], max_age=_OWNER_FILL_MAX_AGE)
+        if ticker in prices:
+            # row S20 (review of 15 Dec): the sale's own live price settles an
+            # open split/bonus first - as every engine pass does with its
+            # quotes - so a confirmed action is applied before the booking, and
+            # a price on the other basis is never used (it leaves `prices`)
+            eng._absorb_corporate_actions("owner_sale_quote", prices, asked=[ticker])
+            if ticker not in prices:
+                return RedirectResponse(f"/positions?error=split_waiting&t={quote(ticker)}",
+                                        status_code=303)
         px = prices.get(ticker)
         if px and px > 0 and live and (not isinstance(prices, qe.QuoteBatch) or qe.executable(prices, ticker, live_only=True)):
             quote_ev = qe.observation(prices, ticker)
@@ -1036,6 +1078,8 @@ def _sell_one(ticker: str, typed: str, shown: str = ""):
         return RedirectResponse(f"/positions?error=already_sold&t={quote(ticker)}", status_code=303)
     if outcome == "no_fresh_price":
         return RedirectResponse(f"/positions?error=price_too_old&t={quote(ticker)}", status_code=303)
+    if outcome in ("split_waiting", "split_old_price"):
+        return RedirectResponse(f"/positions?error={outcome}&t={quote(ticker)}", status_code=303)
     if outcome == "left_open":
         return RedirectResponse(f"/positions?error=not_sold&t={quote(ticker)}&why={why[:60]}", status_code=303)
     p.decision_journal.append({
@@ -1070,11 +1114,22 @@ def _owner_sell_many(p, eng, tickers, reason, put_owner_gate):
     journal line and saves. Returns (closed, already_sold, no_price, left_open)."""
     closed, already_sold, no_price, left_open = [], [], [], []
     prices, _live = state.marks(tickers, max_age=_OWNER_FILL_MAX_AGE)   # row X8
+    # row S20 (review of 15 Dec, round 2): the live prices in hand settle an
+    # open split/bonus first, as a single Sell does (outside the book lock)
+    had = set(prices)
+    try:
+        eng._absorb_corporate_actions("owner_sale_quote", prices, asked=list(tickers))
+    except Exception:                                   # noqa: BLE001
+        log.exception("corporate-action check before a bulk owner sale failed")
+    held_for_split = had - set(prices)
     market_closed = False
     for t in tickers:
         if market_closed or market_gate.trading_blocked(state.cfg()):
             market_closed = True
             left_open.append(f"{t}: market closed before it was reached")
+            continue
+        if t in held_for_split:
+            left_open.append(f"{t}: split/bonus not settled yet - the price shows it, the holding does not; left open")
             continue
         px = prices.get(t)
         if not px or px <= 0:
@@ -1104,6 +1159,10 @@ def _owner_sell_many(p, eng, tickers, reason, put_owner_gate):
         elif outcome == "market_closed":
             market_closed = True        # row S13: the close came at this name's booking
             left_open.append(f"{t}: market closed before it was reached")
+        elif outcome == "split_waiting":
+            left_open.append(f"{t}: split/bonus not settled yet - the price shows it, the holding does not; left open")
+        elif outcome == "split_old_price":
+            left_open.append(f"{t}: today's split/bonus is applied and the price is from before it - left open")
         else:
             left_open.append(f"{t}: {why}")
     return closed, already_sold, no_price, left_open

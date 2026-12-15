@@ -175,3 +175,16 @@ of them off turns a test red (55 of 55 mutations caught). They cover:
 - no false late line after this build's own tap, and a line in memory and the archive counted once;
 - the database helpers relabelling once, refusing a cut-off read, and raising when they cannot read;
 - Closed Trades, the trade check and the CSV showing the booked reason.
+
+## Deployment
+
+PR #258 was squash-merged on 15 Dec 2026 at 10:16 IST, on the owner's "merge S6 now before S21
+start" (an earlier word, "ship S6 once healthz is clean", had been scheduled for after the close).
+- Before the merge, at 10:15:55 IST: all twelve CI checks were green on c4f0b36; the live book's last
+  save was confirmed at 10:11:37 IST, `write_error` None, pending exports 0; the 09:20 rotation had
+  finished 5 of 5 segments. The merge fell between the 10:00 and 10:30 exit checks.
+- Main and deployed revision: 475e1fe5244348d7936cbb22ff1a6d03724f44e8.
+- `/healthz` at 10:17:52 IST: `build_commit` 475e1fe, book save confirmed 10:17:26 IST, `write_error`
+  None, pending exports 0.
+- Runtime proof still owed: BLSE reads CORPORATE_ACTION_RESTATED with "sold as STOP_LOSS" under it on
+  Closed Trades (owner login), and the journal holds one TRADE_REASON_RELABELED line for it.

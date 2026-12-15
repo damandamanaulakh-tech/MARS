@@ -391,7 +391,7 @@ def test_batch_position_exits_automatically_and_its_net_loss_stays_in_risk_sampl
     prices = qe.QuoteBatch({'UPP.NS': quote}, evidence={
         'UPP.NS': qe.make(quote, 'upstox', NOW,
                           provider_at=NOW.replace(tzinfo=timezone.utc))})
-    monkeypatch.setattr(e, '_absorb_corporate_actions', lambda *a: None)
+    monkeypatch.setattr(e, '_absorb_corporate_actions', lambda *a, **k: None)
     monkeypatch.setattr(e, '_danger_pass', lambda *a: None)
     monkeypatch.setattr(e, '_valuation_pass', lambda *a, **k: None)
     monkeypatch.setattr('trading.engine.fetch_daily', lambda *a, **k: {})
@@ -423,7 +423,7 @@ def test_batch_refresh_suppresses_pyramids_but_keeps_valid_quote_stop_exit(
             entry_price=100., entry_date=NOW, sector='Test', peak_price=100.,
             entry_score=80., reasoning='isolated held position', mode=held_mode,
             stop_price=stop, target_price=150., custom_levels=True)
-    monkeypatch.setattr(e, '_absorb_corporate_actions', lambda *a: None)
+    monkeypatch.setattr(e, '_absorb_corporate_actions', lambda *a, **k: None)
     monkeypatch.setattr(e, '_danger_pass', lambda *a: None)
     monkeypatch.setattr(e, '_valuation_pass', lambda *a, **k: None)
     monkeypatch.setattr('trading.engine.fetch_daily', lambda *a, **k: {})

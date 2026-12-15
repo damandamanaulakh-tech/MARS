@@ -32,7 +32,7 @@ def book(tmp_path, monkeypatch):
             entry_date=ENTRY, sector="Test", peak_price=100., entry_score=80.,
             reasoning="fixture", mode=mode, stop_price=98.5, target_price=104.)
     e = TradingEngine(cfg, p)
-    monkeypatch.setattr(e, "_absorb_corporate_actions", lambda *a: None)
+    monkeypatch.setattr(e, "_absorb_corporate_actions", lambda *a, **k: None)
     monkeypatch.setattr(e, "_danger_pass", lambda *a: None)
     monkeypatch.setattr(e, "_valuation_pass", lambda *a, **k: None)
     monkeypatch.setattr("trading.engine.fetch_daily", lambda *a, **k: {})

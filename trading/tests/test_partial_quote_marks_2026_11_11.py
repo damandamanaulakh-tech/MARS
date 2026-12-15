@@ -36,7 +36,7 @@ def book(tmp_path, monkeypatch):
             return NOW
 
     monkeypatch.setattr("trading.engine.datetime", Clock)
-    monkeypatch.setattr(e, "_absorb_corporate_actions", lambda *a: None)
+    monkeypatch.setattr(e, "_absorb_corporate_actions", lambda *a, **k: None)
     monkeypatch.setattr(e, "_danger_pass", lambda *a: None)
     monkeypatch.setattr(e, "_valuation_pass", lambda *a, **k: None)
     monkeypatch.setattr("trading.signals.flows.get_flows", lambda: pd.DataFrame())
@@ -202,6 +202,11 @@ def test_split_keeps_retained_market_value_and_original_receipt(book):
     from trading.corporate_actions import apply_to_position
     remember_full_book(book)
     pos = book.portfolio.positions["BBB.NS"]
+    # Row S20 (15 Dec): only a mark observed before the ex-date's 09:15 open is
+    # on the old basis and divided (a later one may already show the split).
+    # This fixture's mark was received at NOW (11:30 IST on the ex-date); it is
+    # dated to the evening before, which is what this test is about.
+    pos.last_mark["received_at"] = "2026-11-10T10:30:00+00:00"
     received = pos.last_mark["received_at"]
     apply_to_position(pos, {"symbol": "BBB", "ex_date": "2026-11-11",
                             "ratio": 2., "kind": "split", "subject": "split fixture"})
@@ -209,6 +214,19 @@ def test_split_keeps_retained_market_value_and_original_receipt(book):
     assert pos.last_mark["price"] == 150.
     assert pos.last_mark["received_at"] == received
     assert book.portfolio.equity({}) == 5_200_000.
+
+
+def test_a_mark_taken_after_the_ex_date_open_is_dropped_not_divided_again(book):
+    """Row S20: a mark received after 09:15 on the ex-date may already be on
+    the new basis; dividing it again read the holding at a quarter of its
+    price. It is dropped until the next quote."""
+    from trading.corporate_actions import apply_to_position
+    remember_full_book(book)
+    pos = book.portfolio.positions["BBB.NS"]
+    assert pos.last_mark["received_at"].startswith("2026-11-11T06")   # 11:30 IST, ex-date
+    apply_to_position(pos, {"symbol": "BBB", "ex_date": "2026-11-11",
+                            "ratio": 2., "kind": "split", "subject": "split fixture"})
+    assert pos.qty == 2000 and pos.last_mark == {}
 
 
 def test_pre_split_history_cannot_restore_the_unadjusted_price(book):

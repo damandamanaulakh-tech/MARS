@@ -201,7 +201,7 @@ def test_refresh_pyramid_cannot_bypass_the_holdings_segment_budget(
     e = _engine(tmp_path, monkeypatch, [pos], BOOK-initial_cost)
     e.cfg.disable_exits = True
     e.cfg.pyramid_enabled = True
-    monkeypatch.setattr(e, "_absorb_corporate_actions", lambda *a: None)
+    monkeypatch.setattr(e, "_absorb_corporate_actions", lambda *a, **k: None)
     monkeypatch.setattr(e, "_danger_pass", lambda *a: None)
     monkeypatch.setattr(e, "_valuation_pass", lambda *a, **k: None)
     monkeypatch.setattr("trading.engine.fetch_daily", lambda *a, **k: {})
@@ -222,7 +222,7 @@ def test_pyramid_room_is_checked_at_booking_and_allows_a_fitting_tranche(
     e = _engine(tmp_path, monkeypatch, [pos], BOOK-500_000.)
     e.cfg.disable_exits = True
     e.cfg.pyramid_enabled = True
-    monkeypatch.setattr(e, "_absorb_corporate_actions", lambda *a: None)
+    monkeypatch.setattr(e, "_absorb_corporate_actions", lambda *a, **k: None)
     monkeypatch.setattr(e, "_danger_pass", lambda *a: None)
     monkeypatch.setattr(e, "_valuation_pass", lambda *a, **k: None)
     monkeypatch.setattr("trading.engine.fetch_daily", lambda *a, **k: {})

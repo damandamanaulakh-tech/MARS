@@ -120,11 +120,11 @@ def _hist(end: str, level: float, closes: dict = None) -> dict:
                                     "Volume": 1e6})}
 
 
-def _split(e, ex: str, now: datetime = None, subject: str = SPLIT_1_TO_10) -> list:
+def _split(e, ex: str, now: datetime = None, subject: str = SPLIT_1_TO_10, quotes=None) -> list:
     """Apply through the ENGINE's adjuster - the route production uses."""
     return e.apply_corporate_actions(
         today=date.fromisoformat(ex), actions_for=lambda s: _row(ex, subject),
-        now=now or datetime.fromisoformat(ex + "T05:00:00"))
+        now=now or datetime.fromisoformat(ex + "T05:00:00"), quotes=quotes)
 
 
 # ------------------------------------------------- 1. the fault itself
@@ -975,7 +975,13 @@ def test_a_damaged_secondary_record_never_leaves_the_split_unstamped(tmp_path, l
     else:
         pos.orig_qty = "not a number"
     e.portfolio.positions["TCS.NS"] = pos
-    applied = _split(e, "2026-10-21")
+    # Row S20 (15 Dec): a holding with a mark from before the ex-date has an
+    # old-basis reference, so a split the price can tell is applied only when a
+    # price confirms it - this test hands the pass's confirming quote
+    from trading import quote_evidence as qe
+    at = datetime(2026, 10, 21, 5, 0)
+    confirm = qe.QuoteBatch({"TCS.NS": 101.0}, evidence={"TCS.NS": qe.make(101.0, "upstox", at)})
+    applied = _split(e, "2026-10-21", quotes=confirm)
     assert len(applied) == 1                                # the body came back
     assert pos.qty == 1000 and pos.entry_price == pytest.approx(100.0)
     assert pos.ca_applied == ["TCS|2026-10-21"]

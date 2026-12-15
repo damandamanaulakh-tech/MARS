@@ -126,7 +126,16 @@ def dashboard(request: Request):
     # Live marks via the 60s-cached Upstox-first router; entry-price fallback.
     tickers = [pos.ticker for pos in p.positions.values()]
     live_prices, quotes_live = state.marks(tickers)
-    prices = {pos.ticker: live_prices.get(pos.ticker, pos.entry_price)
+    # row S20 (review of 15 Dec, round 2): a holding whose split/bonus is still
+    # open is valued at its last price on its own basis, never at a price that
+    # already shows the action (that read as a false loss)
+    from zoneinfo import ZoneInfo
+    from trading.portfolio_marks import book_prices as _book_prices, valuation_price as _vp
+    shown = _book_prices(p, live_prices, datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat())
+    held_out = {t for t in tickers if t in live_prices and t not in shown}
+    live_prices = shown
+    prices = {pos.ticker: (_vp(pos) if pos.ticker in held_out
+                           else live_prices.get(pos.ticker, pos.entry_price))
               for pos in p.positions.values()}
     # How many held names actually carry a LIVE mark: the fund block labels
     # itself "entry marks" when none do, and says "N of M" when some do —
