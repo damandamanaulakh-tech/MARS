@@ -89,7 +89,12 @@ def collect(portfolio, quotes, history, fallback, now):
                 if action_day is not None:
                     entry_day = max(entry_day, action_day)
             old_day = _date(previous.get("asof") or previous.get("received_at"))
-            history_newer = (not previous or old_day is None or
+            # Row S20: while a split/bonus waits for the price to confirm it,
+            # stored history is on an unknown basis (a top-up can merge
+            # back-adjusted bars): the last observed mark is carried instead.
+            waiting = any(isinstance(r, dict) and r.get("state") == "waiting"
+                          for r in (getattr(pos, "ca_pending", None) or {}).values())
+            history_newer = (not waiting) and (not previous or old_day is None or
                              (bar_day is not None and
                               (bar_day > old_day or
                                (bar_day == old_day and

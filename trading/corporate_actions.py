@@ -448,6 +448,96 @@ def pending_for_position(pos, actions: list, today: date,
     return out
 
 
+# ---------------------------------------------------------------------------
+# Row S20 (owner "OK", CA-01 / EXR-02): confirm the price moved by the ratio
+# ---------------------------------------------------------------------------
+# The largest real move one session can make that the check must not mistake
+# for an action, in log terms: ln(1.35) = a rise of 35% or a fall of 26%.
+# ASSUMED. Measured (2026-12-15 S20 map, committed panels): no real ex-date move
+# beyond 20% in 737 back-adjusted ex-dates; F&O names have no fixed band (the
+# worst non-action close in the 191-name panel is -35%, 1 day in 532,786; 17
+# days at or below -25%). Across k sessions the allowance is k times as wide.
+MAX_SESSION_MOVE_LOG = math.log(1.35)
+# Session marks kept per position (the latest days).
+SESSION_MARKS_KEPT = 7
+
+
+def decisive(ratio, sessions: int = 1) -> bool:
+    """True when the price can tell a carried-out action (price x 1/ratio) from
+    one that was not (price x 1) over `sessions` sessions: the two answers are
+    more than two real moves apart. A small bonus (1:10, 1:2) never is, and a
+    bigger one stops being after a few sessions: then the company's announced
+    ratio is applied as before (the owner's S7 rule)."""
+    r = _f(ratio)
+    k = max(1, int(sessions or 1))
+    return bool(r) and r > 0 and abs(math.log(r)) >= 2 * k * MAX_SESSION_MOVE_LOG - 1e-12
+
+
+def basis_verdict(ratio, ref_price, price, sessions: int = 1) -> Optional[str]:
+    """'not_moved' when `price` is within a real move of the reference (the
+    action did not reach the price), 'moved' otherwise, None for an unusable
+    price. Only meaningful when decisive(ratio, sessions)."""
+    r, ref, q = _f(ratio), _f(ref_price), _f(price)
+    if not r or not ref or not q or r <= 0 or ref <= 0 or q <= 0:
+        return None
+    k = max(1, int(sessions or 1))
+    return "not_moved" if abs(math.log(q / ref)) <= k * MAX_SESSION_MOVE_LOG else "moved"
+
+
+def sessions_between(day_from: str, day_to: str) -> int:
+    """Trading sessions after `day_from` up to and including `day_to` (at least 1)."""
+    from .calendars import is_trading_day
+    try:
+        a, b = date.fromisoformat(day_from), date.fromisoformat(day_to)
+    except (TypeError, ValueError):
+        return 1
+    n, d, guard = 0, a + timedelta(days=1), 0
+    while d <= b and guard < 400:
+        n += is_trading_day(d)
+        d += timedelta(days=1)
+        guard += 1
+    return max(1, n)
+
+
+def record_session_mark(pos, day_iso: str, price, keep: int = SESSION_MARKS_KEPT) -> None:
+    """The last executable quote of an IST day, on the position."""
+    px = _f(price)
+    if not px or px <= 0 or not math.isfinite(px):
+        return
+    marks = dict(getattr(pos, "session_marks", None) or {})
+    marks[day_iso] = round(px, 4)
+    pos.session_marks = {d: marks[d] for d in sorted(marks)[-keep:]}
+
+
+def reference_mark(pos, ca: dict, today_iso: str) -> Optional[tuple]:
+    """(day, price) the price check compares with: the latest session mark from
+    before the ex-date - or, for an action already judged 'not moved', the
+    latest one before today (judged on the old basis, so the reference rolls
+    forward and the allowance stays one session wide)."""
+    rec = (getattr(pos, "ca_pending", None) or {}).get(ca_key(ca)) or {}
+    before = today_iso if rec.get("state") == "unconfirmed" else ca["ex_date"]
+    marks = getattr(pos, "session_marks", None) or {}
+    days = sorted(d for d in marks if isinstance(d, str) and d < before and _f(marks[d]))
+    if not days:
+        return None
+    return days[-1], float(marks[days[-1]])
+
+
+def _restate_session_marks(pos, ca: dict) -> None:
+    """A mark taken before the ex-date is on the old basis: restate it, so a
+    second pending action is checked against the new one."""
+    ratio = float(ca["ratio"])
+    marks = getattr(pos, "session_marks", None) or {}
+    pos.session_marks = {d: (round(float(v) / ratio, 4) if d < ca["ex_date"] else v)
+                         for d, v in marks.items()}
+
+
+def _ex_open_utc(ex_date_iso: str) -> datetime:
+    """09:15 IST on the ex-date, as a timezone-aware UTC time."""
+    d = date.fromisoformat(ex_date_iso)
+    return datetime(d.year, d.month, d.day, *OPEN_IST, tzinfo=timezone.utc) - timedelta(hours=5, minutes=30)
+
+
 def leaves_whole_share(pos, ca: dict) -> bool:
     """False when the action would leave less than one whole share (a
     consolidation on a tiny holding). Applying it would book a qty-0
@@ -699,7 +789,23 @@ def val_target_straddle(vt: dict, close_day_iso: str) -> list:
             if str(c.get("ex_date") or "")[:10] > day]
 
 
-def apply_to_position(pos, ca: dict) -> dict:
+def _mark_time(mark: dict) -> Optional[datetime]:
+    """When a retained mark was observed: a stored close's session date (taken
+    as that day's close), else its receipt time; tz-aware UTC, or None."""
+    if mark.get("source") == "stored_close" and mark.get("asof"):
+        try:
+            d = date.fromisoformat(str(mark["asof"])[:10])
+            return datetime(d.year, d.month, d.day, 10, 0, tzinfo=timezone.utc)   # 15:30 IST
+        except ValueError:
+            return None
+    try:
+        t = datetime.fromisoformat(str(mark.get("received_at")).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return t.replace(tzinfo=timezone.utc) if t.tzinfo is None else t.astimezone(timezone.utc)
+
+
+def apply_to_position(pos, ca: dict, quote_mark: Optional[dict] = None) -> dict:
     """Restate ONE held position for one action, in place. qty × ratio
     (floored to whole shares; the fractional remainder is credited to cash
     at the ADJUSTED entry price so the cost basis is unchanged), entry ÷
@@ -743,16 +849,36 @@ def apply_to_position(pos, ca: dict) -> dict:
     who = getattr(pos, "ticker", "?")
     # Keep retained marks on the same per-share basis as quantity/entry.
     # Preserve the original observation time; a split is not a new quote.
+    # Row S20: only a mark observed before the ex-date's open is on the old
+    # basis and divided; a later one may already show the action (dividing it
+    # again read the holding at 1/ratio^2 of its price and could trip the kill
+    # switch), so it is dropped until the next quote - unless the price check
+    # hands the quote that confirmed the action, which becomes the mark.
     try:
         from .portfolio_marks import last_mark
         mark = last_mark(pos)
-        if mark:
-            done = mark.get("corporate_actions")
-            pos.last_mark = {**mark, "price": float(mark["price"]) / ratio,
-                             "corporate_actions": (list(done) if isinstance(done, list)
-                                                   else []) + [key]}
+        done = (mark or {}).get("corporate_actions")
+        done = (list(done) if isinstance(done, list) else []) + [key]
+        if quote_mark and _f(quote_mark.get("price")):
+            pos.last_mark = {"price": float(quote_mark["price"]), "source": "quote_response",
+                             "received_at": quote_mark.get("received_at"), "asof": None,
+                             "provider_time": None, "corporate_actions": done}
+        elif mark:
+            seen = _mark_time(mark)
+            if seen is not None and seen < _ex_open_utc(ex_date):
+                pos.last_mark = {**mark, "price": float(mark["price"]) / ratio,
+                                 "corporate_actions": done}
+            else:
+                pos.last_mark = {}
     except Exception:                               # noqa: BLE001
         log.exception("last mark not restated for %s", who)
+    try:
+        _restate_session_marks(pos, ca)
+        rec = (getattr(pos, "ca_pending", None) or {}).get(key)
+        if isinstance(rec, dict):
+            rec["state"] = "applied"
+    except Exception:                               # noqa: BLE001
+        log.exception("session marks not restated for %s", who)
     try:
         val_restated = restate_val_target(pos, ca)
     except Exception:                               # noqa: BLE001

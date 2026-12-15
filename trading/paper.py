@@ -122,6 +122,12 @@ class PaperPosition:
     intraday_close: dict = field(default_factory=dict)
     trade_evidence: dict = field(default_factory=dict)
     cost_basis: dict = field(default_factory=dict)
+    # Row S20 (owner "OK", CA-01 / EXR-02): the last executable quote of each
+    # IST day ({"YYYY-MM-DD": price}, the latest 7 days), kept so a split or
+    # bonus can be checked against a price from before its ex-date; and the
+    # price check's record per pending action ({"SYMBOL|ex_date": {...}}).
+    session_marks: dict = field(default_factory=dict)
+    ca_pending: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -150,6 +156,10 @@ class PaperPosition:
         d["intraday_close"] = (dict(d["intraday_close"])
                                if isinstance(d.get("intraday_close"), dict) else {})
         d["cost_basis"] = dict(d["cost_basis"]) if isinstance(d.get("cost_basis"), dict) else {}
+        d["session_marks"] = (dict(d["session_marks"])
+                              if isinstance(d.get("session_marks"), dict) else {})
+        d["ca_pending"] = ({str(k): dict(v) for k, v in d["ca_pending"].items() if isinstance(v, dict)}
+                           if isinstance(d.get("ca_pending"), dict) else {})
         # A field a NEWER build wrote (ca_applied, val_target, the next one) must
         # not stop an older build from loading the book after a rollback: keys
         # this version does not know are dropped, never fatal (2026-10-21).

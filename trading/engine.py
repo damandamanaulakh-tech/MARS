@@ -660,6 +660,9 @@ class TradingEngine:
                 held_px = routed_fetch_quotes(held_now, upstox_client=self.broker)
             except Exception:
                 held_px = {}
+            # row S20: the price check sees these exact quotes (with their
+            # evidence) before the kill switch marks the book on them
+            self._absorb_corporate_actions("scan_quotes", held_px)
         held_px = {t: px for t, value in (held_px or {}).items()
                    if (px := pm.positive_price(value)) is not None}
         risk_marks = self._freshest_marks(held_px, history)
@@ -1981,6 +1984,8 @@ class TradingEngine:
             except Exception as exc:
                 prices, quote_error = {}, type(exc).__name__
                 log.warning("Intraday deadline quote lookup failed: %s", quote_error)
+            if prices:
+                self._absorb_corporate_actions("intraday_close_quotes", prices)   # row S20
         closed = []
         for ticker, pos in targets.items():
             if p.positions.get(ticker) is not pos:
@@ -2061,6 +2066,10 @@ class TradingEngine:
         tickers = list(self.portfolio.positions.keys())
         prices = routed_fetch_quotes(tickers, upstox_client=self.broker)
         prices = qe.select(prices, lambda t, value: t in self.portfolio.positions and pm.positive_price(value) is not None)
+        if prices:
+            # row S20: the price check sees these exact quotes before the stop
+            # sweep, the marks and the kill switch read them
+            self._absorb_corporate_actions("refresh_quotes", prices)
         if not prices:
             # FIX (2026-07-12): stale-data guard. No live quotes = we must NOT
             # fire exits on entry-price marks (a missed Upstox login would
@@ -4462,6 +4471,56 @@ class TradingEngine:
                 and not qe.evidence_fill_fresh({**quote, "price": raw_price}, ticker, datetime.utcnow())):
             raise ValueError("quote_stale_before_exit")
 
+    @staticmethod
+    def _note_ca_check(trade_ev: dict, pos) -> None:
+        """Row S20: a sale made while a split/bonus was judged NOT carried out
+        is a correct trade on the old basis; the verdict travels with the
+        trade so the owner's audit never restates it from the NSE row."""
+        judged = {k: {f: v.get(f) for f in ("state", "ratio", "ex_date", "subject")}
+                  for k, v in (getattr(pos, "ca_pending", None) or {}).items()
+                  if isinstance(v, dict) and v.get("state") in ("unconfirmed", "expired")}
+        if judged and isinstance(trade_ev.get("exit"), dict):
+            trade_ev["exit"]["corporate_action_check"] = judged
+
+    def _guard_corporate_action_basis(self, ticker: str, raw_price: float) -> None:
+        """Row S20: the last booking boundary for a split/bonus. While an action
+        on this holding waits for the price to confirm it, a sale at a price
+        that already shows it (moved by the ratio from the last price before
+        the ex-date) would book the unadjusted quantity at the new price - the
+        BLSE fault. On the day an action was applied, a sale at a price still
+        on the old basis is a quote from before the restatement. Either way:
+        quote_stale_corporate_action, and the sale waits for the next check,
+        whose price check settles the basis first. Reads the holding only: no
+        network, no lock of its own (callers hold the book lock)."""
+        from . import corporate_actions as _ca
+        pos = self.portfolio.positions.get(ticker)
+        pend = getattr(pos, "ca_pending", None) if pos is not None else None
+        if not pend:
+            return
+        today = _ca._ist_date(datetime.utcnow()).isoformat()
+        for key, rec in pend.items():
+            if not isinstance(rec, dict):
+                continue
+            state = rec.get("state")
+            try:
+                ratio = float(rec.get("ratio"))
+            except (TypeError, ValueError):
+                continue
+            if state in ("waiting", "unconfirmed"):
+                ref = _ca.reference_mark(pos, {"symbol": key.split("|")[0], "ex_date": rec.get("ex_date", ""),
+                                               "ratio": ratio}, today)
+                if ref is None:
+                    continue
+                k = _ca.sessions_between(ref[0], today)
+                if _ca.decisive(ratio, k) and _ca.basis_verdict(ratio, ref[1], raw_price, k) == "moved":
+                    raise ValueError("quote_stale_corporate_action")
+            elif (state == "applied" and rec.get("check") == "confirmed"
+                  and rec.get("applied_day") == today and rec.get("ref_price")):
+                k = _ca.sessions_between(str(rec.get("ref_day") or today), today)
+                if (_ca.decisive(ratio, k)
+                        and _ca.basis_verdict(ratio, rec["ref_price"], raw_price, k) == "not_moved"):
+                    raise ValueError("quote_stale_corporate_action")
+
     def _refetch_quotes(self, tickers, prices):
         """Row X8: fetch these names again in ONE batched call and merge the
         fresh quotes into `prices` in place. Never raises; a failed call leaves
@@ -4540,6 +4599,7 @@ class TradingEngine:
             # here, under the same lock, and skips the name.
             raise ValueError("position_gone")
         self._guard_delayed_exit(ticker, raw_price)
+        self._guard_corporate_action_basis(ticker, raw_price)              # row S20
         pos = self.portfolio.positions[ticker]
         if pos.mode == "intraday" and not ir.in_session(datetime.utcnow()):
             raise ValueError("intraday_market_closed")
@@ -4561,6 +4621,7 @@ class TradingEngine:
         except Exception as exc:
             trade_ev["exit"]["validation_error"] = type(exc).__name__
         trade_ev["exit"]["accounting"] = {"gross_pnl": gross, "costs": costs, "net_pnl": gross-costs, "method": cost_ev["model"], "charge_evidence": copy.deepcopy(cost_ev)}
+        self._note_ca_check(trade_ev, pos)                                  # row S20
         self.portfolio.trades.append(ClosedTrade(
             ticker=ticker, qty=half, trade_evidence=trade_ev, cost_evidence=copy.deepcopy(cost_ev),
             entry_date=pos.entry_date, exit_date=now,
@@ -4602,6 +4663,7 @@ class TradingEngine:
             # here, under the same lock, and skips the name.
             raise ValueError("position_gone")
         self._guard_delayed_exit(ticker, raw_price)
+        self._guard_corporate_action_basis(ticker, raw_price)              # row S20
         if (getattr(self.portfolio.positions[ticker], "mode", "") == "intraday"
                 and not ir.in_session(datetime.utcnow())):
             raise ValueError("intraday_market_closed")
@@ -4628,6 +4690,7 @@ class TradingEngine:
         except Exception as exc:
             trade_ev["exit"]["validation_error"] = type(exc).__name__
         trade_ev["exit"]["accounting"] = {"gross_pnl": gross, "costs": costs, "net_pnl": net_pnl, "method": cost_ev["model"], "charge_evidence": copy.deepcopy(cost_ev)}
+        self._note_ca_check(trade_ev, pos)                                  # row S20
         self.portfolio.trades.append(ClosedTrade(
             ticker=ticker, qty=pos.qty, trade_evidence=trade_ev, cost_evidence=copy.deepcopy(cost_ev),
             entry_date=pos.entry_date, exit_date=now,
@@ -5420,7 +5483,8 @@ class TradingEngine:
                     de.journal_decision(self.portfolio, trace, "blocked" if failed else "unavailable" if missing else "not_selected",
                         failed[0] if failed else missing[0] if missing else "Ocean selection or per-scan work limit")
 
-    def apply_corporate_actions(self, today=None, actions_for=None, now=None) -> list:
+    def apply_corporate_actions(self, today=None, actions_for=None, now=None,
+                                quotes=None) -> list:
         """OWNER ORDER 2026-10-21 ("Yes — adjust held positions on the
         ex-date"), the BLSE lesson: a 10 → 5 split on a held name halved
         the quote, nothing adjusted the position, the −5% stop fired and a
@@ -5446,14 +5510,30 @@ class TradingEngine:
         saved when anything changed. One application at a time (a lock), so
         two threads can never both double one position. Returns the applied
         journal bodies; the tickers also land in CA_REFETCH_DUE for the
-        scheduler's history re-fetch."""
+        scheduler's history re-fetch.
+
+        Row S20 (owner "OK", CA-01 / EXR-02): a split/bonus/consolidation whose
+        ratio the price can tell apart from a real move (corporate_actions.
+        decisive) is applied only when the price confirms it: an executable
+        quote from this pass (`quotes`, the pass's own QuoteBatch) compared
+        with the position's own last session mark from before the ex-date.
+        Moved by the ratio -> applied, the confirming quote becomes the mark.
+        Not moved -> held (CORPORATE_ACTION_UNCONFIRMED once a day), checked
+        again every pass, and CORPORATE_ACTION_NOT_CARRIED_OUT once if it never
+        moves in its 5-session window. No quote yet -> it waits (refresh and
+        scan call this again with their quotes, before any exit reads them).
+        A ratio the price cannot tell (small bonuses), or no mark from before
+        the ex-date, is applied as before (the owner's S7 rule: the company's
+        announced ratio is the authority). Every sale also refuses a price the
+        check would read as "moved" while the action waits (_close)."""
         from . import corporate_actions as _ca
         now = now or datetime.utcnow()
         now_ist = now + timedelta(hours=5, minutes=30)
         today = today or _ca._ist_date(now)
         if isinstance(today, datetime):
             today = today.date()
-        applied = []
+        today_iso = today.isoformat()
+        applied, changed = [], False
         with _CA_LOCK:
             held = list(self.portfolio.positions.items())
             if not held:
@@ -5468,79 +5548,254 @@ class TradingEngine:
             else:
                 lookup = actions_for
             sessions = None
+            window = _ca.recent_sessions(today)
             for ticker, pos in held:
+                quote = self._ca_quote(quotes, ticker, now)
                 try:
                     acts = lookup(_ca.bare(ticker))
                 except Exception as e:              # noqa: BLE001
-                    log.warning("corporate actions unreadable for %s: %s", ticker, e)
-                    continue
-                if not acts:
-                    continue
+                    log.warning("corporate actions unreadable for %s", ticker)
+                    acts = None
                 try:
-                    for ca in _ca.pending_for_position(pos, acts, today, now_ist=now_ist):
-                        if _ca.ca_key(ca) in (pos.ca_applied or []):
-                            continue                # belt and braces: never twice
-                        if not _ca.leaves_whole_share(pos, ca):
-                            # a qty-0 position would break every later pass;
-                            # named for a hand settlement, once a day
+                    if acts:
+                        # every pending action; the 09:15 ex-date wait is kept
+                        # wherever the price does not decide (row S20)
+                        timed = {_ca.ca_key(c) for c in
+                                 _ca.pending_for_position(pos, acts, today, now_ist=now_ist)}
+                        for ca in _ca.pending_for_position(pos, acts, today):
+                            key = _ca.ca_key(ca)
+                            if key in (pos.ca_applied or []):
+                                continue            # belt and braces: never twice
+                            if self.portfolio.positions.get(ticker) is not pos:
+                                break               # sold by another check meanwhile
+                            if not _ca.leaves_whole_share(pos, ca):
+                                # a qty-0 position would break every later pass;
+                                # named for a hand settlement, once a day
+                                self._journal_ca_unapplied(
+                                    ticker, ca, now,
+                                    f"{ca['subject']} would leave less than one whole share "
+                                    f"({pos.qty} × {ca['ratio']:g}) — not applied; settle the "
+                                    f"holding by hand (cash in lieu).")
+                                continue
+                            verdict, check = self._ca_price_check(
+                                pos, ca, quote, today_iso, window, key in timed, now)
+                            changed = changed or check.pop("_changed", False)
+                            if verdict != "apply":
+                                continue
+                            line = self._ca_apply_one(ticker, pos, ca, check, now)
+                            applied.append(line)
+                            changed = True
+                        # a rights issue is named, never applied (issue price unknown)
+                        entry_day = _ca._ist_date(pos.entry_date).isoformat()
+                        for ca in acts:
+                            if ca["kind"] != "rights":
+                                continue
+                            if not (entry_day < ca["ex_date"] <= today_iso):
+                                continue
+                            if sessions is None:
+                                sessions = set(window)
+                            if ca["ex_date"] not in sessions:
+                                continue
                             self._journal_ca_unapplied(
                                 ticker, ca, now,
-                                f"{ca['subject']} would leave less than one whole share "
-                                f"({pos.qty} × {ca['ratio']:g}) — not applied; settle the "
-                                f"holding by hand (cash in lieu).")
-                            continue
-                        before = de.protection(pos)
-                        body = _ca.apply_to_position(pos, ca)
-                        # the position IS restated and stamped now: the cash
-                        # credit and the journal line below must follow whatever
-                        # the evidence record does (a raise here used to lose both,
-                        # and with the journal line the history re-fetch)
-                        try:
-                            de.amendment(pos, before, "CORPORATE_ACTION", now, portfolio=self.portfolio, details=body)
-                        except Exception:           # noqa: BLE001
-                            log.exception("corporate-action evidence not recorded for %s", ticker)
-                        self.portfolio.cash += float(body["cash_credit"])
-                        line = {"ts": now.isoformat(), "action": "CORPORATE_ACTION_APPLIED",
-                                **body,
-                                "why": (f"{ticker}: {ca['subject']} ex {ca['ex_date']} "
-                                        f"(ratio {ca['ratio']:g}) — qty "
-                                        f"{body['before']['qty']} → {body['after']['qty']}, "
-                                        f"entry {body['before']['entry_price']:.2f} → "
-                                        f"{body['after']['entry_price']:.2f}, stop/target/"
-                                        f"peak ÷ {ca['ratio']:g}"
-                                        + (", and the valuation target's own anchor ÷ "
-                                           f"{ca['ratio']:g}" if body.get("val_target_restated")
-                                           else "")
-                                        + ". Nothing sold; the exit pass "
-                                        f"now compares like with like (owner order 2026-10-21)."),
-                                "cash_after": round(self.portfolio.cash, 2)}
-                        self.portfolio.decision_journal.append(line)
-                        applied.append(line)
-                        CA_REFETCH_DUE.add(ticker)
-                    # a rights issue is named, never applied (issue price unknown)
-                    entry_day = _ca._ist_date(pos.entry_date).isoformat()
-                    for ca in acts:
-                        if ca["kind"] != "rights":
-                            continue
-                        if not (entry_day < ca["ex_date"] <= today.isoformat()):
-                            continue
-                        if sessions is None:
-                            sessions = set(_ca.recent_sessions(today))
-                        if ca["ex_date"] not in sessions:
-                            continue
-                        self._journal_ca_unapplied(
-                            ticker, ca, now,
-                            "Rights issue on a held name — not applied: the price "
-                            "effect depends on the issue price (DATA_NEEDED). Check "
-                            "the position by hand.")
+                                "Rights issue on a held name — not applied: the price "
+                                "effect depends on the issue price (DATA_NEEDED). Check "
+                                "the position by hand.")
+                    changed = self._ca_expire(ticker, pos, window, now) or changed
+                    if quote is not None and self.portfolio.positions.get(ticker) is pos:
+                        # after judging: today's mark never becomes its own reference
+                        _ca.record_session_mark(pos, today_iso, quote["price"])
                 except Exception as e:              # noqa: BLE001
                     log.exception("corporate action apply failed for %s: %s", ticker, e)
-            if applied:
+            if applied or changed:
                 try:
                     self.portfolio.save()
                 except Exception:                   # noqa: BLE001
                     log.exception("save after corporate actions failed")
         return applied
+
+    @staticmethod
+    def _ca_quote(quotes, ticker, now):
+        """Row S20: this pass's executable quote for a name, with its receipt
+        time, or None. Only a QuoteBatch carries the evidence that makes a price
+        executable (live Upstox, or a completed 1-minute candle); a plain price
+        or a Yahoo close never decides a corporate action."""
+        if not isinstance(quotes, qe.QuoteBatch) or ticker not in quotes:
+            return None
+        price = pm.positive_price(quotes.get(ticker))
+        if price is None or not qe.executable(quotes, ticker, now):
+            return None
+        ev = (getattr(quotes, "evidence", None) or {}).get(ticker) or {}
+        return {"price": price, "received_at": ev.get("received_at") or now.isoformat(),
+                "source": ev.get("source", "")}
+
+    def _ca_price_check(self, pos, ca, quote, today_iso, window, open_ok, now):
+        """Row S20: ('apply' | 'wait' | 'hold', check record) for one pending
+        action. `open_ok` = the 09:15 ex-date wait has passed (it still governs
+        every apply the price does not decide)."""
+        from . import corporate_actions as _ca
+        key, ratio = _ca.ca_key(ca), float(ca["ratio"])
+        pend = dict(getattr(pos, "ca_pending", None) or {})
+        rec = dict(pend.get(key) or {})
+        base = {"ratio": ratio, "ex_date": ca["ex_date"], "subject": ca["subject"]}
+        ref = _ca.reference_mark(pos, ca, today_iso)
+
+        def store(**fields):
+            rec.update(base, **fields)
+            pend[key] = rec
+            pos.ca_pending = pend
+            return True
+
+        # the same ratio already applied to this holding: a second row is most
+        # likely the same action under a revised ex-date (EXR-02) - only the
+        # price may apply it, never the company-ratio fallback
+        dup = sorted(k for k, r in pend.items()
+                     if k != key and isinstance(r, dict) and r.get("state") == "applied"
+                     and r.get("ratio") is not None and abs(float(r["ratio"]) - ratio) < 1e-9)
+
+        def fallback(status, **info):
+            if not open_ok:
+                return "wait", {}
+            if not dup:
+                return "apply", {"status": status, **info}
+            if rec.get("journaled_day") != today_iso:
+                self.portfolio.decision_journal.append({
+                    "ts": now.isoformat(), "action": "CORPORATE_ACTION_UNCONFIRMED",
+                    "ticker": pos.ticker, "key": key, "subject": ca["subject"],
+                    "ex_date": ca["ex_date"], "ratio": ratio, "duplicate_of": dup,
+                    "why": (f"{pos.ticker}: {ca['subject']} ex {ca['ex_date']} (ratio {ratio:g}) is NOT "
+                            f"applied: the same ratio was already applied for {', '.join(dup)} - most "
+                            f"likely the same action under a revised ex-date. Only a price that moves "
+                            f"by the ratio again applies it (row S20).")})
+                rec["journaled_day"] = today_iso
+            store(state="unconfirmed", duplicate_of=dup,
+                  first_unconfirmed=rec.get("first_unconfirmed") or now.isoformat())
+            return "hold", {"_changed": True}
+
+        if ref is None:
+            return fallback("no_reference")
+        ref_day, ref_px = ref
+        k = _ca.sessions_between(ref_day, today_iso)
+        info = {"ref_price": ref_px, "ref_day": ref_day, "sessions": k}
+        if not _ca.decisive(ratio, k):
+            return fallback("not_decisive", **info)
+        if quote is None:
+            if not open_ok:
+                return "wait", {}
+            if ca["ex_date"] == window[-1] and rec.get("state") != "unconfirmed":
+                # its last session in the window and never priced: the
+                # company's ratio is applied, said so (S7)
+                return fallback("window_end_unpriced", **info)
+            if rec.get("state") not in ("waiting", "unconfirmed"):
+                return "wait", {"_changed": store(state="waiting", since=now.isoformat(), **info)}
+            return "wait", {}
+        verdict = _ca.basis_verdict(ratio, ref_px, quote["price"], k)
+        info.update(quote=quote["price"], quote_source=quote["source"],
+                    quote_at=quote["received_at"], x=round(quote["price"] / ref_px, 6))
+        if verdict == "not_moved":
+            first = rec.get("state") != "unconfirmed"
+            store(state="unconfirmed", last=info, checks=int(rec.get("checks", 0)) + 1,
+                  first_unconfirmed=rec.get("first_unconfirmed") or now.isoformat())
+            if rec.get("journaled_day") != today_iso:
+                rec["journaled_day"] = today_iso
+                self.portfolio.decision_journal.append({
+                    "ts": now.isoformat(), "action": "CORPORATE_ACTION_UNCONFIRMED",
+                    "ticker": pos.ticker, "key": key, "subject": ca["subject"],
+                    "ex_date": ca["ex_date"], "ratio": ratio, **info,
+                    "why": (f"{pos.ticker}: {ca['subject']} ex {ca['ex_date']} (ratio {ratio:g}) is "
+                            f"NOT applied yet: the price {quote['price']:,.2f} is within a normal "
+                            f"move of the last price before the ex-date ({ref_px:,.2f} on "
+                            f"{ref_day}); carried out, it would be near {ref_px / ratio:,.2f}. "
+                            f"Checked again at every pass{' (first check)' if first else ''}; "
+                            f"nothing sold for it (row S20).")})
+            return "hold", {"_changed": True}
+        return "apply", {"status": "confirmed", **info,
+                         "quote_mark": {"price": quote["price"], "received_at": quote["received_at"]}}
+
+    def _ca_apply_one(self, ticker, pos, ca, check, now) -> dict:
+        """Restate one holding for one action (the existing adjuster step), with
+        the price check's record on the journal line."""
+        from . import corporate_actions as _ca
+        before = de.protection(pos)
+        with self.portfolio._lock:
+            qm = check.pop("quote_mark", None)
+            body = _ca.apply_to_position(pos, ca, **({"quote_mark": qm} if qm else {}))
+            # every applied action is recorded: the duplicate check and the
+            # booking guard read it (row S20)
+            rec = (getattr(pos, "ca_pending", None) or {}).get(_ca.ca_key(ca))
+            pend = dict(getattr(pos, "ca_pending", None) or {})
+            pend[_ca.ca_key(ca)] = {**(rec or {}), "ratio": float(ca["ratio"]),
+                                     "ex_date": ca["ex_date"], "subject": ca["subject"],
+                                     "state": "applied", "check": check.get("status"),
+                                     "applied_day": _ca._ist_date(now).isoformat(),
+                                     "ref_price": check.get("ref_price"),
+                                     "ref_day": check.get("ref_day")}
+            pos.ca_pending = pend
+            # the position IS restated and stamped now: the cash credit and the
+            # journal line below must follow whatever the evidence record does
+            # (a raise here used to lose both, and with the journal line the
+            # history re-fetch)
+            try:
+                de.amendment(pos, before, "CORPORATE_ACTION", now, portfolio=self.portfolio, details=body)
+            except Exception:                       # noqa: BLE001
+                log.exception("corporate-action evidence not recorded for %s", ticker)
+            self.portfolio.cash += float(body["cash_credit"])
+        check_text = {
+            "confirmed": (f" The price confirmed it: {check.get('quote', 0):,.2f} against "
+                          f"{check.get('ref_price', 0):,.2f} before the ex-date (row S20)."),
+            "not_decisive": (" A ratio this small cannot be told from a normal move by the price: "
+                             "applied on the company's announced ratio (row S20)."),
+            "no_reference": (" No price from before the ex-date to check it against: applied on "
+                             "the company's announced ratio (row S20)."),
+            "window_end_unpriced": (" No price to check it against in its whole window: applied on "
+                                    "the company's announced ratio (row S20)."),
+        }.get(check.get("status"), "")
+        line = {"ts": now.isoformat(), "action": "CORPORATE_ACTION_APPLIED",
+                **body, "price_check": {k: v for k, v in check.items() if not k.startswith("_")},
+                "why": (f"{ticker}: {ca['subject']} ex {ca['ex_date']} "
+                        f"(ratio {ca['ratio']:g}) — qty "
+                        f"{body['before']['qty']} → {body['after']['qty']}, "
+                        f"entry {body['before']['entry_price']:.2f} → "
+                        f"{body['after']['entry_price']:.2f}, stop/target/"
+                        f"peak ÷ {ca['ratio']:g}"
+                        + (", and the valuation target's own anchor ÷ "
+                           f"{ca['ratio']:g}" if body.get("val_target_restated")
+                           else "")
+                        + ". Nothing sold; the exit pass "
+                        f"now compares like with like (owner order 2026-10-21)." + check_text),
+                "cash_after": round(self.portfolio.cash, 2)}
+        self.portfolio.decision_journal.append(line)
+        CA_REFETCH_DUE.add(ticker)
+        return line
+
+    def _ca_expire(self, ticker, pos, window, now) -> bool:
+        """Row S20: an action held 'not moved' whose ex-date has left the
+        5-session window was not carried out: CORPORATE_ACTION_NOT_CARRIED_OUT
+        once, kept as 'expired' (Positions, the owner's audit). One that was
+        never priced is kept as 'unchecked'."""
+        pend = dict(getattr(pos, "ca_pending", None) or {})
+        done = False
+        for key, rec in pend.items():
+            if rec.get("state") not in ("waiting", "unconfirmed") or rec.get("ex_date") in window:
+                continue
+            judged = rec.get("state") == "unconfirmed"
+            pend[key] = {**rec, "state": "expired" if judged else "unchecked",
+                         "closed_at": now.isoformat()}
+            done = True
+            self.portfolio.decision_journal.append({
+                "ts": now.isoformat(),
+                "action": "CORPORATE_ACTION_NOT_CARRIED_OUT" if judged else "CORPORATE_ACTION_UNCHECKED",
+                "ticker": ticker, "key": key, "subject": rec.get("subject"),
+                "ex_date": rec.get("ex_date"), "ratio": rec.get("ratio"), "last": rec.get("last"),
+                "why": ((f"{ticker}: {rec.get('subject')} ex {rec.get('ex_date')} - the price never "
+                         f"moved by the ratio in the 5 sessions from its ex-date: not carried out, "
+                         f"never applied (row S20).") if judged else
+                        (f"{ticker}: {rec.get('subject')} ex {rec.get('ex_date')} - no price to check "
+                         f"it against in the 5 sessions from its ex-date; not applied - check the "
+                         f"holding by hand (row S20)."))})
+        if done:
+            pos.ca_pending = pend
+        return done
 
     def _journal_ca_unapplied(self, ticker: str, ca: dict, now, why: str) -> None:
         """CORPORATE_ACTION_UNAPPLIED, at most once a day per name."""
@@ -5556,11 +5811,14 @@ class TradingEngine:
             "why": why,
         })
 
-    def _absorb_corporate_actions(self, where: str) -> None:
-        """The ex-date adjuster as the first step of refresh() / scan().
-        Never raises — a fault here must not cost the exit pass."""
+    def _absorb_corporate_actions(self, where: str, quotes=None) -> None:
+        """The ex-date adjuster as the first step of refresh() / scan() - and,
+        row S20, again right after the pass's own quote fetch with those
+        quotes, so an action they confirm is applied before any exit, mark or
+        kill switch reads them. Never raises — a fault here must not cost the
+        exit pass."""
         try:
-            self.apply_corporate_actions()
+            self.apply_corporate_actions(quotes=quotes)
         except Exception:                           # noqa: BLE001
             log.exception("corporate-action adjuster failed before %s", where)
 

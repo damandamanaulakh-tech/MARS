@@ -131,6 +131,24 @@ def _decay_floor_for(pos, cfg, cache: dict) -> float:
     return cache[mode]
 
 
+def _ca_check_rows(pos) -> list:
+    """Row S20: the splits/bonuses on this holding the price check has not
+    applied - waiting for a price, held because the price did not move by the
+    ratio, ruled out, or never priced."""
+    out = []
+    for key, rec in sorted((getattr(pos, "ca_pending", None) or {}).items()):
+        if not isinstance(rec, dict) or rec.get("state") not in ("waiting", "unconfirmed",
+                                                                 "expired", "unchecked"):
+            continue
+        last = rec.get("last") or {}
+        out.append({"key": key, "state": rec["state"], "subject": rec.get("subject") or key,
+                    "ex_date": rec.get("ex_date"), "ratio": rec.get("ratio"),
+                    "ref_price": last.get("ref_price", rec.get("ref_price")),
+                    "ref_day": last.get("ref_day", rec.get("ref_day")),
+                    "quote": last.get("quote")})
+    return out
+
+
 def _target_source(pos) -> dict:
     """Where THIS position's target came from (item 19, owner order
     2026-10-21), read from its stored val_target only: the valuation base
@@ -320,6 +338,7 @@ def positions_view(
             "decay_exempt": _decay_exempt(pos),
             "target_price": target_price,
             "target_src": _target_source(pos),
+            "ca_check": _ca_check_rows(pos),
             "stop_price": stop_price,
             "to_target_pct": (target_price / ltp - 1) * 100 if ltp else 0.0,
             "to_stop_pct": (stop_price / ltp - 1) * 100 if ltp else 0.0,
@@ -893,6 +912,10 @@ def _owner_close(p, eng, ticker, price, reason, decision_of, now, expect_qty=Non
             why = str(exc)
             if why.startswith(_GONE):
                 return "already_sold", "sold by another check before this one"
+            if why.startswith("quote_stale_corporate_action"):
+                # row S20: the price shows a split/bonus the holding does not
+                # carry yet (or the reverse); the next check settles it first
+                return "split_waiting", why
             if why.startswith("quote_stale"):
                 return "no_fresh_price", why
             if why.startswith(("market_closed_at_booking", "intraday_market_closed")):
@@ -1036,6 +1059,8 @@ def _sell_one(ticker: str, typed: str, shown: str = ""):
         return RedirectResponse(f"/positions?error=already_sold&t={quote(ticker)}", status_code=303)
     if outcome == "no_fresh_price":
         return RedirectResponse(f"/positions?error=price_too_old&t={quote(ticker)}", status_code=303)
+    if outcome == "split_waiting":
+        return RedirectResponse(f"/positions?error=split_waiting&t={quote(ticker)}", status_code=303)
     if outcome == "left_open":
         return RedirectResponse(f"/positions?error=not_sold&t={quote(ticker)}&why={why[:60]}", status_code=303)
     p.decision_journal.append({
@@ -1104,6 +1129,8 @@ def _owner_sell_many(p, eng, tickers, reason, put_owner_gate):
         elif outcome == "market_closed":
             market_closed = True        # row S13: the close came at this name's booking
             left_open.append(f"{t}: market closed before it was reached")
+        elif outcome == "split_waiting":
+            left_open.append(f"{t}: split/bonus not settled yet - left open for the next check")
         else:
             left_open.append(f"{t}: {why}")
     return closed, already_sold, no_price, left_open

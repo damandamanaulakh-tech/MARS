@@ -114,6 +114,11 @@ def stop_at(position, when: datetime, cfg) -> Optional[float]:
     ev = getattr(position, "trade_evidence", None) or {}
     if not isinstance(ev, dict):
         ev = {}
+    # Row S20: while a split/bonus on this holding waits for the price to
+    # confirm it, stored closes are on an unknown basis - no judgement.
+    if any(isinstance(r, dict) and r.get("state") == "waiting"
+           for r in (getattr(position, "ca_pending", None) or {}).values()):
+        return None
     stop = getattr(position, "stop_price", 0.0)
     entry = getattr(position, "entry_price", 0.0)
     restated_after = False

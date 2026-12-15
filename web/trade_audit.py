@@ -269,6 +269,18 @@ def _hold_correction(row: dict, why: str, **detail) -> dict:
     return row
 
 
+# Row S20: the app's own price check found these actions NOT carried out (the
+# price never moved by the ratio) - the audit never restates for them.
+_NOT_CARRIED_WHY = ("the app's price check found {} not carried out: the price did not move "
+                    "by the ratio after the ex-date (row S20) - not restated; if the market "
+                    "really did it, it needs a hand fix")
+
+
+def _judged_not_carried(record: dict) -> set:
+    return {k for k, v in (record or {}).items()
+            if isinstance(v, dict) and v.get("state") in ("unconfirmed", "expired")}
+
+
 def ca_after(ca: list[dict], date_iso: str) -> list[dict]:
     """Split/bonus rows with ex-date AFTER this fill date: Upstox candles are
     back-adjusted for every one of them, so the fill's own-day price is
@@ -723,7 +735,13 @@ def audit_trade(trade, fetch_daily: Callable, fetch_minute: Callable,
         "ca_watch": watch,
     }
     edge = unsettled_dates(watch, asof)
-    if edge:
+    ev_exit = ((getattr(t, "trade_evidence", None) or {}).get("exit") or {})
+    judged = sorted(_judged_not_carried(ev_exit.get("corporate_action_check")
+                                        if isinstance(ev_exit, dict) else {})
+                    & set((restate or {}).get("keys") or []))
+    if judged:
+        _hold_correction(row, _NOT_CARRIED_WHY.format(", ".join(judged)), ca_not_carried=judged)
+    elif edge:
         _hold_correction(row, _EDGE_WHY.format(", ".join(edge)), ca_unsettled=edge)
     return row
 
@@ -829,7 +847,11 @@ def audit_position(pos, fetch_daily: Callable, fetch_minute: Callable,
     early = sorted({k for k in mine if str(k).split("|", 1)[-1] > asof[0]}
                    | {k for k in mine if k in early_keys})
     edge = unsettled_dates(watch, asof)
-    if early:
+    judged = sorted(_judged_not_carried(getattr(pos, "ca_pending", None))
+                    & set((restate or {}).get("keys") or []))
+    if judged:
+        _hold_correction(row, _NOT_CARRIED_WHY.format(", ".join(judged)), ca_not_carried=judged)
+    elif early:
         _hold_correction(row, (f"restated before its ex-date ({', '.join(early)}) by an earlier "
                                f"audit tap - the audit does not correct it; it needs a hand fix"),
                          ca_restated_early=early)
