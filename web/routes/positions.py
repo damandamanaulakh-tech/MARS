@@ -1031,7 +1031,7 @@ def _sell_one(ticker: str, typed: str, shown: str = ""):
             # open split/bonus first - as every engine pass does with its
             # quotes - so a confirmed action is applied before the booking, and
             # a price on the other basis is never used (it leaves `prices`)
-            eng._absorb_corporate_actions("owner_sale_quote", prices)
+            eng._absorb_corporate_actions("owner_sale_quote", prices, asked=[ticker])
             if ticker not in prices:
                 return RedirectResponse(f"/positions?error=split_waiting&t={quote(ticker)}",
                                         status_code=303)
@@ -1117,7 +1117,7 @@ def _owner_sell_many(p, eng, tickers, reason, put_owner_gate):
     # open split/bonus first, as a single Sell does (outside the book lock)
     had = set(prices)
     try:
-        eng._absorb_corporate_actions("owner_sale_quote", prices)
+        eng._absorb_corporate_actions("owner_sale_quote", prices, asked=list(tickers))
     except Exception:                                   # noqa: BLE001
         log.exception("corporate-action check before a bulk owner sale failed")
     held_for_split = had - set(prices)

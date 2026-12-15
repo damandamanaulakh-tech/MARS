@@ -36,7 +36,7 @@ def book(tmp_path, monkeypatch):
             return NOW
 
     monkeypatch.setattr("trading.engine.datetime", Clock)
-    monkeypatch.setattr(e, "_absorb_corporate_actions", lambda *a: None)
+    monkeypatch.setattr(e, "_absorb_corporate_actions", lambda *a, **k: None)
     monkeypatch.setattr(e, "_danger_pass", lambda *a: None)
     monkeypatch.setattr(e, "_valuation_pass", lambda *a, **k: None)
     monkeypatch.setattr("trading.signals.flows.get_flows", lambda: pd.DataFrame())

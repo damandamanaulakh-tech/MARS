@@ -27,34 +27,46 @@ A ratio the price can tell apart from a real move is applied only when an execut
 
 - **Reference.** Each holding keeps its own last executable price of each session
   (`PaperPosition.session_marks`, the latest 7 days). The reference is the last mark before the
-  ex-date, or, once the action has been seen "not moved", the last mark before today.
+  ex-date, or, once the action has been seen trading on the old basis, the last mark before today.
+  With no session mark (every holding on the day this deploys), it is the holding's last mark
+  received before 09:00 IST on the ex-date (`old_basis_mark`).
   - Never fetched history: Upstox back-adjusts its candles after an ex-date, so a real action would
     read "not moved" (the TECHM misread).
-- **Can the price tell?** `corporate_actions.decisive(ratio, k)`: |ln ratio| ≥ 2 · k · ln(1.35).
-  - `k` is the number of sessions between the reference and today.
+- **Can the price tell?** `corporate_actions.decisive(ratio)`: |ln ratio| ≥ 2 · ln(1.35).
   - ln(1.35) is the biggest normal one-session move (**ASSUMED**). No real ex-date moved more than 20%
     beyond its ratio in 737 back-adjusted ex-dates, and the worst non-action close in the 191-name
     panel is −35%.
-  - A 1:1 bonus (ratio 2) or a 1:10 split can be told from a one-session reference. A 1:2 bonus
-    (ratio 1.5) cannot.
+  - A 1:1 bonus (ratio 2) or a 1:10 split can be told. A 1:2 bonus (ratio 1.5) cannot.
+  - The test does not widen with the days since the reference (second review round: widening let an
+    open action go silent after one day with no price, while a real move past the line over a few
+    sessions is much rarer than such a gap).
 - **Which basis is the price on?** `basis_verdict`: whichever of the reference and the reference ÷
   ratio the price is nearer to, in log terms. For a 1:1 bonus the line is 29.3% below the reference.
   - A rally the wrong way is never read as the action.
   - For a decisive ratio, a normal session move never crosses the line.
+- **"Not carried out" needs trading.** One reading on the old basis can be the official close before
+  the first trade, or a halted name's last trade. The action is held as unconfirmed only after two
+  different prices on the old basis after the ex-date.
 
 What happens to a pending action at each pass:
 
 | Price check | What the app does |
 |---|---|
 | Executable quote on the new basis | Applied. That quote becomes the holding's mark. Journal CORPORATE_ACTION_APPLIED, "the price confirmed it". |
-| Executable quote on the old basis, in session | Held as **unconfirmed**. CORPORATE_ACTION_UNCONFIRMED once a day. Checked again every pass. |
-| No executable quote, or a last price equal to the reference to the paisa (no trade since: a halted name, or before its first trade) | **Waiting**. No evidence either way. |
+| A second, different executable quote on the old basis, in session | Held as **unconfirmed**. CORPORATE_ACTION_UNCONFIRMED once a day. Checked again every pass. |
+| No executable quote, a first reading on the old basis, or a last price equal to the reference to the paisa (no trade since) | **Waiting**. No evidence either way. |
 | An old-basis quote before 09:15 | No verdict (before the open the last price is yesterday's trade). |
-| Ratio the price cannot tell (not decisive), or no mark from before the ex-date | Applied on the company's announced ratio (S7), from 09:15 as before. |
-| Last session of its 5-session window, the pass's own quotes gave no evidence | Applied on the company's ratio (S7). |
-| A waiting action whose window ended (no pass at its last session) | Applied on the company's ratio, said to be late. |
-| Unconfirmed when its window ends | **Not carried out**: never applied. CORPORATE_ACTION_NOT_CARRIED_OUT once; kept as `expired`. |
-| The same ratio was applied to the holding within 10 sessions | Held as a **duplicate** (most likely a revised ex-date). Only a price that moves by the ratio again applies it; the company-ratio fallback never does. Closed as `duplicate_closed` when its window ends. |
+| Ratio the price cannot tell (not decisive), or no old-basis price at all | Applied on the company's announced ratio (S7), from 09:15 as before. |
+| End of its 5-session window (its 5th session or later), settled by the first pass that carries quotes: waiting | Applied on the company's ratio (S7); "late" once the window is behind it. |
+| … unconfirmed | **Not carried out**: never applied. CORPORATE_ACTION_NOT_CARRIED_OUT once; kept as `expired`. |
+| … duplicate | Closed as `duplicate_closed`, never applied. |
+| The same ratio was applied to the holding within 10 sessions (this build's record, or `ca_applied` from the previous build matched to the stored rows) | Held as a **duplicate** (most likely a revised ex-date). Only a price that moves by the ratio again applies it; the company-ratio fallback never does. |
+
+A call with no quotes for the holding (the scheduler's adjuster jobs, the first step of each pass, or
+a batch that asked only for other names - an intraday square-off, an owner sale) never settles an
+action at the end of its window; an empty answer from the price feed (an outage) is no evidence
+either. An open action is judged from its own record at every pass, even
+when its rows cannot be read or its window has passed.
 
 Once the price has read an action "not moved" (unconfirmed) or as a duplicate, the company-ratio
 fallback never overrules it.
@@ -85,10 +97,13 @@ Every reader keeps it out:
 - **Positions** shows each open or closed check on its row: waiting, still on the old basis, held as a
   likely revised date, not carried out, or the same action as one already applied. The "no sale uses a
   price that shows it" promise appears only while the action is open.
-- **Owner Sell** passes its own live price to the price check first, so a confirmed action is applied
-  before the booking. A refused sale says which case it is:
-  - `split_waiting`: the price shows the action, the holding does not. Applied once a live price
-    confirms it (needs the Upstox login), or on the company's ratio when its window ends.
+- **Positions and the Dashboard** value a holding whose action is open at its last price on its own
+  basis, never at a price that already shows the action (that read as a false loss and a false "stop
+  met").
+- **Owner Sell, Close all and Sector exit** pass their own live prices to the price check first, so a
+  confirmed action is applied before the booking. A refused sale says which case it is:
+  - `split_waiting`: the price shows the action, the holding does not. Applied once a live price shows
+    it (needs the Upstox login).
   - `split_old_price`: today's action is applied and the price is from before it.
 - **The trade audit** (`/trades?audit=1`) never restates a holding or a trade for an action the price
   check is still checking, took as a duplicate, or found not carried out, and names which. A trade
@@ -106,12 +121,41 @@ Every reader keeps it out:
 - Small ratios (a 1:2 bonus) and holdings with no mark from before the ex-date are applied as before,
   on the company's ratio.
 
+## Review
+
+Two independent review rounds, each with four readers, two skeptics per finding and a completeness
+check, on a frozen copy.
+
+- **Round 1** upheld 22 findings and 5 from the completeness check, among them:
+  - the verdict ignored direction (a big rally read as the action);
+  - an action ruled out was applied on the company ratio a day later;
+  - a revised ex-date applied twice;
+  - a halted name's stuck price expired a real split;
+  - the scan marked an unadjusted holding at the new price (kill switch);
+  - the duplicate check had no time bound;
+  - the owner's audit and Sell were not tied to the check;
+  - tests that depended on the calendar.
+- **Round 2** found the first fixes partly closed and one deeper fault: the allowance widened with the
+  days since the reference, so after one day with no price an open action went silent - the guard,
+  the price filter and the mark filter all stopped - and the new-basis price became its reference (a
+  false STOP_LOSS on a real split, and a false "not carried out"). Also:
+  - a late apply and the window end ran from calls with no quotes and without the duplicate check;
+  - one first reading near the old price was taken as a verdict;
+  - the deploy day had no reference;
+  - the previous build's applies were missed by the duplicate check;
+  - the screens and the bulk sales used every price;
+  - a batch carrying only another holding's quote counted as this holding's priced pass;
+  - wording and calendar-dependent tests.
+
+Every upheld finding is fixed and pinned by a test.
+
 ## Known limits (stated, not fixed here)
 
 - **Row S21 (EXR-03).** An action applied on the company's ratio without a price (a small bonus, or no
   reference) can still meet a stale undivided quote on the ex-date morning. S21 closes it.
-- **The first days after deploy.** Every holding starts with no session marks, so an action in those
-  days has no reference and is applied on the company's ratio, as before. NSE's list to 31 Mar 2027
-  holds one share action: BOSCHLTD, ratio 5, ex 23 Dec; marks exist by then.
+- **A single old-basis reading at the end of a window** (the app saw the name only once, as on a long
+  outage) is no proof of trading, so the company's ratio is applied (S7). If that price really was on
+  the old basis, row S21 keeps it out of every exit until a price on the new basis appears.
+- NSE's list to 31 Mar 2027 holds one share action: BOSCHLTD, split ratio 5, ex 23 Dec.
 - **Live LTP before a name's first trade on an ex-date** cannot be observed from a session (it needs
   the login token). A stale price equal to the reference is no evidence; one that differs is judged.

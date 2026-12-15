@@ -58,9 +58,12 @@ def eng(tmp_path):
     return TradingEngine(cfg, p)
 
 
-def _run(eng, act, quotes=None, now=AT_10, today=TODAY):
+def _run(eng, act, quotes=None, now=AT_10, today=TODAY, asked=None):
     acts = act if isinstance(act, list) else [act]
-    return eng.apply_corporate_actions(today=today, actions_for=lambda s: acts, now=now, quotes=quotes)
+    if asked is None and isinstance(quotes, qe.QuoteBatch) and not quotes:
+        asked = list(eng.portfolio.positions)    # the pass asked for every holding
+    return eng.apply_corporate_actions(today=today, actions_for=lambda s: acts, now=now,
+                                       quotes=quotes, asked=asked)
 
 
 def _journal(eng, action):
@@ -764,3 +767,22 @@ def test_an_action_the_previous_build_applied_counts_for_the_duplicate_check(eng
     day = _at(WED)
     assert _run(eng, rows, now=day, today=WED) == []
     assert pos.qty == 200 and pos.ca_pending["BLSE|2026-12-16"]["state"] == "duplicate"
+
+
+
+def test_a_batch_for_other_names_settles_nothing_for_this_one(eng):
+    """Completeness check, round 2: a batch that carries only another
+    holding's quote (an intraday square-off, an owner sale) is no evidence
+    about this holding at the end of its window."""
+    pos = _pos()
+    act = _act(ratio=50.0, kind="split", subject="Fv Split Rs.50 To Re.1")
+    pos.ca_pending = {KEY: {"state": "waiting", "ratio": 50.0, "ex_date": EX, "subject": act["subject"],
+                            "kind": "split", "symbol": "BLSE"}}
+    eng.portfolio.positions = {pos.ticker: pos}
+    last = date(2026, 12, 21)
+    other = _quotes(100.0, _at(last), ticker="XXX.NS")
+    assert _run(eng, act, other, now=_at(last), today=last, asked=["XXX.NS"]) == []
+    assert pos.qty == 100 and pos.ca_pending[KEY]["state"] == "waiting"
+    # the call that asked for BLSE and got nothing settles it on the company ratio
+    applied = _run(eng, act, qe.QuoteBatch({}), now=_at(last), today=last, asked=["BLSE.NS"])
+    assert len(applied) == 1 and pos.qty == 5000

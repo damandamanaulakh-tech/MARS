@@ -311,7 +311,7 @@ def test_active_batch_cannot_relabel_protective_exit_of_preexisting_normal_entry
         px = pos.stop_price * .99
         prices = qe.QuoteBatch({pos.ticker: px}, evidence={
             pos.ticker: qe.make(px, "upstox", exit_at, provider_at=exit_at)})
-        monkeypatch.setattr(engine, "_absorb_corporate_actions", lambda *a: None)
+        monkeypatch.setattr(engine, "_absorb_corporate_actions", lambda *a, **k: None)
         monkeypatch.setattr(engine, "_danger_pass", lambda *a: None)
         monkeypatch.setattr(engine, "_valuation_pass", lambda *a, **k: None)
         monkeypatch.setattr("trading.engine.fetch_daily", lambda *a, **k: {})

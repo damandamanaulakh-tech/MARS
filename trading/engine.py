@@ -662,7 +662,9 @@ class TradingEngine:
                 held_px = {}
             # row S20: the price check sees these exact quotes (with their
             # evidence) before the kill switch marks the book on them
-            self._absorb_corporate_actions("scan_quotes", held_px)
+            if held_px:
+                # an empty answer (an outage) is no evidence about any holding
+                self._absorb_corporate_actions("scan_quotes", held_px, asked=held_now)
         # kept as a QuoteBatch (review of 15 Dec): its evidence lets
         # _freshest_marks drop a non-executable 1-minute candle, as refresh does
         held_px = qe.select(held_px or {}, lambda t, value: pm.positive_price(value) is not None)
@@ -1986,7 +1988,8 @@ class TradingEngine:
                 prices, quote_error = {}, type(exc).__name__
                 log.warning("Intraday deadline quote lookup failed: %s", quote_error)
             if prices:
-                self._absorb_corporate_actions("intraday_close_quotes", prices)   # row S20
+                self._absorb_corporate_actions("intraday_close_quotes", prices,
+                                               asked=list(targets))           # row S20
         closed = []
         for ticker, pos in targets.items():
             if p.positions.get(ticker) is not pos:
@@ -2071,7 +2074,7 @@ class TradingEngine:
         if prices:
             # row S20: the price check sees these exact quotes before the stop
             # sweep, the marks and the kill switch read them
-            self._absorb_corporate_actions("refresh_quotes", prices)
+            self._absorb_corporate_actions("refresh_quotes", prices, asked=tickers)
             # every quote was on the other basis than its holding: not an outage
             ca_emptied = not prices
         if not prices:
@@ -5487,7 +5490,7 @@ class TradingEngine:
                         failed[0] if failed else missing[0] if missing else "Ocean selection or per-scan work limit")
 
     def apply_corporate_actions(self, today=None, actions_for=None, now=None,
-                                quotes=None) -> list:
+                                quotes=None, asked=None) -> list:
         """OWNER ORDER 2026-10-21 ("Yes — adjust held positions on the
         ex-date"), the BLSE lesson: a 10 → 5 split on a held name halved
         the quote, nothing adjusted the position, the −5% stop fired and a
@@ -5595,9 +5598,14 @@ class TradingEngine:
                                     f"({pos.qty} × {ca['ratio']:g}) — not applied; settle the "
                                     f"holding by hand (cash in lieu).")
                                 continue
+                            # this call priced THIS holding: it carries quotes and
+                            # asked for this name (review of 15 Dec, round 2: a
+                            # batch for other names is no evidence about this one)
+                            priced = quotes is not None and (
+                                ticker in quotes if asked is None else ticker in asked)
                             verdict, check = self._ca_price_check(
                                 pos, ca, quote, today_iso, window, key in timed, now,
-                                priced_pass=quotes is not None, rows=acts or [])
+                                priced_pass=priced, rows=acts or [])
                             changed = changed or check.pop("_changed", False)
                             if verdict != "apply":
                                 continue
@@ -5914,7 +5922,7 @@ class TradingEngine:
             "why": why,
         })
 
-    def _absorb_corporate_actions(self, where: str, quotes=None) -> None:
+    def _absorb_corporate_actions(self, where: str, quotes=None, asked=None) -> None:
         """The ex-date adjuster as the first step of refresh() / scan() - and,
         row S20, again right after the pass's own quote fetch with those
         quotes, so an action they confirm is applied before any exit, mark or
@@ -5922,7 +5930,7 @@ class TradingEngine:
         its holding is taken out of the pass (_drop_ca_conflicts). Never
         raises — a fault here must not cost the exit pass."""
         try:
-            self.apply_corporate_actions(quotes=quotes)
+            self.apply_corporate_actions(quotes=quotes, asked=asked)
         except Exception:                           # noqa: BLE001
             log.exception("corporate-action adjuster failed before %s", where)
         if quotes is not None:
