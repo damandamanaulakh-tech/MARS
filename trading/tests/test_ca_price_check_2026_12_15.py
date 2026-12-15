@@ -259,6 +259,10 @@ def test_a_waiting_action_never_priced_in_its_window_is_applied_on_the_company_r
     eng.portfolio.positions = {pos.ticker: pos}
     pos.ca_pending = {KEY: {"state": "waiting", "ratio": 2.0, "ex_date": EX, "subject": "Bonus 1:1",
                             "kind": "bonus", "symbol": "BLSE", "ref_price": 320.0, "ref_day": "2026-12-14"}}
+    # a mark taken after the ex-date's open while the action was open: the
+    # conflict filter kept it on the old basis, so it is divided, not dropped
+    pos.last_mark = {"price": 320.0, "source": "quote_response",
+                     "received_at": "2026-12-18T05:00:00+00:00", "asof": None, "provider_time": None}
     later = date(2026, 12, 22)
     applied = _run(eng, [], today=later, now=datetime(2026, 12, 22, 5, 0))
     assert len(applied) == 1 and pos.qty == 200 and pos.entry_price == 160.0
@@ -266,6 +270,7 @@ def test_a_waiting_action_never_priced_in_its_window_is_applied_on_the_company_r
     assert applied[0]["price_check"]["late"] is True
     assert "after its 5-session window ended" in applied[0]["why"]
     assert pos.ca_pending[KEY]["state"] == "applied" and KEY in pos.ca_applied
+    assert pos.last_mark["price"] == 160.0
     assert _run(eng, [], today=later, now=datetime(2026, 12, 22, 5, 30)) == []   # once
 
 
@@ -593,3 +598,26 @@ def test_the_confirmed_line_names_the_reference_day(eng):
     eng.portfolio.positions = {pos.ticker: pos}
     applied = _run(eng, _act(), _quotes(161.0))
     assert "on 2026-12-14, the last price on the old basis" in applied[0]["why"]
+
+
+def test_apply_replaces_the_record_and_never_changes_the_published_one():
+    pos = _pos()
+    rec = {"state": "waiting", "ratio": 2.0, "ex_date": EX, "subject": "Bonus 1:1"}
+    pos.ca_pending = {KEY: rec}
+    ca.apply_to_position(pos, _act())
+    assert rec["state"] == "waiting"                      # the object a save may be reading
+    assert pos.ca_pending[KEY]["state"] == "applied" and pos.ca_pending[KEY] is not rec
+
+
+def test_the_booking_guard_reads_the_booking_day_not_the_real_clock(eng):
+    """Review of 15 Dec: the guard read datetime.utcnow(), so its day was the
+    real one whatever the booking's time."""
+    pos = _pos(qty=200, entry_price=160.0, stop_price=152.0, target_price=192.0, peak_price=165.0)
+    pos.ca_applied = ["BLSE|2027-01-05"]
+    pos.ca_pending = {"BLSE|2027-01-05": {"state": "applied", "check": "confirmed", "ratio": 2.0,
+                                          "ex_date": "2027-01-05", "applied_day": "2027-01-05",
+                                          "ref_price": 320.0, "ref_day": "2027-01-04"}}
+    eng.portfolio.positions = {pos.ticker: pos}
+    with pytest.raises(ValueError, match="^quote_stale_corporate_action:applied_today$"):
+        eng._close(pos.ticker, 320.0, "TAKE_PROFIT", datetime(2027, 1, 5, 4, 30))
+    assert eng.portfolio.trades == []
