@@ -14,6 +14,26 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **16 DEC 02:53 IST (read first; supersedes the 7-8 Dec bullets for "what is live"). MAIN = `eaa8f37` = S22, LIVE
+  02:53 IST (`/healthz build_commit`, save confirmed 02:53:09, write_error None, pending 0, book_doc 13.44 MiB of 16).**
+  Shipped 8-16 Dec, each on the owner's word after all 12 checks + clean health: X2 #251, X8 #252, S5 #253, S12 #254,
+  S13 #255, S35 #256, S36 #257, S6 #258 (BLSE relabelled CORPORATE_ACTION_RESTATED), S20 #259 (split/bonus applied only
+  when the price moved by the ratio where it can tell, else on the company ratio - CA-01/EXR-02), S21 #260 (an action
+  applied on the company ratio holds the pre-ex price out of every exit until a new-basis price - EXR-03), S22 #261
+  (EXR-04, owner chose "Also rewrite stored history": `trading/history_basis.py` puts a held stock's stored days on one
+  share basis from the app's own same-day evidence - pre-ex copy taken by the 08:50 job, old_marks on the S20 record,
+  the doc's `basis` stamp - read side in `engine.refresh` and every store write via `scheduler._history_basis_normalizer`;
+  where it cannot tell only score/trail/danger pause). S22's deploy record is committed on local/s23 (f648357), not yet
+  in main - it ships with the next row's PR. **Next rows wait for the owner's word** (queue: S23-S29, S30, S31, ...).
+  **LESSONS (S20-S22):** (1) every money-path row got TWO independent review workflows (3 lenses x 2 skeptics + a
+  critic); the second round still found a high fault each time - do not ship after one round. (2) a critic's findings
+  have no skeptics: reproduce each on the old and new builds before fixing (its scratch scripts are reusable). (3) a
+  mutation that is not caught is either a weak test (fix the test so it reaches the guard - a stub that rejects kwargs
+  made one test pass vacuously) or dead code (remove it) - never accept it. (4) Workflow agents die on the owner's
+  5-hour limit: `Workflow({scriptPath, resumeFromRunId})` after the reset serves finished agents from cache. (5) the
+  stop hook flags pre-squash commits after a merge: reset the local branch to the remote, never push them. (6) the
+  re-fetch / top-up now read a stored doc STRICTLY (`db.load_history_doc(t, strict=True)`): a test that fakes
+  `db.is_connected` must fake the read too. Book doc 13.44 MiB of 16 - watch it (S51 lever list below).
 - **7 DEC NIGHT (read first; supersedes the 3 Dec bullet below for "what is live"). FOUR PRs MERGED ON THE OWNER'S
   WORDS, each only after ALL 12 CI checks passed:** #246 (S33 + S34 + Z14, the 222 ceiling removed) 18:34 IST ->
   live `07031b8` 18:36 · #247 S11 (rotation rehearses the buy before it sells, EXR-10) 19:45 -> live `c009740` 19:46 ·
