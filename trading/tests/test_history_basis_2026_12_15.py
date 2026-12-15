@@ -422,3 +422,54 @@ def test_a_stamp_is_evidence_on_the_read_side():
     out = hb.classify(clean, [a])
     assert not out.changed and out.actions[0]["state"] == "consistent"
     assert out.paused(hb.WINDOW_MOMENTUM) == {"score": None, "danger": None}
+
+
+# ------------------------------------------- mutation-check additions ---
+def test_the_step_into_the_ex_date_carries_its_own_real_move():
+    """The first post-split day also moved +15% for real: the step is no
+    longer within the seam band, and only the midpoint test reads it."""
+    clean = _clean()
+    moved = clean.copy()
+    post = moved.index >= pd.Timestamp(T)
+    moved.loc[post, ["Open", "High", "Low", "Close"]] *= 1.15
+    out = hb.classify(_raw(moved, 2.0), [_act(2.0)])
+    assert out.actions[0]["state"] == "restated" and _err(out.frame, moved) < 1e-5
+
+
+def test_a_stored_day_matching_neither_price_is_a_conflict():
+    """A revised print (x1.3) on one copied day: not the copy's basis, not one
+    ratio off it - the day is undecided for that reason, not merely unseen."""
+    clean = _clean()
+    raw = _raw(clean, 1.1)
+    copy = _copy(raw, depth=520)
+    odd = raw.copy()
+    i = len(odd[odd.index < pd.Timestamp(T)]) - 3
+    odd.iloc[i, :4] *= 1.3
+    out = hb.classify(odd, [_act(1.1, [hb.Ref("copy", copy)])])
+    assert out.actions[0]["reason"] == "evidence_conflict" and out.unknown.sum() == 1
+
+
+def test_a_seamless_history_with_no_post_split_day_yet_pauses_nothing():
+    """Applied this morning, no post-split day stored yet, no evidence: one
+    seamless stretch is consistent whatever its basis - nothing paused."""
+    clean = _clean()
+    before = _raw(clean, 2.0)[clean.index < pd.Timestamp(T)]
+    out = hb.classify(before, [_act(2.0)])
+    assert out.actions[0]["state"] == "consistent" and not out.changed
+    assert out.paused(hb.WINDOW_MOMENTUM) == {"score": None, "danger": None}
+
+
+def test_unknown_days_of_an_action_with_no_record_never_pause_through_another():
+    """Two actions: one held across (paused, unknown days far back) and one
+    from a row only (bought after it, unknown days recent). The recent days
+    must not pause the danger layer under the first action's reason."""
+    clean = _clean()
+    t_old, t_new = clean.index[-150].strftime("%Y-%m-%d"), T    # old days 150+ sessions back
+    pre_old = np.flatnonzero(clean.index < pd.Timestamp(t_old))
+    raw = _raw(clean, 1.1, before=t_new)
+    raw = _raw(raw, 1.1, rows=pre_old)
+    held_across = hb.Action("BLSE|" + t_old, t_old, 1.1)               # no evidence, held
+    row_only = hb.Action(KEY, t_new, 1.1, hold_if_unknown=False)       # bought after it
+    out = hb.classify(raw, [held_across, row_only])
+    assert out.paused(hb.WINDOW_MOMENTUM)["danger"] is None
+    assert out.paused(hb.WINDOW_MOMENTUM)["score"] is not None

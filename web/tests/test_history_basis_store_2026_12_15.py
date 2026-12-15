@@ -244,3 +244,15 @@ def test_a_paused_score_never_shows_an_older_number(clean_basis):
     p.decision_journal = [older, {"ts": "2026-12-15T05:00:00", "action": "HOLD", "ticker": pos.ticker,
                                   "current_score": None, "score_paused": "history_basis"}]
     assert 'data-marker="decay"' not in _owner().get("/positions").text
+
+
+def test_a_store_line_is_journaled_only_when_the_write_landed(clean_basis):
+    p, pos = clean_basis
+    p.decision_journal = []
+    lines = [{"action": "PRE_EX_HISTORY_COPIED", "ticker": "BLSE.NS"},
+             {"action": "HISTORY_BASIS_STORED", "ticker": "BLSE.NS"}]
+    scheduler._journal_basis_lines(p, list(lines), landed=False)
+    assert [x["action"] for x in p.decision_journal] == ["PRE_EX_HISTORY_COPIED"]
+    p.decision_journal = []
+    scheduler._journal_basis_lines(p, list(lines), landed=True)
+    assert [x["action"] for x in p.decision_journal] == ["PRE_EX_HISTORY_COPIED", "HISTORY_BASIS_STORED"]
