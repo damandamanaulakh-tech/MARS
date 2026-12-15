@@ -294,9 +294,24 @@ def _exit_time_ist(trade):
     return dt.astimezone(IST) if dt else None
 
 
+# Row S6 (owner "OK", 14 Dec 2026): the reason a trade reads once your audit
+# tap restated it for a split/bonus; the reason it was SOLD under is kept on
+# the trade as `reason_before`, and that is the rule this check judges.
+RESTATED = "CORPORATE_ACTION_RESTATED"
+
+
 def check_trade(trade) -> dict:
     """One closed trade -> {verdict, rule, why, notes[]} from its own record."""
-    reason = str(getattr(trade, "reason", "") or "")
+    label = str(getattr(trade, "reason", "") or "")
+    reason = label
+    relabel_note = ""
+    if label == RESTATED:
+        # the sale was made under the booked reason; the label only says the
+        # trade was restated afterwards - it is no exit rule of its own
+        reason = str(getattr(trade, "reason_before", "") or "")
+        relabel_note = (f"Relabelled {RESTATED} after your audit tap restated it for a "
+                        f"split/bonus; it was sold as {reason or 'an unrecorded reason'}, "
+                        f"and that rule is the one checked here.")
     gate = gate_for(reason)
     ev = getattr(trade, "trade_evidence", None) or {}
     ex = ev.get("exit") if isinstance(ev, dict) else None
@@ -305,6 +320,8 @@ def check_trade(trade) -> dict:
     fill = (ex or {}).get("fill") or {}
     notes: list[str] = []
 
+    if relabel_note:
+        notes.append(relabel_note)
     amends = _amendments(ev if isinstance(ev, dict) else {})
     level_moves = [a for a in amends if a["moved"]]
     for a in level_moves:
@@ -345,8 +362,16 @@ def check_trade(trade) -> dict:
                          f"judged (more than {STALE_QUOTE_S // 60} minutes is flagged; ASSUMED).")
             stale_quote = True
 
+    if label == RESTATED and not reason:
+        return {"reason": label, "booked_reason": "", "rule": "unknown", "notes": notes,
+                "level_moves": level_moves, "gate": None, "stop": _f(prot.get("stop")),
+                "target": _f(prot.get("target")), "raw_price": _f(fill.get("raw_price")),
+                "verdict": CHECK,
+                "why": "Restated for a split/bonus, and the reason it was sold under was "
+                       "not kept - the rule cannot be named from the record."}
     rule = RULE_WORDS.get(gate or "", reason or "unknown")
-    base = {"reason": reason, "rule": rule, "notes": notes, "level_moves": level_moves,
+    base = {"reason": label, "booked_reason": reason, "rule": rule, "notes": notes,
+            "level_moves": level_moves,
             "gate": gate, "stop": _f(prot.get("stop")), "target": _f(prot.get("target")),
             "raw_price": _f(fill.get("raw_price"))}
 

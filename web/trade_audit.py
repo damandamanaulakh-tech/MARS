@@ -43,6 +43,12 @@ OLD_ISIN = "OLD_ISIN"
 NOT_CHECKED = "NOT_CHECKED"
 FLAGGED = {OUT_OF_RANGE, CA_UNADJUSTED, OLD_ISIN}
 
+# Row S6 (owner "OK", 14 Dec 2026): a closed trade the audit restates for a
+# split/bonus reads this reason; the booked one is kept as `reason_before`.
+from trading.measured_kelly import CORPORATE_ACTION_RESTATED as RESTATED  # noqa: E402
+# the one-time start-up step's journal action for a trade restated before S6
+RELABEL_ACTION = "TRADE_REASON_RELABELED"
+
 # Tolerance around the day's low-high: the engine's own 5 bps slippage plus
 # 0.5% ASSUMED (a fill a few ticks past the printed extreme is not a fault).
 SLIPPAGE_BPS_DEFAULT = 5
@@ -693,7 +699,8 @@ def audit_trade(trade, fetch_daily: Callable, fetch_minute: Callable,
     needs_record = bool(buy.get("needs_ca_record") or sell.get("needs_ca_record"))
     row = {
         "id": trade_id(t), "kind": "closed", "ticker": t.ticker, "qty": t.qty,
-        "reason": t.reason, "mode": getattr(t, "mode", "") or "",
+        "reason": t.reason, "reason_before": getattr(t, "reason_before", "") or "",
+        "mode": getattr(t, "mode", "") or "",
         "ca_applied_before": sorted(applied),
         "buy": buy, "sell": sell,
         "flags": flags, "flagged": bool(flags),
@@ -1434,6 +1441,203 @@ def shift_baselines(portfolio, delta: float, now: datetime) -> dict:
     return moved
 
 
+def _restated_lines(journal_lines) -> list:
+    """TRADE_PRICE_CORRECTED lines of closed trades restated for a split/bonus,
+    each once (the in-RAM journal and the archive can hold the same line)."""
+    out, seen = [], set()
+    for e in journal_lines or []:
+        if not isinstance(e, dict) or e.get("action") != "TRADE_PRICE_CORRECTED":
+            continue
+        if e.get("kind") != "closed" or not e.get("corporate_action") or not e.get("id"):
+            continue
+        if e.get("reason_after"):
+            continue                        # restated by this build: relabelled by the tap itself
+        # not _id: a line saved to the archive comes back without it
+        key = (e.get("ts"), e.get("id"), e.get("new_id"))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(e)
+    return out
+
+
+def restate_key(t) -> str:
+    """A closed trade's id without its reason: stable across the relabel (the
+    restatement had already moved its quantity)."""
+    return trade_id(t).rpartition("|")[0]
+
+
+def _relabelled_id(rid: str) -> str:
+    """The same trade id once its reason reads CORPORATE_ACTION_RESTATED (the
+    reason is the id's last part)."""
+    head, _, _old = str(rid).rpartition("|")
+    return f"{head}|{RESTATED}" if head else str(rid)
+
+
+def relabel_restated_trades(portfolio, journal_lines, relabel_archived: Optional[Callable],
+                            now: Optional[datetime] = None) -> dict:
+    """Row S6 one-time start-up step: every closed trade the owner's audit tap
+    restated for a split/bonus BEFORE S6 (BLSE: STOP_LOSS at +1.86% once
+    restated) reads CORPORATE_ACTION_RESTATED, its booked reason kept as
+    `reason_before`. The trades are found ONLY from the journal's
+    TRADE_PRICE_CORRECTED lines (kind closed, with a corporate action) - never
+    from ca_applied, which a holding that absorbed a split while held also
+    carries, and whose exit is a real one.
+
+    No price, quantity, P&L or cash moves. `journal_lines` = the in-RAM
+    journal plus the archived lines; `relabel_archived(id)` relabels a
+    Mongo-archived row (db.relabel_archived_trade). Returns
+    {"lines", "relabelled", "already", "missing", "failed", "live_changed"};
+    `failed` non-empty = retry at the next start-up. Caller holds the book
+    and saves it when `live_changed`."""
+    now = now or datetime.utcnow()
+    out = {"lines": 0, "relabelled": [], "already": [], "missing": [], "failed": [],
+           "live_changed": False, "live": []}
+    lines = _restated_lines(journal_lines)
+    out["lines"] = len(lines)
+    # trades an earlier start-up already journaled as relabelled (its archive
+    # write lands at once; its journal line only with the book save after it)
+    journaled = set()
+    for e in journal_lines or []:
+        if not isinstance(e, dict):
+            continue
+        if e.get("action") == RELABEL_ACTION or (
+                e.get("action") == "TRADE_PRICE_CORRECTED" and e.get("reason_after") == RESTATED):
+            # a relabel line, or this build's own tap (which journals its relabel)
+            journaled.update(str(x) for x in (e.get("id"), e.get("new_id")) if x)
+    for e in lines:
+        rid, nid = str(e.get("id")), str(e.get("new_id") or e.get("id"))
+        ids = list(dict.fromkeys([nid, rid, _relabelled_id(nid), _relabelled_id(rid)]))
+        label = {"id": rid, "ticker": e.get("ticker", ""), "ts": e.get("ts", "")}
+        t = None
+        if e.get("where") != "archive":
+            t = next((x for x in portfolio.trades if trade_id(x) in ids), None)
+        if t is not None:
+            if t.reason == RESTATED:
+                out["already"].append(label)
+                out["live"].append({"key": restate_key(t), "reason_before": t.reason_before})
+                continue
+            old_id = trade_id(t)
+            booked = str(t.reason or "")
+            out["live"].append({"key": restate_key(t), "reason_before": booked})
+            t.reason, t.reason_before = RESTATED, booked
+            new_id = trade_id(t)
+            out["live_changed"] = True
+            where = "book"
+        else:
+            if relabel_archived is None:
+                out["failed"].append({**label, "why": "archived row: no database"})
+                continue
+            got, err = None, None
+            keys = ([rid, nid] if e.get("where") == "archive" else [nid, rid])
+            for key in list(dict.fromkeys(keys + [_relabelled_id(nid)])):
+                try:
+                    got = relabel_archived(key)
+                except Exception as exc:        # noqa: BLE001 - retried next start-up
+                    err = f"{type(exc).__name__}: {exc}"[:160]
+                    break
+                if got and got.get("state") != "missing":
+                    old_id = new_id = key
+                    break
+            if err is not None:
+                out["failed"].append({**label, "why": err})
+                continue
+            if not got or got.get("state") == "missing":
+                # not in the book nor the archive (an owner-removed history row)
+                out["missing"].append(label)
+                continue
+            booked = str(got.get("reason_before") or "")
+            where = "archive"
+            if got.get("state") == "already":
+                out["already"].append(label)
+                if old_id in journaled:
+                    continue
+                # relabelled in the archive by an earlier start-up whose book
+                # save (and so its journal line) never landed: journal it now
+                label = {**label, "late": True}
+            journaled.add(old_id)
+        if not label.get("late"):
+            out["relabelled"].append({**label, "where": where, "reason_before": booked})
+        else:
+            out["journaled_late"] = out.get("journaled_late", []) + [label]
+        portfolio.decision_journal.append({
+            "ts": now.isoformat(), "action": RELABEL_ACTION, "id": old_id, "new_id": new_id,
+            "ticker": e.get("ticker", ""), "where": where, "reason_before": booked,
+            "reason_after": RESTATED, "corporate_action": e.get("corporate_action"),
+            **({"journaled_late": True} if label.get("late") else {}),
+            "restated_at": e.get("ts", ""), "source": "row S6, one-time start-up step",
+            "why": (f"Your audit tap of {str(e.get('ts', ''))[:10]} restated this trade for "
+                    f"{'; '.join(e.get('corporate_action') or [])} after it was sold: its exit "
+                    f"({booked or 'unknown'}) was booked on figures not adjusted for the "
+                    f"action. It now reads {RESTATED} (row S6), so the stop-loss statistics "
+                    f"and the measured-Kelly sample leave it out. No price, quantity, P&L or "
+                    f"cash changed."),
+        })
+    out["live"] = list({x["key"]: x for x in out["live"]}.values())   # one per trade
+    return out
+
+
+def _reapply_wanted(live: list) -> dict:
+    return {str(x.get("key")): str(x.get("reason_before") or "") for x in live or []
+            if isinstance(x, dict) and x.get("key") and x.get("reason_before")}
+
+
+def _needs(t, want: dict) -> str:
+    """'relabel' when a recorded trade reads its booked reason again, 'restore'
+    when it kept the label but lost the booked reason, '' otherwise. A trade
+    with the same key and any OTHER reason is a different trade (a half sold
+    by the danger layer at the same moment) and is left alone."""
+    booked = want.get(restate_key(t))
+    if not booked:
+        return ""
+    if t.reason == booked:
+        return "relabel"
+    if t.reason == RESTATED and not (getattr(t, "reason_before", "") or ""):
+        return "restore"
+    return ""
+
+
+def reapply_relabels(portfolio, live: list, now: Optional[datetime] = None) -> list:
+    """Row S6 review (critic C1): a book saved over by an older build after a
+    failed deploy loses a live relabel while the marker stays stored. `live`
+    = the marker's record of the live trades it relabelled ({key,
+    reason_before}). A trade that reads its booked reason again is relabelled
+    again; one that kept the label but lost the booked reason (an older build
+    drops the field it does not know) gets it back. Each is journaled
+    (TRADE_REASON_RELABELED, reapplied). Returns the keys changed. No price,
+    quantity, P&L or cash moves."""
+    now = now or datetime.utcnow()
+    want = _reapply_wanted(live)
+    done = []
+    for t in portfolio.trades:
+        what = _needs(t, want)
+        if not what:
+            continue
+        k = restate_key(t)
+        old_id = trade_id(t)
+        booked = want[k]
+        t.reason, t.reason_before = RESTATED, booked
+        done.append(k)
+        portfolio.decision_journal.append({
+            "ts": now.isoformat(), "action": RELABEL_ACTION, "id": old_id,
+            "new_id": trade_id(t), "ticker": t.ticker, "where": "book",
+            "reason_before": booked, "reason_after": RESTATED, "reapplied": what,
+            "source": "row S6, start-up check",
+            "why": ((f"This trade was relabelled {RESTATED} by the row S6 start-up step, but the "
+                     f"saved book read {booked} again (a copy saved by an older build). It is "
+                     f"relabelled again.") if what == "relabel" else
+                    (f"This trade reads {RESTATED}, but the saved book had lost the reason it was "
+                     f"sold under (a copy saved by an older build). It is restored: {booked}.")
+                    ) + " No price, quantity, P&L or cash changed.",
+        })
+    return done
+
+
+def needs_reapply(portfolio, live: list) -> bool:
+    want = _reapply_wanted(live)
+    return any(_needs(t, want) for t in portfolio.trades)
+
+
 def apply_corrections(portfolio, result: dict, ids: list, cfg=None, side: str = "",
                       force: bool = False, update_archived: Optional[Callable] = None,
                       now: Optional[datetime] = None) -> dict:
@@ -1456,8 +1660,9 @@ def apply_corrections(portfolio, result: dict, ids: list, cfg=None, side: str = 
     pos_by_id = {position_id(p): p for p in portfolio.positions.values()}
     corrected_before = set()
     for e in portfolio.decision_journal or []:
-        if e.get("action") == "TRADE_PRICE_CORRECTED":
-            # a restated trade's id moves with its qty: both ids count
+        if e.get("action") in ("TRADE_PRICE_CORRECTED", RELABEL_ACTION):
+            # a restated trade's id moves with its qty (and, since row S6,
+            # with its relabelled reason): both ids count
             corrected_before.update(x for x in (e.get("id"), e.get("new_id")) if x)
     for rid in dict.fromkeys(ids):          # a repeated id in one POST counts once
         r = find_row(result, rid)
@@ -1622,17 +1827,28 @@ def apply_corrections(portfolio, result: dict, ids: list, cfg=None, side: str = 
         delta_cash = corr["net"] - float(old_net)
         fields = {"entry_price": new_entry, "exit_price": new_exit, "qty": new_qty,
                   "gross_pnl": corr["gross"], "costs": corr["costs"], "net_pnl": corr["net"]}
+        booked_reason = ""
         if rs:
             prior = (getattr(t, "ca_applied", None) if t is not None
                      else r.get("ca_applied_before")) or []
             fields["ca_applied"] = sorted(set(prior) | set(rs.get("keys") or []))
+            # row S6: the exit was booked on figures not adjusted for the
+            # action - the trade now reads CORPORATE_ACTION_RESTATED and keeps
+            # the booked reason
+            cur = str((t.reason if t is not None else r.get("reason")) or "")
+            kept = str((getattr(t, "reason_before", "") if t is not None
+                        else r.get("reason_before")) or "")
+            booked_reason = kept if cur == RESTATED else cur
+            fields["reason"] = RESTATED
+            fields["reason_before"] = booked_reason
         new_id = rid
         if t is not None:
             t.entry_price, t.exit_price, t.qty = new_entry, new_exit, new_qty
             t.gross_pnl, t.costs, t.net_pnl = corr["gross"], corr["costs"], corr["net"]
             if rs:
                 t.ca_applied = fields["ca_applied"]
-            new_id = trade_id(t)            # qty × ratio moves a live trade's id
+                t.reason, t.reason_before = RESTATED, booked_reason
+            new_id = trade_id(t)            # qty × ratio (and the reason) move a live trade's id
             where = "book"
         else:
             ok = bool(update_archived(rid, fields)) if update_archived else False
@@ -1652,6 +1868,7 @@ def apply_corrections(portfolio, result: dict, ids: list, cfg=None, side: str = 
                       "net": round(corr["net"], 2), "qty": new_qty},
             "corporate_action": (rs["actions"] if rs else None),
             "ratio": (rs["ratio"] if rs else None),
+            **({"reason_before": booked_reason, "reason_after": RESTATED} if rs else {}),
             "fractional_share_cost_returned": round(frac_cash, 2),
             "sources": {"buy": buy.get("real_source", "") if buy else "",
                         "sell": sell.get("real_source", "") if sell else "",
@@ -1668,7 +1885,9 @@ def apply_corrections(portfolio, result: dict, ids: list, cfg=None, side: str = 
             "why": ((f"Owner restated the trade for {'; '.join(rs['actions'])}: sell kept as "
                      f"booked, buy on the post-action basis (entry ÷ {rs['ratio']:g}, qty × "
                      f"{rs['ratio']:g}); gross/costs/net recomputed with trade_costs; cash moved "
-                     f"by (new net − old net).") if rs else
+                     f"by (new net − old net). The exit reason now reads {RESTATED} (booked as "
+                     f"{booked_reason or 'unknown'}), so the strategy statistics leave it "
+                     f"out.") if rs else
                     ("Owner corrected the fills to the real Upstox candle prices at the fill "
                      "minutes (± 5 bps slippage, the engine's own fill rule); gross/costs/net "
                      "recomputed with trade_costs; cash moved by (new net − old net).")),

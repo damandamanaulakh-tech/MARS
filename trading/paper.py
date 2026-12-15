@@ -186,6 +186,11 @@ class ClosedTrade:
     intraday_close: dict = field(default_factory=dict)
     trade_evidence: dict = field(default_factory=dict)
     cost_evidence: dict = field(default_factory=dict)
+    # Row S6 (owner "OK", 14 Dec 2026): a trade the owner's audit tap restated
+    # for a split/bonus reads reason CORPORATE_ACTION_RESTATED; the reason it
+    # was booked under (STOP_LOSS for BLSE, sold on the unadjusted price) is
+    # kept here. Blank on every other trade.
+    reason_before: str = ""
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -202,6 +207,7 @@ class ClosedTrade:
         d.setdefault("entry_notes", "")
         d.setdefault("tags", [])
         d["ca_applied"] = list(d.get("ca_applied") or [])
+        d["reason_before"] = str(d.get("reason_before") or "")
         d["trade_evidence"] = (dict(d["trade_evidence"])
                                if isinstance(d.get("trade_evidence"), dict) else {})
         d["intraday_close"] = (dict(d["intraday_close"])

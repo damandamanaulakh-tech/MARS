@@ -302,6 +302,18 @@ def start_if_enabled() -> None:
                        run_date=startup_catchup_run_date(ist, _td(seconds=300)),
                        id="valuation_catchup")
 
+    if daily:
+        # Row S6 (owner "OK", 14 Dec 2026): trades the audit restated for a
+        # split/bonus before S6 read CORPORATE_ACTION_RESTATED. One time,
+        # after the boot catch-up's start; it reads the archived journal, so
+        # it never runs inside start-up (a slow start-up fails the health
+        # check). Not a catch-up: SB_DISABLE_CATCHUP does not switch it off.
+        from datetime import timedelta as _td
+        _SCHED.add_job(restated_reason_relabel, "date",
+                       run_date=startup_catchup_run_date(
+                           ist, _td(seconds=RESTATED_RELABEL_DELAY_S)),
+                       id="restated_reason_relabel")
+
     if os.environ.get("SB_SCHEDULER_NO_START") == "1":
         # TEST-ONLY (2026-10-22). The web test suite boots the app, and the
         # app used to START this scheduler inside the test process: a CI run
@@ -1459,6 +1471,155 @@ def _valuation_precompute_job() -> None:
     if not is_trading_day():
         return
     run_valuation_precompute("16:50")
+
+
+# Row S6 one-time start-up step (see restated_reason_relabel).
+RESTATED_RELABEL_MARKER = "restated_reason_2026_12_15"
+# the live trades the step relabelled, kept beside the marker: a book an older
+# build saves over after a failed deploy is checked against it at every
+# start-up (review of 15 Dec, critic C1)
+RESTATED_RELABEL_LIVE = "restated_reason_2026_12_15_live"
+RESTATED_RELABEL_DELAY_S = 240        # after the boot catch-up (120 s) has begun
+RESTATED_RELABEL_RETRY_S = 900        # could not finish: try again in 15 minutes
+RESTATED_RELABEL_TRIES = 8            # ... up to 2 hours; then at the next start-up
+
+
+def _journal_spill_lines(p) -> list:
+    """The journal lines waiting in the local overflow file (an archive write
+    that was refused), read-only. Raises when the file cannot be read."""
+    import json as _json
+    import os as _os
+    from . import state
+    path = state._overflow_path(p)
+    if not _os.path.exists(path):
+        return []
+    out = []
+    with open(path) as fh:
+        for line in fh:
+            if line.strip():
+                out.append(_json.loads(line))
+    return out
+
+
+def _retry_restated_relabel(attempt: int) -> bool:
+    if attempt >= RESTATED_RELABEL_TRIES or _SCHED is None:
+        return False
+    from datetime import timedelta as _td
+    from pytz import timezone
+    _SCHED.add_job(restated_reason_relabel, "date", kwargs={"attempt": attempt + 1},
+                   run_date=startup_catchup_run_date(
+                       timezone("Asia/Kolkata"), _td(seconds=RESTATED_RELABEL_RETRY_S)),
+                   id="restated_reason_relabel", replace_existing=True)
+    return True
+
+
+def restated_reason_relabel(attempt: int = 1) -> dict:
+    """Row S6 (owner "OK", 14 Dec 2026): every closed trade the owner's audit
+    tap restated for a split/bonus before S6 reads CORPORATE_ACTION_RESTATED,
+    its booked reason kept (web/trade_audit.relabel_restated_trades). ONE
+    TIME: the marker is stored only when the book in memory is the durable
+    one, the in-memory journal, the overflow file and the WHOLE archived
+    journal were read, every relabel landed and the book save (if the book
+    changed) was confirmed. Otherwise it tries again in 15 minutes (8 tries)
+    and at the next start-up. The journal is read in the order RAM, overflow
+    file, archive, so a line a save moves out of RAM meanwhile is still in
+    the first copy. No price, quantity, P&L or cash moves."""
+    from datetime import datetime as _dt
+
+    from trading.engine import _CA_LOCK
+    from trading.modes import MODE_LOCK_WAIT_S, ModeBusy, holding_mode_lock
+
+    from . import db, state, trade_audit
+
+    def again(status: str, **extra) -> dict:
+        retried = _retry_restated_relabel(attempt)
+        log.warning("row S6 relabel not finished (%s, try %d)%s", status, attempt,
+                    " - tried again in 15 minutes" if retried else " - tried again at the next start-up")
+        return {"status": status, "attempt": attempt, "retry": retried, **extra}
+
+    if not db.is_connected():
+        return again("no_database")
+    marks = db.load_settings(doc_id="migrations")
+    if marks.get(RESTATED_RELABEL_MARKER):
+        return _recheck_restated_relabel(list(marks.get(RESTATED_RELABEL_LIVE) or []), again)
+    p = state.portfolio()
+    if not getattr(p, "_durable_book_loaded", False) or db.recovered_pending():
+        # a fallback book holds none of the live trades: every line would read
+        # "not found" and the marker would be stored for nothing
+        return again("book_not_durable")
+    ram = list(p.decision_journal or [])
+    try:
+        spill = _journal_spill_lines(p)
+        archived = db.find_journal_archive_lines(
+            ("TRADE_PRICE_CORRECTED", trade_audit.RELABEL_ACTION))
+    except Exception as exc:                            # noqa: BLE001
+        return again("journal_unread", error=type(exc).__name__)
+    try:
+        with trade_audit.APPLY_LOCK:
+            with holding_mode_lock(timeout=MODE_LOCK_WAIT_S), _CA_LOCK:
+                out = trade_audit.relabel_restated_trades(
+                    p, ram + spill + list(archived), db.relabel_archived_trade,
+                    now=_dt.utcnow())
+                # always a confirmed save before the marker: a retry after a
+                # refused save finds its own unsaved relabels as "already"
+                saved = bool(p.save())
+    except ModeBusy:
+        return again("busy")
+    if out["failed"] or not saved:
+        return again("incomplete", **out)
+    db.save_settings({RESTATED_RELABEL_MARKER: True, RESTATED_RELABEL_LIVE: out["live"]},
+                     doc_id="migrations")
+    log.info("row S6 relabel: %d relabelled, %d already, %d not found (of %d lines)",
+             len(out["relabelled"]), len(out["already"]), len(out["missing"]), out["lines"])
+    return {"status": "done", **out}
+
+
+def _recheck_restated_relabel(live: list, again) -> dict:
+    """Every later start-up, cheap (no archive read; the book is locked only
+    when something needs it):
+    - a live trade the step relabelled that reads its booked reason again, or
+      lost the booked reason (a book saved over by an older build after a
+      failed deploy), is relabelled again / gets it back;
+    - a restatement an older build journaled meanwhile (in memory or the
+      overflow file, without reason_after) is relabelled like the first run.
+    Newly relabelled live trades join the record kept beside the marker."""
+    from datetime import datetime as _dt
+
+    from trading.engine import _CA_LOCK
+    from trading.modes import MODE_LOCK_WAIT_S, ModeBusy, holding_mode_lock
+
+    from . import db, state, trade_audit
+    p = state.portfolio()
+    if not getattr(p, "_durable_book_loaded", False) or db.recovered_pending():
+        return again("book_not_durable")
+    try:
+        lines = list(p.decision_journal or []) + _journal_spill_lines(p)
+    except Exception as exc:                            # noqa: BLE001
+        return again("journal_unread", error=type(exc).__name__)
+    pending = [e for e in trade_audit._restated_lines(lines)]
+    if not trade_audit.needs_reapply(p, live) and not pending:
+        return {"status": "done_before"}
+    try:
+        with trade_audit.APPLY_LOCK:
+            with holding_mode_lock(timeout=MODE_LOCK_WAIT_S), _CA_LOCK:
+                now = _dt.utcnow()
+                done = trade_audit.reapply_relabels(p, live, now=now)
+                out = trade_audit.relabel_restated_trades(p, lines, db.relabel_archived_trade, now=now)
+                changed = bool(done or out["relabelled"] or out.get("journaled_late"))
+                saved = bool(p.save()) if changed else True
+    except ModeBusy:
+        return again("busy")
+    if not saved or out["failed"]:
+        return again("reapply_unsaved" if not saved else "incomplete", reapplied=done, **out)
+    known = {str(x.get("key")) for x in live if isinstance(x, dict)}
+    grown = live + [x for x in out["live"] if x["key"] not in known and x.get("reason_before")]
+    if len(grown) != len(live):
+        db.save_settings({RESTATED_RELABEL_LIVE: grown}, doc_id="migrations")
+    if changed:
+        log.warning("row S6 relabel at start-up: %d re-applied, %d newly relabelled",
+                    len(done), len(out["relabelled"]))
+        return {"status": "reapplied", "reapplied": done, **out}
+    return {"status": "done_before"}
 
 
 def valuation_catchup_if_stale(where: str = "catchup", now_ist=None) -> bool:

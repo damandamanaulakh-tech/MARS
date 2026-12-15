@@ -85,6 +85,14 @@ STRATEGY_REASONS = frozenset({
 # "DANGER_EXIT_HALF (ATR Shock + Close Low ...)".
 STRATEGY_PREFIXES = ("DANGER",)
 
+# Row S6 (owner "OK", 14 Dec 2026): the reason a closed trade reads once the
+# owner's audit tap restated it for a split/bonus between buy and sell. The
+# exit was booked on figures not adjusted for the action (BLSE: a STOP_LOSS
+# that fired on the halved price, +1.86% once restated), so the owner's row
+# leaves every such trade out of the strategy statistics.
+# The booked reason is kept on the trade as `reason_before`.
+CORPORATE_ACTION_RESTATED = "CORPORATE_ACTION_RESTATED"
+
 # Exit reasons that are NOT a verdict on the trade, with the reason why.
 EXCLUDED_REASONS = {
     "SQUARE_OFF": "intraday tag square-off, not a strategy exit",
@@ -95,6 +103,9 @@ EXCLUDED_REASONS = {
     "KILL_SWITCH": "portfolio halt — one decision, not a per-name verdict",
     "DRAWDOWN_LADDER": "portfolio crash brake — same",
     "RETAG_EXITS": "mode retag, not a market outcome",
+    CORPORATE_ACTION_RESTATED: ("restated for a split/bonus by your audit tap after the "
+                                "sale - the exit was booked on figures not adjusted "
+                                "for it, so it is no verdict on the trade"),
 }
 
 
