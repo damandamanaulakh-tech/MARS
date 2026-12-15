@@ -798,6 +798,8 @@ def test_a_stamp_raw_again_and_a_later_rebase_are_both_applied():
     out, counts = hb.stamp_merge(stored, stamp, download)
     assert counts["rebase"] == pytest.approx(0.2, rel=1e-3)
     assert _err(out, truth) < 1e-4
+    # the stamped rows are taken from the download (divided), not kept as stored
+    assert counts["kept"] == 0 and counts["divided"] == int(pre_a.sum())
 
 
 def test_a_correct_download_over_a_partly_restated_doc_changes_no_correct_row():

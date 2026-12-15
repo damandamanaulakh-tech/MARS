@@ -421,9 +421,22 @@ def test_a_doc_that_cannot_be_read_or_checked_is_never_replaced_unstamped(clean_
 
     def bad(*a):
         raise ValueError("bug")
+    monkeypatch.setattr("trading.history_store.download_ticker_history",
+                        lambda b, k, years=1, today=None: raw)
+    reached = []
+
+    def bad_after(*a):
+        reached.append(1)
+        bad()
     summ = top_up_history(_Broker(raw), {"BLSE.NS": "K"}, load_doc=store.get, save_doc=saved.append,
-                          today=date(2026, 12, 15), fresh_within_days=0, normalize=bad)
+                          today=date(2026, 12, 15), fresh_within_days=0, normalize=bad_after)
+    assert reached == [1]                           # the check really ran and raised
     assert summ["failed"] == 1 and saved == []
+    # an unstamped doc whose check raises still saves as before
+    plain = {"BLSE.NS": df_to_records("BLSE.NS", clean.iloc[:-1])}
+    summ = top_up_history(_Broker(raw), {"BLSE.NS": "K"}, load_doc=plain.get, save_doc=saved.append,
+                          today=date(2026, 12, 15), fresh_within_days=0, normalize=bad_after)
+    assert summ["ok"] == 1 and len(saved) == 1
 
 
 def test_the_store_line_says_put_back_for_an_action_not_carried_out():

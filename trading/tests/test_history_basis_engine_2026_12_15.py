@@ -468,11 +468,14 @@ def test_old_unknown_days_pause_the_stock_as_a_target_but_not_as_a_peer(eng, mon
         d.strftime("%Y-%m-%d"): [float(raw.loc[d, "Close"]), "raw"] for d in pre[-30:]}}}}
     eng.portfolio.positions = {pos.ticker: pos}
     _wire(monkeypatch, eng, {pos.ticker: raw}, {pos.ticker: last})
+    from trading import danger
+    ext_seen = {}
+    monkeypatch.setattr(danger, "externals_for", lambda held, history, now: ext_seen.update(history) or {})
     seen = _capture_frames(monkeypatch, eng)
     eng.refresh()
     assert seen["danger"][pos.ticker] is None
-    assert seen["peer"][pos.ticker] is not None
-    peer = seen["peer"][pos.ticker]
+    assert ext_seen[pos.ticker] is not None         # what the peer readings really received
+    peer = ext_seen[pos.ticker]
     assert float(peer["Close"].iloc[-2]) == pytest.approx(float(clean["Close"].iloc[-2]), rel=1e-4)
 
 
