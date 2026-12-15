@@ -388,3 +388,31 @@ def test_the_undecided_line_names_only_what_is_paused(eng, monkeypatch):
     eng.refresh()
     und, = _acts(eng, "HISTORY_BASIS_UNDECIDED")
     assert und["paused"] == ["score"] and "the danger alarms run" in und["why"]
+
+
+def test_a_rebase_for_an_action_not_carried_out_is_put_back_and_said_so(eng, monkeypatch):
+    """rule-2 / engine-3: the bonus expired (not carried out) but Upstox
+    re-based the older days anyway: the checks read them multiplied back by
+    the ratio, and the journal says 'put back on the old share price'."""
+    from trading import history_basis as hb
+    clean = _clean()
+    old_all = clean * 2.0
+    old_all["Volume"] = clean["Volume"]
+    last = float(old_all["Close"].iloc[-1])
+    rebased = old_all.copy()
+    pre = rebased.index < pd.Timestamp(T)
+    rebased.loc[pre, ["Open", "High", "Low", "Close"]] /= 2.0
+    pos = _pos(last, stop_price=last * 0.5, peak_price=last)
+    pos.ca_applied = []
+    pos.ca_pending = {KEY: {"state": "expired", "ratio": 2.0, "ex_date": T}}
+    cp, _ = hb.update_copy(None, pos.ticker, T, 2.0, old_all[pre])
+    eng.portfolio.history_basis = {"copies": {KEY: cp}}
+    eng.portfolio.positions = {pos.ticker: pos}
+    _wire(monkeypatch, eng, {pos.ticker: rebased}, {pos.ticker: last})
+    seen = _capture_frames(monkeypatch, eng)
+    eng.refresh()
+    read = seen["danger"][pos.ticker]
+    assert np.allclose(read["Close"].to_numpy(), old_all["Close"].to_numpy(), rtol=1e-4)
+    line, = _acts(eng, "HISTORY_BASIS_RESTATED")
+    assert line["carried"] is False and "put back on the old share price" in line["why"]
+    assert not _acts(eng, "DANGER_EXIT_HALF", "SELL_PARTIAL")

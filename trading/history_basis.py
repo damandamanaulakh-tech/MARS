@@ -115,7 +115,9 @@ class Action:
     hold_if_unknown: bool = True    # False: an unknown day pauses nothing (no record to judge by)
 
     def __post_init__(self):
-        self.boundary = self.boundary or self.ex_date
+        # an action not carried out is anchored at its ex-date: the days from
+        # it on traded as they are and never change (review of 15 Dec)
+        self.boundary = (self.boundary or self.ex_date) if self.carried else self.ex_date
 
 
 @dataclass
@@ -212,8 +214,7 @@ def _one(frame, a: Action, divisor: np.ndarray, days: np.ndarray, cross_seam: bo
     lr = math.log(r)
     close = frame["Close"].to_numpy(dtype=float)
     n = len(close)
-    anchor_day = a.boundary if a.carried else a.ex_date
-    post = days >= anchor_day
+    post = days >= a.boundary
     region = ~post
     info = {"key": a.key, "ex_date": a.ex_date, "boundary": a.boundary, "ratio": r,
             "carried": a.carried, "state": "none", "reason": None, "undecided": False,

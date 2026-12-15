@@ -656,3 +656,27 @@ def test_a_stamped_doc_follows_a_later_rebase():
     out, counts = hb.stamp_merge(clean, stamp, rebased)
     assert counts["kept"] == 0 and counts["rebase"] == pytest.approx(0.2, rel=1e-3)
     assert _err(out, rebased) < 1e-5
+
+
+def test_an_action_not_carried_out_is_always_anchored_at_its_ex_date():
+    """Whatever boundary a caller passes, a not-carried action's days from its
+    ex-date on are the anchor (rule-2, review of 15 Dec)."""
+    a = hb.Action("X|2026-12-14", "2026-12-14", 2.0, boundary="2026-12-17", carried=False)
+    assert a.boundary == "2026-12-14"
+    assert hb.Action("X|2026-12-14", "2026-12-14", 2.0, boundary="2026-12-17").boundary == "2026-12-17"
+
+
+def test_a_small_ratio_copy_leaves_out_new_days_once_an_early_rebase_is_seen():
+    """A 1:10 bonus (too small for a step): the first copy is raw; the next
+    read shows every overlapping day re-based early. The days it adds have no
+    evidence of their own, so they are left out, never labelled raw."""
+    idx = pd.bdate_range(end="2026-12-10", periods=12)
+    c = 100.0 * np.exp(np.cumsum(np.full(12, 0.002)))
+    frame = pd.DataFrame({"Open": c, "High": c, "Low": c, "Close": c, "Volume": 1e6}, index=idx)
+    cp, ev = hb.update_copy(None, "X.NS", "2026-12-14", 1.1, frame.iloc[:10])
+    assert ev == ["copied"] and len(cp["closes"]) == 10
+    rebased = frame / 1.1
+    cp2, ev2 = hb.update_copy(cp, "X.NS", "2026-12-14", 1.1, rebased)
+    assert "adjusted_early" in ev2
+    assert len(cp2["closes"]) == 10                           # the 2 new days are left out
+    assert all(v[1] == "raw" for v in cp2["closes"].values())  # first values kept
