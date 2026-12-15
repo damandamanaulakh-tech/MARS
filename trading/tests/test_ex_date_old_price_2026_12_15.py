@@ -85,18 +85,31 @@ def test_a_halted_name_is_still_held_the_next_morning(eng):
     assert ca.price_conflict(pos, 905.0, "2027-01-20") == "unproven"     # no time lift
 
 
-def test_no_reference_takes_the_last_mark_received_before_the_pre_open(eng):
+def test_with_no_session_mark_the_last_mark_received_before_the_pre_open_is_the_reference(eng):
     pos = _pos()
     pos.session_marks = {}
     pos.last_mark = {"price": 905.0, "source": "quote_response",
                      "received_at": "2026-12-14T10:00:00+00:00", "asof": None, "provider_time": None}
     eng.portfolio.positions = {pos.ticker: pos}
-    applied = _run(eng, _act())                             # 1:1 bonus, no session mark
-    assert applied[0]["price_check"]["status"] == "no_reference" and pos.qty == 600
+    applied = _run(eng, _act(**BONUS_1_2))                  # 1:2 bonus, no session mark
+    assert applied[0]["price_check"]["status"] == "not_decisive" and pos.qty == 450
     rec = pos.ca_pending[KEY]
     assert rec["ref_price"] == 905.0 and rec["ref_day"] == "2026-12-14"
     assert ca.price_conflict(pos, 905.0, EX) == "unproven"
-    assert ca.price_conflict(pos, 452.0, EX) is None
+    assert ca.price_conflict(pos, 600.0, EX) is None
+
+
+def test_with_no_old_basis_price_at_all_nothing_is_held(eng):
+    """The stated limit: no session mark and no mark received before 09:00 IST
+    on the ex-date - the company's ratio is applied and no price can be told."""
+    pos = _pos()
+    pos.session_marks = {}
+    pos.last_mark = {"price": 905.0, "source": "quote_response",
+                     "received_at": "2026-12-15T03:40:00+00:00", "asof": None, "provider_time": None}
+    eng.portfolio.positions = {pos.ticker: pos}
+    applied = _run(eng, _act(**BONUS_1_2))
+    assert applied[0]["price_check"]["status"] == "not_decisive" and pos.qty == 450
+    assert ca.price_conflict(pos, 905.0, EX) is None
 
 
 def test_the_freshest_old_basis_price_is_the_reference(eng):
@@ -107,9 +120,10 @@ def test_the_freshest_old_basis_price_is_the_reference(eng):
     pos.last_mark = {"price": 905.0, "source": "quote_response",
                      "received_at": "2026-12-14T10:00:00+00:00", "asof": None, "provider_time": None}
     eng.portfolio.positions = {pos.ticker: pos}
-    applied = _run(eng, _act())
+    applied = _run(eng, _act(**BONUS_1_2))
     assert applied[0]["price_check"]["status"] == "not_decisive"
-    assert pos.ca_pending[KEY]["ref_price"] == 905.0
+    assert applied[0]["price_check"]["ref_price"] == 860.0          # what the check read
+    assert pos.ca_pending[KEY]["ref_price"] == 905.0                # the freshest old price
 
 
 def test_a_mark_from_the_pre_open_is_not_an_old_basis_price():

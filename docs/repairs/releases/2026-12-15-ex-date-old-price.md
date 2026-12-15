@@ -19,10 +19,9 @@ about ratio times too high:
 Row S20 closed this for every action the price can tell: the action is applied only when a price
 shows it, so an old price never meets restated levels. It stays open where S20 applies the
 company's ratio without a price (S7): a ratio too small for the price to tell (a 1:2 bonus, ratio
-1.5: 14.9% of share actions since 2021), a reference two or more sessions old, or a holding with no
-reference at all (every holding on the day S20 deploys). Reproduced on the S20 code: 300 @ 880,
-target 1,056, 1:2 bonus → 450 @ 586.67, target 704; the stale 905 → TAKE_PROFIT, and the booking
-guard let it through.
+1.5: 14.9% of share actions since 2021), or the end of an action's window with no price that showed
+trading. Reproduced on the S20 code: 300 @ 880, target 1,056, 1:2 bonus → 450 @ 586.67, target 704;
+the stale 905 → TAKE_PROFIT, and the booking guard let it through.
 
 ## Change
 
