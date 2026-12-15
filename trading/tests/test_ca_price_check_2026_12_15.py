@@ -187,15 +187,39 @@ def test_a_never_priced_action_is_applied_on_its_last_window_session(eng):
     eng.portfolio.positions = {pos.ticker: pos}
     last = date(2026, 12, 21)                    # 15, 16, 17, 18, 21: EX is the oldest
     assert ca.recent_sessions(last)[-1] == EX
-    # 10 is decisive over its few sessions; with no quote at all it waits ...
-    act = _act(ratio=10.0, kind="split", subject="Fv Split Rs.10 To Re.1")
+    # 50 stays decisive over all five sessions; with no quote at all it waits ...
+    act = _act(ratio=50.0, kind="split", subject="Fv Split Rs.50 To Re.1")
     pos.session_marks = {"2026-12-14": 320.0}
-    assert _run(eng, act, today=date(2026, 12, 16), now=datetime(2026, 12, 16, 5, 0)) == []
-    assert pos.ca_pending[KEY]["state"] == "waiting"
+    assert ca.decisive(50.0, ca.sessions_between("2026-12-14", "2026-12-21"))
+    for day in (16, 17, 18):
+        assert _run(eng, act, today=date(2026, 12, day), now=datetime(2026, 12, day, 5, 0)) == []
+        assert pos.ca_pending[KEY]["state"] == "waiting" and pos.qty == 100
     # ... and on its last session in the window the company's ratio is applied
     applied = _run(eng, act, today=last, now=datetime(2026, 12, 21, 5, 0))
-    assert len(applied) == 1 and pos.qty == 1000
-    assert applied[0]["price_check"]["status"] in ("window_end_unpriced", "not_decisive")
+    assert len(applied) == 1 and pos.qty == 5000
+    assert applied[0]["price_check"]["status"] == "window_end_unpriced"
+    assert "whole window" in applied[0]["why"]
+
+
+def test_a_held_action_is_judged_next_session_against_the_last_old_basis_price(eng):
+    """Once judged 'not moved', the reference rolls to the last price taken on
+    the old basis: the allowance stays one session wide, so a 1:1 bonus the
+    market did not carry out is not applied on the company ratio the next day
+    just because two sessions now separate it from the pre-ex price."""
+    pos = _pos()
+    eng.portfolio.positions = {pos.ticker: pos}
+    assert _run(eng, _act(), _quotes(318.0)) == []
+    assert pos.session_marks[EX] == 318.0
+    nxt = datetime(2026, 12, 16, 4, 30)
+    assert _run(eng, _act(), _quotes(317.0, nxt), now=nxt, today=date(2026, 12, 16)) == []
+    rec = pos.ca_pending[KEY]
+    assert pos.qty == 100 and rec["state"] == "unconfirmed"
+    assert rec["last"]["ref_day"] == EX and rec["last"]["sessions"] == 1
+    # the day after, a price that halved from that mark still applies it
+    nxt2 = datetime(2026, 12, 17, 4, 30)
+    applied = _run(eng, _act(), _quotes(158.0, nxt2), now=nxt2, today=date(2026, 12, 17))
+    assert len(applied) == 1 and pos.qty == 200
+    assert applied[0]["price_check"]["status"] == "confirmed"
 
 
 def test_a_held_action_leaving_its_window_is_named_not_carried_out_once(eng):
