@@ -89,21 +89,30 @@ def test_history_upstox_already_adjusted_is_never_divided_twice():
 
 def test_a_rebased_year_merged_over_old_days_leaves_no_step():
     """The opposite mixture: the 1-year top-up merged an adjusted window over
-    raw older days, a step about a year back."""
+    raw older days, a step about a year back. The copy repairs it; without
+    evidence the stretch behind the step is undecided and the score pauses -
+    a step deep in the old days is never taken as a seam to divide across
+    (review of 15 Dec: a real crash of that size was divided away)."""
     clean = _clean()
     pre = np.flatnonzero(clean.index < pd.Timestamp(T))
     mixed = _raw(clean, 2.0, rows=pre[:-250])
-    for refs in ([], [hb.Ref("copy", _copy(_raw(clean, 2.0)))]):
-        out = hb.classify(mixed, [_act(2.0, refs)])
-        assert _err(out.frame, clean) < 1e-5 and out.actions[0]["restated"] == len(pre) - 250
+    out = hb.classify(mixed, [_act(2.0, [hb.Ref("copy", _copy(_raw(clean, 2.0), depth=520))])])
+    assert _err(out.frame, clean) < 1e-5 and out.actions[0]["restated"] == len(pre) - 250
+    out = hb.classify(mixed, [_act(2.0)])
+    assert out.actions[0]["state"] == "undecided" and not out.changed
+    assert out.paused(hb.WINDOW_MOMENTUM) == {"score": "no_evidence", "danger": None}
 
 
 def test_an_upstox_patch_of_raw_days_inside_an_adjusted_stretch():
-    """DHARAN (r 2, ex 2025-04-04): three raw days inside adjusted ones."""
+    """DHARAN (r 2, ex 2025-04-04): three raw days inside adjusted ones. The
+    copy restates exactly those three; with no evidence they pause."""
     clean = _clean()
     pre = np.flatnonzero(clean.index < pd.Timestamp(T))
-    out = hb.classify(_raw(clean, 2.0, rows=pre[-30:-27]), [_act(2.0)])
+    patched = _raw(clean, 2.0, rows=pre[-30:-27])
+    out = hb.classify(patched, [_act(2.0, [hb.Ref("copy", _copy(_raw(clean, 2.0)))])])
     assert out.actions[0]["restated"] == 3 and _err(out.frame, clean) < 1e-5
+    out = hb.classify(patched, [_act(2.0)])
+    assert out.actions[0]["state"] == "undecided" and out.paused(hb.WINDOW_MOMENTUM)["danger"]
 
 
 def test_a_copy_taken_after_an_early_rebase_is_never_divided_twice():
@@ -206,7 +215,10 @@ def test_old_days_said_raw_that_run_straight_into_the_days_after_the_ex_date():
     raw_all["Volume"] = clean["Volume"]
     out = hb.classify(raw_all, [_act(2.0, [hb.Ref("copy", _copy(raw_all))])])
     assert not out.changed
-    assert out.actions[0]["reason"] == "boundary_inconsistent"
+    assert out.actions[0]["reason"] == "not_seen_at_open"
+    # without the day-before close the step itself says the same
+    out = hb.classify(raw_all, [_act(2.0, [hb.Ref("copy", dict(list(_copy(raw_all).items())[:-1]))])])
+    assert not out.changed and out.actions[0]["reason"] == "boundary_inconsistent"
 
 
 def test_an_undecided_day_outside_the_danger_window_pauses_the_score_only():
@@ -295,12 +307,19 @@ def test_actions_from_the_s20_records():
 
 
 def test_a_late_confirmed_action_draws_its_boundary_on_the_day_it_was_applied():
+    """Only when the record shows trading on the old basis after the ex-date
+    (S20 'unconfirmed'); an action the app applied late because it was down
+    keeps the ex-date (review of 15 Dec: the stretch in between paused for
+    nothing)."""
     pos = _pos()
     pos.ca_applied = [KEY]
     pos.ca_pending = {KEY: {"state": "applied", "ratio": 2.0, "ex_date": T, "check": "confirmed",
-                            "applied_day": "2026-12-16"}}
+                            "applied_day": "2026-12-16", "first_unconfirmed": "2026-12-14T04:00:00"}}
     a, = hb.actions_for_position(pos, [], {})
     assert a.boundary == "2026-12-16"
+    pos.ca_pending[KEY].pop("first_unconfirmed")
+    a, = hb.actions_for_position(pos, [], {})
+    assert a.boundary == T
 
 
 @pytest.mark.parametrize("rec,expect", [
@@ -403,7 +422,7 @@ def test_stamp_merge_keeps_rows_already_on_the_new_basis():
     out, counts = hb.stamp_merge(clean, stamp, raw_download)
     assert _err(out, clean) < 1e-5 and counts["divided"] == int((clean.index < pd.Timestamp(T)).sum())
     same, counts = hb.stamp_merge(clean, stamp, clean.copy())
-    assert counts == {"divided": 0, "kept": 0} and _err(same, clean) < 1e-9
+    assert (counts["divided"], counts["kept"]) == (0, 0) and _err(same, clean) < 1e-9
     odd = clean.copy()
     odd.iloc[5, :4] *= 1.3                         # a revised print: matches neither
     kept, counts = hb.stamp_merge(clean, stamp, odd)

@@ -163,7 +163,7 @@ def _history_basis_rows(p, pos) -> list:
     """Row S22: what the app did with this holding's stored price history
     across a split/bonus - restated with the company's ratio, or paused
     because the share basis of some stored days cannot be told."""
-    from trading.history_basis import REASON_TEXT
+    from trading.history_basis import REASON_TEXT, paused_text
     out = []
     states = ((getattr(p, "history_basis", None) or {}).get("state") or {})
     for key, rec in sorted(states.items()):
@@ -171,10 +171,13 @@ def _history_basis_rows(p, pos) -> list:
             continue
         if rec.get("state") not in ("restated", "undecided"):
             continue
+        paused = list(rec.get("paused") or [])
         out.append({"key": key, "state": rec["state"], "ex_date": rec.get("ex_date"),
                     "ratio": rec.get("ratio"), "bars": rec.get("bars"),
                     "first": rec.get("first"), "last": rec.get("last"),
-                    "paused": list(rec.get("paused") or []),
+                    "paused": paused, "paused_text": paused_text(paused),
+                    "carried": rec.get("carried", True) is not False,
+                    "stored": bool(rec.get("stored")),
                     "since": str(rec.get("since") or "")[:10],
                     "reason": REASON_TEXT.get(rec.get("reason"), rec.get("reason") or "")})
     return out

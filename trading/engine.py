@@ -3384,16 +3384,21 @@ class TradingEngine:
                 "actions": acts}
 
     def _note_history_basis(self, report: dict, now: datetime) -> None:
-        """Journal the state changes (RESTATED once, UNDECIDED when it starts
-        and once an IST day while it lasts, DECIDED when it lifts) and keep
-        the state on the book for the Positions page. The guard lives on the
-        book, not in the journal (the XR-060 lesson: the journal is trimmed)."""
+        """Journal the state changes (RESTATED once; UNDECIDED when it starts
+        and once an IST day while something is paused; DECIDED when it lifts)
+        and keep the state on the book for the Positions page. The guard lives
+        on the book, not in the journal (the XR-060 lesson: the journal is
+        trimmed). Records are MERGED (review of 15 Dec): a holding missing
+        from one pass keeps its record; only holdings no longer held drop."""
         from . import history_basis as hb, corporate_actions as _ca
         today = _ca._ist_date(now).isoformat()
+        oldest = (_ca._ist_date(now) - timedelta(days=800)).isoformat()
+        held = set(self.portfolio.positions)
         with self.portfolio._lock:
             hbs = dict(getattr(self.portfolio, "history_basis", None) or {})
-            states = dict(hbs.get("state") or {})
-            new_states: dict = {}
+            states = {k: v for k, v in (hbs.get("state") or {}).items()
+                      if isinstance(v, dict) and v.get("ticker") in held
+                      and str(v.get("ex_date") or "") >= oldest}
             lines = []
             for t, rep in report.items():
                 paused = [c for c, v in (rep.get("paused") or {}).items() if v]
@@ -3404,47 +3409,55 @@ class TradingEngine:
                         st = "undecided"
                     elif a.get("restated"):
                         st = "restated"
-                    elif prev.get("state") in ("undecided", "restated") and a.get("state") != "none":
+                    elif prev.get("state") == "undecided" and a.get("state") != "none":
                         st = "decided"
                     else:
+                        continue                 # nothing new: a stored restatement stays as it was
+                    carried = bool(a.get("carried", True))
+                    subject = f"{t}: the split/bonus of {a.get('ex_date')} (ratio {a.get('ratio'):g})"
+                    if prev.get("state") == "undecided" and st != "undecided":
+                        lines.append({"action": "HISTORY_BASIS_DECIDED", "ticker": t, "key": k,
+                                      "why": (f"{subject}: the stored history is on one share basis "
+                                              f"again; the score and danger checks run again (row S22).")})
+                    if st == "decided":
+                        states.pop(k, None)
                         continue
-                    rec = {"ticker": t, "state": st, "reason": a.get("reason"),
+                    rec = {"ticker": t, "state": st, "reason": a.get("reason"), "carried": carried,
                            "ex_date": a.get("ex_date"), "ratio": a.get("ratio"),
                            "bars": a.get("restated"), "first": a.get("first"), "last": a.get("last"),
                            "paused": paused if st == "undecided" else [],
+                           "stored": False,
                            "since": prev.get("since") if prev.get("state") == st else now.isoformat(),
                            "journaled_day": prev.get("journaled_day")}
-                    subject = f"{t}: the split/bonus of {a.get('ex_date')} (ratio {a.get('ratio'):g})"
                     if st == "restated" and prev.get("state") != "restated":
+                        if carried:
+                            what = (f"{a.get('restated')} stored days from {a.get('first')} to "
+                                    f"{a.get('last')} were still on the old share price; the score and "
+                                    f"danger checks read them divided by {a.get('ratio'):g}, the "
+                                    f"company's ratio (owner rule S7), so they compare like with like")
+                        else:
+                            what = (f"the split/bonus was not carried out, but {a.get('restated')} stored "
+                                    f"days from {a.get('first')} to {a.get('last')} had been re-based; "
+                                    f"the score and danger checks read them put back on the old share "
+                                    f"price (x {a.get('ratio'):g})")
                         lines.append({"action": "HISTORY_BASIS_RESTATED", "ticker": t, "key": k,
                                       "ratio": a.get("ratio"), "ex_date": a.get("ex_date"),
-                                      "bars": a.get("restated"), "first": a.get("first"),
+                                      "carried": carried, "bars": a.get("restated"), "first": a.get("first"),
                                       "last": a.get("last"), "evidence": a.get("evidence"),
                                       "where": "exit_pass",
-                                      "why": (f"{subject}: {a.get('restated')} stored days from "
-                                              f"{a.get('first')} to {a.get('last')} were still on the old "
-                                              f"share price; the score and danger checks read them divided "
-                                              f"by {a.get('ratio'):g}, the company's ratio (owner rule S7), "
-                                              f"so they compare like with like. Nothing sold (row S22).")})
-                    if st == "undecided" and (prev.get("state") != "undecided" or prev.get("journaled_day") != today):
+                                      "why": f"{subject}: {what}. Nothing sold (row S22)."})
+                    starts = st == "undecided" and prev.get("state") != "undecided"
+                    if st == "undecided" and (starts or (paused and prev.get("journaled_day") != today)):
                         rec["journaled_day"] = today
                         lines.append({"action": "HISTORY_BASIS_UNDECIDED", "ticker": t, "key": k,
                                       "reason": a.get("reason"), "paused": paused,
                                       "unknown_days": a.get("unknown_days"),
                                       "why": (f"{subject}: the app cannot tell which share price some "
                                               f"stored days are on - {hb.REASON_TEXT.get(a.get('reason'), a.get('reason'))}. "
-                                              + ("The score check, the score-tightened trail and the danger "
-                                                 "alarms are paused for this stock" if paused else
-                                                 "Nothing it reads is affected")
-                                              + "; its stop, target, trailing stop and holding limit "
-                                              "still sell it on a real fall (row S22).")})
-                    if st == "decided" and prev.get("state") == "undecided":
-                        lines.append({"action": "HISTORY_BASIS_DECIDED", "ticker": t, "key": k,
-                                      "why": (f"{subject}: the stored history is on one share basis "
-                                              f"again; the score and danger checks run again (row S22).")})
-                    if st != "decided":
-                        new_states[k] = rec
-            hbs["state"] = new_states
+                                              f"{hb.paused_text(paused)}; its stop, target, trailing stop and "
+                                              f"holding limit still sell it on a real fall (row S22).")})
+                    states[k] = rec
+            hbs["state"] = states
             self.portfolio.history_basis = hbs
             for line in lines:
                 self.portfolio.decision_journal.append({"ts": now.isoformat(), **line})

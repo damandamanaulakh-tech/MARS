@@ -65,6 +65,11 @@ MARK_TOL = math.log(1.02)
 # A one-day step within this of +/- ln(ratio) is read as a basis seam.
 # ASSUMED 10%.
 SEAM_BAND = math.log(1.10)
+# The open of the first post-ex day tells a carried-out action from one that
+# was not when the two answers are more than twice the largest ex-date opening
+# gap apart. ASSUMED 2 x ln 1.1 (ratio 1.21 and up): measured opening gaps on 17
+# ex-dates Oct-Dec 2026 were at most 6.1% (s22map/data.md table b).
+OPEN_TEST_LOG = 2 * math.log(1.1)
 # Seams are read only for ratios whose step no real one-day move reaches: the
 # S21 line (no real ex-date moved more than 20% beyond its ratio in 737
 # back-adjusted ex-dates; 170 in 2025-26 by NSE bhavcopy, max 14%).
@@ -85,6 +90,7 @@ REASON_TEXT = {
     "action_unresolved": "the split itself is not settled yet (S20 is still checking it)",
     "action_looks_not_carried_out": "the split looks not carried out (S21)",
     "ratio_unknown": "the ratio of the applied action is not on record",
+    "not_seen_at_open": "the first day after the ex-date opened on the old share price - the split/bonus did not show",
 }
 
 
@@ -191,14 +197,23 @@ def _restate(frame: pd.DataFrame, mask: np.ndarray, factor: float) -> pd.DataFra
 
 def _one(frame, a: Action, divisor: np.ndarray, days: np.ndarray, cross_seam: bool = True):
     """Classify and restate one action. Returns (frame, info, unknown_mask).
-    `cross_seam` False (a write to the store): a run's basis is never read
-    from the step at its edge - only same-day evidence and the days that share
-    its run decide it."""
+
+    Days on or after the boundary are the anchor (level 0): never changed. A
+    carried action puts the old days on its new basis (level 1 = old price,
+    divided); an action not carried out keeps the old basis (level -1 = a day
+    Upstox re-based anyway, multiplied back). `cross_seam` False (a write to
+    the store): a run's basis is never read from the step at its edge - only
+    same-day evidence and the days that share its run decide it. On the read
+    side only the step INTO the first post-ex day is read (the midpoint test);
+    a ratio-sized step deeper in the old days is never taken as a seam to
+    divide across (review of 15 Dec: a real crash of that size was divided
+    away), so a stretch behind it with no evidence of its own is undecided."""
     r = float(a.ratio)
     lr = math.log(r)
     close = frame["Close"].to_numpy(dtype=float)
     n = len(close)
-    post = (days >= a.boundary) if a.carried else np.zeros(n, dtype=bool)
+    anchor_day = a.boundary if a.carried else a.ex_date
+    post = days >= anchor_day
     region = ~post
     info = {"key": a.key, "ex_date": a.ex_date, "boundary": a.boundary, "ratio": r,
             "carried": a.carried, "state": "none", "reason": None, "undecided": False,
@@ -210,20 +225,25 @@ def _one(frame, a: Action, divisor: np.ndarray, days: np.ndarray, cross_seam: bo
     # level per row: carried target new basis -> 0 new, 1 raw (divide);
     # not carried target old basis -> 0 raw, -1 adjusted (multiply).
     lo, hi = (0, 1) if a.carried else (-1, 0)
-    if a.hold_reason:
-        if a.carried and not post.any():
-            info["state"] = "consistent"        # nothing after the ex-date yet
-            return frame, info, unknown
+
+    def _undecided(reason):
         unknown[region] = True
-        info.update(state="undecided", reason=a.hold_reason, undecided=a.hold_if_unknown,
+        info.update(state="undecided", reason=reason, undecided=a.hold_if_unknown,
                     unknown_days=int(region.sum()))
         if not a.hold_if_unknown:
             unknown[:] = False
         return frame, info, unknown
+
+    if a.hold_reason:
+        if not post.any():
+            info["state"] = "consistent"        # nothing after the ex-date yet
+            return frame, info, unknown
+        return _undecided(a.hold_reason)
     level = np.full(n, np.nan)
     conflict = np.zeros(n, dtype=bool)
     level[post] = 0
     small_marks = abs(lr) <= 2 * MARK_TOL
+    raw_ref = {}                                # day -> (raw price on this action's old basis, tol kind)
     for ref in a.refs:
         if ref.kind == "mark" and small_marks:
             continue
@@ -242,6 +262,7 @@ def _one(frame, a: Action, divisor: np.ndarray, days: np.ndarray, cross_seam: bo
                 if not price or price <= 0:
                     continue
                 raw = float(price) * (r if label == "adj" else 1.0)
+                raw_ref.setdefault(i, (raw / divisor[i], ref.kind))
                 hi_lv, lo_lv = (1, 0) if a.carried else (0, -1)
                 want = {hi_lv: raw / divisor[i], lo_lv: raw / (r * divisor[i])}
                 tol = _tol(ref.kind, close[i])
@@ -260,25 +281,33 @@ def _one(frame, a: Action, divisor: np.ndarray, days: np.ndarray, cross_seam: bo
         if used:
             info["evidence"][ref.name] = used
     level[conflict] = np.nan
+    # the first day after the ex-date, when it is the next session
+    j = int(np.flatnonzero(post)[0]) if post.any() else -1
+    adjacent = (j > 0 and region[j - 1] and close[j - 1] > 0 and close[j] > 0
+                and (pd.Timestamp(str(days[j])) - pd.Timestamp(str(days[j - 1]))).days <= 5)
+    if a.carried and adjacent and abs(lr) >= OPEN_TEST_LOG - 1e-12 and (j - 1) in raw_ref:
+        # Review of 15 Dec (critic hole 6): did the action show at the open?
+        # The first post-ex open against the app's own old-basis close of the
+        # day before: nearer that close than the close / ratio = the market
+        # did not carry it out on that day - never divide (a fake rally that
+        # fired the danger layer), pause.
+        opn = float(frame["Open"].iloc[j]) if "Open" in frame.columns else float(close[j])
+        c_old = raw_ref[j - 1][0]
+        if opn > 0 and abs(math.log(opn / c_old)) < abs(math.log(opn * r / c_old)):
+            return _undecided("not_seen_at_open")
     if detectable(r):
         seam = _seams(close, lr)
-        if a.carried and post.any() and region.any():
+        if adjacent:
             # the step INTO the first day after the ex-date carries that day's
             # real move too: read it by the midpoint (S20/S21's basis test),
-            # valid because no real ex-date moved past it - over consecutive
-            # sessions only (a gap of days adds moves)
-            j = int(np.flatnonzero(post)[0])
-            if j > 0 and region[j - 1] and close[j - 1] > 0 and close[j] > 0:
-                gap = (pd.Timestamp(str(days[j])) - pd.Timestamp(str(days[j - 1]))).days
-                if gap <= 5:
-                    d = math.log(close[j] / close[j - 1])
-                    seam[j] = 1 if abs(d + lr) < abs(d) else (-1 if abs(d - lr) < abs(d) else 0)
-                else:
-                    # the first day after the ex-date came late (no trade, or
-                    # posted late): the step carries several days' moves, so
-                    # it says nothing about the basis - a break, read neither
-                    # way; the days before it need their own evidence
-                    seam[j] = BREAK
+            # valid because no real ex-date moved past it
+            d = math.log(close[j] / close[j - 1])
+            seam[j] = 1 if abs(d + lr) < abs(d) else (-1 if abs(d - lr) < abs(d) else 0)
+        elif j > 0:
+            # the first day after the ex-date came late (no trade, or posted
+            # late): the step carries several days' moves - a break, read
+            # neither way; the days before it need their own evidence
+            seam[j] = BREAK
         # runs: maximal stretches with no seam inside
         run_id = np.cumsum(seam != 0)
         runs = np.unique(run_id)
@@ -291,35 +320,22 @@ def _one(frame, a: Action, divisor: np.ndarray, days: np.ndarray, cross_seam: bo
                 bad.add(int(rid))
             elif len(vals):
                 run_level[int(rid)] = int(vals[0])
-        # a pre-ex day said raw sits in one run with the days after the ex-date
-        # (no step between them): the days after the ex-date trade on the old
-        # basis - the action is not carried out in the stored days
+        # a pre-ex day said raw (carried) / re-based (not carried) sits in one
+        # run with the days after the ex-date (no step between them): the
+        # stored days after it are on the other basis than the records say
         boundary_bad = False
-        if a.carried:
-            for rid in bad:
-                rows = run_id == rid
-                if (rows & post).any() and (rows & region & (level == 1)).any():
-                    boundary_bad = True
-        # propagate levels across seams to runs with no evidence
-        changed = cross_seam
-        while changed:
-            changed = False
-            for k in range(len(runs) - 1):
-                older, newer = int(runs[k]), int(runs[k + 1])
-                # the seam sits on the first row of the newer run
-                s = seam[np.flatnonzero(run_id == newer)[0]]
-                if s == BREAK:
-                    continue
-                if older in run_level and newer not in run_level and newer not in bad:
-                    lv = run_level[older] - s
-                    if lo <= lv <= hi:
-                        run_level[newer] = lv
-                        changed = True
-                elif newer in run_level and older not in run_level and older not in bad:
-                    lv = run_level[newer] + s
-                    if lo <= lv <= hi:
-                        run_level[older] = lv
-                        changed = True
+        for rid in bad:
+            rows = run_id == rid
+            if (rows & post).any() and (rows & region & ~np.isnan(level) & (level != 0)).any():
+                boundary_bad = True
+        # only the step into the first post-ex day is read across (review of
+        # 15 Dec: a real ratio-sized crash in the old days is not a seam)
+        if cross_seam and adjacent and seam[j] in (1, -1):
+            older, newer = int(run_id[j - 1]), int(run_id[j])
+            if newer in run_level and older not in run_level and older not in bad:
+                lv = run_level[newer] + int(seam[j])
+                if lo <= lv <= hi:
+                    run_level[older] = lv
         for rid in runs:
             rows = run_id == int(rid)
             if int(rid) in run_level:
@@ -344,14 +360,6 @@ def _one(frame, a: Action, divisor: np.ndarray, days: np.ndarray, cross_seam: bo
                 info["reason"] = "ratio_too_small" if not a.refs else "no_evidence"
             else:
                 info["reason"] = "no_evidence"
-        if not a.carried and not post.any() and not (region & ~np.isnan(level)).any():
-            # an action not carried out with no evidence at all: the stored
-            # days are as Upstox served them, consistent unless a seam says not
-            if not detectable(r) or not (_seams(close, lr) != 0).any():
-                unknown[:] = False
-                info["state"] = "consistent"
-                info["reason"] = None
-                return frame, info, unknown
         info.update(state="undecided", undecided=a.hold_if_unknown,
                     unknown_days=int(undecided_region.sum()))
         if not a.hold_if_unknown:
@@ -387,8 +395,12 @@ def classify(frame: Optional[pd.DataFrame], actions: list, cross_seam: bool = Tr
     if frame is None or len(frame) == 0 or not actions or "Close" not in frame.columns:
         return None
     days = _days(frame)
-    acts = sorted((a for a in actions if a.ratio and a.ratio > 0 and a.ratio != 1),
-                  key=lambda a: a.boundary, reverse=True)
+    # carried actions newest first; then the ones not carried out, compared
+    # with every carried ratio already applied (review of 15 Dec: a revised
+    # ex-date's twin, judged first, doubled every stored day)
+    valid = [a for a in actions if a.ratio and a.ratio > 0 and a.ratio != 1]
+    acts = (sorted((a for a in valid if a.carried), key=lambda a: a.boundary, reverse=True)
+            + sorted((a for a in valid if not a.carried), key=lambda a: a.boundary, reverse=True))
     if not acts:
         return None
     divisor = np.ones(len(frame))
@@ -471,6 +483,18 @@ def _refs(key: str, boundary: str, copies, rec, pos, stamp, frame_days=None) -> 
     return refs
 
 
+def _ist_day(stamp) -> str:
+    """The IST calendar day of an ISO UTC timestamp (engine stamps are naive
+    UTC)."""
+    try:
+        t = pd.Timestamp(str(stamp))
+    except (TypeError, ValueError):
+        return ""
+    if t.tzinfo is None:
+        t = t.tz_localize("UTC")
+    return (t + pd.Timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d")
+
+
 def _legacy_ratio(pos, key: str, rows) -> Optional[float]:
     """The ratio a position absorbed with no S20 record: the amendment the
     apply wrote first (what was really applied), else the rows; two
@@ -523,16 +547,31 @@ def actions_for_position(pos, rows, copies=None, stamp=None, frame_days=None) ->
         if state in UNRESOLVED:
             out.append(Action(key, ex, r, hold_reason="action_unresolved"))
             continue
-        if state in ("expired", "duplicate_closed"):
-            out.append(Action(key, ex, r, carried=False,
-                              refs=_refs(key, "9999-12-31", copies, rec, pos, stamp, frame_days)))
+        if state == "duplicate_closed":
+            # the same action as one already applied (a revised ex-date): it is
+            # that action, judged on its own record - never a second one
+            continue
+        if state == "expired":
+            # not carried out: the stored days belong on the old price; only
+            # evidence that Upstox re-based them anyway changes anything
+            out.append(Action(key, ex, r, carried=False, hold_if_unknown=False,
+                              refs=_refs(key, ex, copies, rec, pos, stamp, frame_days)))
             continue
         if state != "applied":
             continue
-        if rec.get("suspect_at"):
+        if rec.get("suspect_at") and not rec.get("proven_at"):
             out.append(Action(key, ex, r, hold_reason="action_looks_not_carried_out"))
             continue
-        boundary = max(ex, _day(rec.get("applied_day")) or ex)
+        # the boundary is the ex-date, unless the record shows trading on the
+        # old basis after it (S20 'unconfirmed' / 'duplicate', S21 'suspect'):
+        # then the days up to the apply (or the first new-basis price) are old
+        # days too (review of 15 Dec: an app that was down on the ex-date
+        # moved the boundary for nothing)
+        boundary = ex
+        if rec.get("first_unconfirmed"):
+            boundary = max(ex, _day(rec.get("applied_day")) or ex)
+        if rec.get("suspect_at") and rec.get("proven_at"):
+            boundary = max(boundary, _ist_day(rec.get("proven_at")) or boundary)
         out.append(Action(key, ex, r, boundary=boundary,
                           refs=_refs(key, boundary, copies, rec, pos, stamp, frame_days)))
     # a row the holding never absorbed because it was bought on or after the
@@ -550,6 +589,19 @@ def actions_for_position(pos, rows, copies=None, stamp=None, frame_days=None) ->
         seen.add(key)
         out.append(Action(key, ex, float(ca["ratio"]), hold_if_unknown=False,
                           refs=_refs(key, ex, copies, None, pos, stamp, frame_days)))
+    # two actions close together (review of 15 Dec): an action's own copy and
+    # marks were taken on the basis of the actions BEFORE it, so they are
+    # evidence only for the days after the latest earlier action's ex-date
+    exes = sorted({a.ex_date for a in out if a.carried})
+    for a in out:
+        earlier = [e for e in exes if e < a.ex_date]
+        if not earlier:
+            continue
+        cut = earlier[-1]
+        for ref in a.refs:
+            if ref.kind in ("source", "mark"):
+                ref.closes = {d: v for d, v in ref.closes.items() if d >= cut}
+        a.refs = [ref for ref in a.refs if ref.closes]
     return out
 
 
@@ -566,10 +618,18 @@ def stamp_for(outcome: "Outcome", at: str, old=None) -> dict:
     for info in outcome.actions:
         rec = {"ratio": info["ratio"], "ex_date": info["ex_date"], "boundary": info["boundary"],
                "at": at, "state": info["state"]}
+        prev = keys.get(info["key"]) or {}
         if info["carried"] and info.get("decided_from"):
             # every row from this day up to the boundary is on the new basis
             rec["from"] = info["decided_from"]
-            rec["state"] = "restated" if info["restated"] else "new"
+            rec["state"] = "restated" if (info["restated"] or prev.get("state") == "restated") else "new"
+            if prev.get("from") and prev["from"] < rec["from"] and prev.get("state") in STAMP_NEW:
+                rec["from"] = prev["from"]
+        elif prev.get("from") and prev.get("state") in STAMP_NEW:
+            # never downgrade (review of 15 Dec): a write that cannot decide
+            # again keeps the record of the rows already put on the new basis
+            rec = {**prev, "last_check": info["state"], "last_reason": info.get("reason"),
+                   "last_check_at": at}
         keys[info["key"]] = rec
     return {"keys": keys}
 
@@ -591,6 +651,7 @@ def stamp_merge(old: Optional[pd.DataFrame], stamp, merged: pd.DataFrame):
     oc = old["Close"].to_numpy(dtype=float)
     mc = out["Close"].to_numpy(dtype=float)
     div_rows, keep_rows = [], []
+    rows = []
     for i, d in enumerate(md):
         j = pos_old.get(d)
         if j is None or oc[j] <= 0 or mc[i] <= 0:
@@ -599,15 +660,29 @@ def stamp_merge(old: Optional[pd.DataFrame], stamp, merged: pd.DataFrame):
         for c, r in covered:
             if c["from"] <= d < (c["until"] or "9999"):
                 factor *= r
-        if factor == 1.0:
-            continue
+        rows.append((i, j, factor, math.log(mc[i] / oc[j])))
+    # a later split/bonus Upstox re-based everything by (review of 15 Dec):
+    # the whole overlap moves by one factor that is not the stamp's - a new
+    # basis for every row, not a revised print; the stored rows are scaled by
+    # it instead of being kept on the old one
+    rebase = 0.0
+    if rows:
+        def _explained(f, factor, tol):
+            return abs(f) <= tol or (factor != 1.0 and abs(f - math.log(factor)) <= tol)
+        odd = np.array([f for i, j, factor, f in rows if not _explained(f, factor, _tol("source", oc[j]))])
+        if len(odd) >= 0.6 * len(rows):
+            med = float(np.median(odd))
+            if np.mean(np.abs(odd - med) <= max(SAME_SOURCE_TOL, 0.01)) >= 0.9:
+                rebase = med
+    for i, j, factor, f in rows:
         tol = _tol("source", oc[j])
-        f = math.log(mc[i] / oc[j])
-        if abs(f) <= tol:
+        if factor == 1.0 and not rebase:
             continue
-        if abs(f - math.log(factor)) <= tol:
+        if abs(f - rebase) <= tol:
+            continue
+        if factor != 1.0 and abs(f - rebase - math.log(factor)) <= tol:
             div_rows.append((i, factor))
-        else:
+        elif factor != 1.0 or abs(f) > tol:
             keep_rows.append((i, j))
     for i, factor in div_rows:
         for c in OHLC:
@@ -615,11 +690,17 @@ def stamp_merge(old: Optional[pd.DataFrame], stamp, merged: pd.DataFrame):
                 out.iat[i, out.columns.get_loc(c)] = out.iat[i, out.columns.get_loc(c)] / factor
         if "Volume" in out.columns:
             out.iat[i, out.columns.get_loc("Volume")] = out.iat[i, out.columns.get_loc("Volume")] * factor
+    scale = math.exp(rebase)
     for i, j in keep_rows:
         for c in out.columns:
             if c in old.columns:
-                out.iat[i, out.columns.get_loc(c)] = old.iat[j, old.columns.get_loc(c)]
-    counts.update(divided=len(div_rows), kept=len(keep_rows))
+                v = old.iat[j, old.columns.get_loc(c)]
+                if c in OHLC:
+                    v = v * scale
+                elif c == "Volume":
+                    v = v / scale
+                out.iat[i, out.columns.get_loc(c)] = v
+    counts.update(divided=len(div_rows), kept=len(keep_rows), rebase=round(math.exp(rebase), 6))
     return out, counts
 
 
@@ -632,64 +713,109 @@ COPY_AHEAD_DAYS = 14        # calendar days before the ex-date the copy starts
 
 
 def update_copy(copy: Optional[dict], ticker: str, ex_date: str, ratio: float,
-                frame: Optional[pd.DataFrame], marks: Optional[dict] = None):
-    """Add the stored closes dated before the ex-date to the copy. A day
-    already copied keeps its FIRST value; a later value about one ratio below
-    it means the provider re-based early (journaled once) and the days added
-    from then on are labelled on the new basis. Each day carries its own
-    label. Returns (copy, events)."""
+                frame: Optional[pd.DataFrame], marks: Optional[dict] = None, since: str = ""):
+    """Add the stored closes dated before the ex-date (and from `since`, the
+    latest earlier action's ex-date) to the copy. A day already copied keeps
+    its FIRST value; a later value about one ratio below it means the provider
+    re-based early (journaled once). Each new day is labelled by its OWN
+    evidence (review of 15 Dec: one label was written on all 520 days): its
+    overlap with the copy or a mark of the holding, else - for ratios a step
+    can show - the stretch it shares with such a day, else 'raw' (the days
+    before an ex-date), unless an early re-base was seen and nothing tells
+    the day's basis: then it is left out. Returns (copy, events)."""
     events = []
     if frame is None or len(frame) == 0 or not ratio or ratio <= 0 or ratio == 1:
         return copy, events
-    lr = math.log(float(ratio))
+    r = float(ratio)
+    lr = math.log(r)
     days = _days(frame)
     close = frame["Close"].to_numpy(dtype=float)
     keep = days < ex_date
+    if since:
+        keep &= days >= since
     days, close = days[keep][-COPY_DEPTH:], close[keep][-COPY_DEPTH:]
     if not len(days):
         return copy, events
     cp = dict(copy or {})
-    closes = {d: list(v) for d, v in (cp.get("closes") or {}).items()}
+    closes = {d: list(v)[:2] for d, v in (cp.get("closes") or {}).items()}
     first = not closes
-    # the stored doc's basis now: same-day evidence first (the copy's own
-    # days, then the holding's marks - not applied yet, so on the old basis)
-    verdicts = []
+    verdict = {}
+    overlap_adj = False
     for d, c in zip(days, close):
-        if c <= 0:
+        if c <= 0 or d not in closes:
             continue
+        p, label = closes[d]
+        raw = float(p) * (r if label == "adj" else 1.0)
         tol = _tol("source", c)
-        if d in closes:
-            p, label = closes[d]
-            raw = float(p) * (float(ratio) if label == "adj" else 1.0)
-            if abs(math.log(c / raw)) <= tol:
-                verdicts.append("raw")
-            elif abs(math.log(c * float(ratio) / raw)) <= tol:
-                verdicts.append("adj")
-    if not verdicts and marks and abs(lr) > 2 * MARK_TOL:
+        if abs(math.log(c / raw)) <= tol:
+            verdict[d] = "raw"
+        elif abs(math.log(c * r / raw)) <= tol:
+            verdict[d] = "adj"
+            overlap_adj = True
+    if marks and abs(lr) > 2 * MARK_TOL:
         for d, c in zip(days, close):
-            m = marks.get(d)
             try:
-                m = float(m) if m else None
+                m = float(marks.get(d)) if marks.get(d) else None
             except (TypeError, ValueError):
                 m = None
-            if not m or c <= 0:
+            if not m or c <= 0 or d in verdict:
                 continue
             if abs(math.log(c / m)) <= MARK_TOL:
-                verdicts.append("raw")
-            elif abs(math.log(c * float(ratio) / m)) <= MARK_TOL:
-                verdicts.append("adj")
-    now_label = verdicts[-1] if verdicts else "raw"
-    basis = cp.get("basis") or ("assumed_raw" if not verdicts else f"{now_label}_verified")
-    if "adj" in verdicts and not cp.get("adjusted_early") and not first:
+                verdict[d] = "raw"
+            elif abs(math.log(c * r / m)) <= MARK_TOL:
+                verdict[d] = "adj"
+    any_adj = "adj" in verdict.values()
+    label_of = {}
+    if detectable(r):
+        seam = _seams(close, lr)
+        run_id = np.cumsum(seam != 0)
+        for rid in np.unique(run_id):
+            idx = np.flatnonzero(run_id == rid)
+            vals = {verdict[days[i]] for i in idx if days[i] in verdict}
+            if len(vals) == 1:
+                lab = vals.pop()
+            elif len(vals) > 1:
+                continue                         # conflicting: leave its new days out
+            else:
+                lab = "raw"
+            for i in idx:
+                label_of[days[i]] = lab
+    else:
+        for d in days:
+            if d in verdict:
+                label_of[d] = verdict[d]
+            elif not any_adj:
+                label_of[d] = "raw"
+    if overlap_adj and not cp.get("adjusted_early") and not first:
         cp["adjusted_early"] = True
         events.append("adjusted_early")
+    added = 0
     for d, c in zip(days, close):
-        if d not in closes and c > 0:
-            closes[d] = [round(float(c), 4), now_label]
+        if d not in closes and c > 0 and d in label_of:
+            closes[d] = [round(float(c), 4), label_of[d]]
+            added += 1
+    if not closes:
+        return copy, events
+    labels = {v[1] for v in closes.values()}
+    basis = cp.get("basis") or ("assumed_raw" if not verdict else
+                                ("mixed_verified" if len(labels) > 1 else f"{labels.pop()}_verified"))
     items = sorted(closes.items())[-COPY_DEPTH:]
-    cp.update({"ticker": ticker, "ex_date": ex_date, "ratio": float(ratio),
+    cp.update({"ticker": ticker, "ex_date": ex_date, "ratio": r,
                "first": items[0][0], "last": items[-1][0], "basis": basis,
                "closes": dict(items)})
     if first:
         events.append("copied")
     return cp, events
+
+
+def paused_text(paused) -> str:
+    """What a pause stops, in the owner's words (review of 15 Dec: a
+    score-only pause was shown as 'score and danger')."""
+    p = set(paused or [])
+    if p >= {"score", "danger"}:
+        return "The score check, the score-tightened trail and the danger alarms are paused for this stock"
+    if "score" in p:
+        return "The score check and the score-tightened trail are paused for this stock (the danger alarms run)"
+    if "danger" in p:
+        return "The danger alarms are paused for this stock (the score check runs)"
+    return "Nothing it reads is affected"

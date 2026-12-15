@@ -766,10 +766,18 @@ def _held_actions_ahead(p, rows, today_iso: str, include_today: bool) -> list:
     out = []
     for t, pos in list(p.positions.items()):
         entry = tca._ist_date(pos.entry_date).isoformat() if getattr(pos, "entry_date", None) else ""
+        absorbed = set(str(k) for k in (getattr(pos, "ca_applied", None) or [])) | set(
+            (getattr(pos, "ca_pending", None) or {}).keys())
         for ca in rows.get(tca.bare(t), []) or []:
             kind = str(ca.get("kind", "")).split("+")[0]
             ex = str(ca.get("ex_date") or "")
             if kind not in tca.APPLIED_KINDS or not ca.get("ratio") or not ex:
+                continue
+            # once the holding has absorbed it (or the price check holds it),
+            # the stored doc and the marks are no longer pre-ex evidence
+            # (review of 15 Dec: a first copy taken after the apply labelled
+            # re-based days 'raw' against marks the apply had divided)
+            if tca.ca_key(ca) in absorbed:
                 continue
             ahead = ex > today_iso or (include_today and ex == today_iso)
             if ahead and ex <= horizon and entry < ex:
@@ -793,11 +801,15 @@ def _capture_preex_copies(p, frames: dict, rows: dict, today_iso: str, where: st
         if frame is None:
             continue
         key = tca.ca_key(ca)
+        # two actions close together: the copy starts after the latest earlier one
+        since = max((str(o.get("ex_date") or "") for o in rows.get(tca.bare(t), []) or []
+                     if str(o.get("kind", "")).split("+")[0] in tca.APPLIED_KINDS and o.get("ratio")
+                     and str(o.get("ex_date") or "") < ca["ex_date"]), default="")
         with p._lock:
             hbs = dict(getattr(p, "history_basis", None) or {})
             copies = dict(hbs.get("copies") or {})
             cp, events = hb.update_copy(copies.get(key), t, ca["ex_date"], float(ca["ratio"]), frame,
-                                        marks=getattr(pos, "session_marks", None) or {})
+                                        marks=getattr(pos, "session_marks", None) or {}, since=since)
             if cp is None:
                 continue
             copies[key] = cp
@@ -880,7 +892,7 @@ def _history_basis_normalizer(where: str, lines: list, today_iso: str = ""):
                 basis = hb.stamp_for(res, _dt.utcnow().isoformat(), old=stamp)
                 restated = sum(int(a.get("restated") or 0) for a in res.actions)
                 info = [{k: a.get(k) for k in ("key", "state", "reason", "restated", "first", "last",
-                                               "decided_from")}
+                                               "decided_from", "ratio", "ex_date", "carried")}
                         for a in res.actions if a.get("state") != "none"]
         if restated or counts["divided"] or counts["kept"]:
             lines.append({"ts": _dt.utcnow().isoformat(), "action": "HISTORY_BASIS_STORED",
@@ -896,17 +908,49 @@ def _history_basis_normalizer(where: str, lines: list, today_iso: str = ""):
     return normalize
 
 
-def _journal_basis_lines(p, lines: list, landed: bool) -> None:
+def _landing_save(landed: set):
+    """save_doc for a write that records which docs really landed (row S22)."""
+    from . import db
+
+    def _save(doc):
+        if db.save_history_doc(doc) is not False:
+            landed.add(doc.get("_id"))
+    return _save
+
+
+def _journal_basis_lines(p, lines: list, landed) -> None:
     """Append the history-basis lines a write produced - a store line only
-    when the write landed (save_history_doc is silent when Mongo is down)."""
+    for a doc whose write landed (`landed`: the set of tickers saved, or a
+    bool for one write), and record the restatement on the book so Positions
+    shows it (review of 15 Dec)."""
     if not lines:
         return
-    keep = [x for x in lines if landed or x.get("action") != "HISTORY_BASIS_STORED"]
+
+    def _ok(x):
+        if x.get("action") != "HISTORY_BASIS_STORED":
+            return True
+        return x.get("ticker") in landed if isinstance(landed, (set, frozenset)) else bool(landed)
+    keep = [x for x in lines if _ok(x)]
     if not keep:
         return
     with p._lock:
+        hbs = dict(getattr(p, "history_basis", None) or {})
+        states = dict(hbs.get("state") or {})
         for x in keep:
             p.decision_journal.append(x)
+            if x.get("action") != "HISTORY_BASIS_STORED" or x.get("ticker") not in p.positions:
+                continue
+            for a in x.get("actions") or []:
+                prev = states.get(a.get("key")) or {}
+                if not a.get("restated") or prev.get("state") == "undecided":
+                    continue
+                states[a["key"]] = {"ticker": x["ticker"], "state": "restated", "stored": True,
+                                    "carried": a.get("carried", True), "ratio": a.get("ratio"),
+                                    "ex_date": a.get("ex_date"), "bars": a.get("restated"),
+                                    "first": a.get("first"), "last": a.get("last"),
+                                    "since": prev.get("since") or x.get("ts"), "paused": []}
+        hbs["state"] = states
+        p.history_basis = hbs
     try:
         p.save()
     except Exception:                               # noqa: BLE001
@@ -950,8 +994,9 @@ def _refetch_history(ticker: str, where: str, broker=None, today=None) -> bool:
         except Exception:                       # noqa: BLE001
             log.exception("history basis check failed before the re-fetch of %s", ticker)
         doc = df_to_records(ticker, df, basis=basis)
-        db.save_history_doc(doc)                # replace_one: the whole series
-        _journal_basis_lines(p, basis_lines, db.is_connected())
+        if db.save_history_doc(doc) is False:   # replace_one: the whole series
+            raise RuntimeError("Mongo refused the write — the stored history was not replaced")
+        _journal_basis_lines(p, basis_lines, True)
         p.decision_journal.append({
             "ts": _dt.utcnow().isoformat(), "action": "HISTORY_REFETCHED",
             "ticker": ticker, "key": key, "bars": doc["n"], "start": doc["start"],
@@ -3837,16 +3882,17 @@ def _do_weekly_pull(eng, broker, _journal) -> int:
         # it never ran. Each run now saves what it fetched and the next run
         # resumes; the ledger below records a real completion either way.
         basis_lines: list = []
+        landed: set = set()
         summ = top_up_history(
             broker, keys,
             load_doc=db.load_history_doc,
-            save_doc=db.save_history_doc,
+            save_doc=_landing_save(landed),
             today=date.today(),
             time_budget_s=float(os.environ.get("SB_TOPUP_BUDGET_S", "2400")),
             normalize=_history_basis_normalizer("weekly_topup", basis_lines),
         )
         from . import state as _state
-        _journal_basis_lines(_state.portfolio(), basis_lines, db.is_connected())
+        _journal_basis_lines(_state.portfolio(), basis_lines, landed)
         _left = summ.get("remaining", 0)
         _journal("DATA_REFRESH_WEEKLY",
                  f"Weekly OHLCV top-up: {summ['ok']} refreshed, "
@@ -4592,15 +4638,16 @@ def _daily_universe_topup() -> None:
                        | set(study_panel()))
         keys = to_instrument_keys(names)
         basis_lines: list = []
+        landed: set = set()
         summ = top_up_history(
             broker, keys,
             load_doc=db.load_history_doc,
-            save_doc=db.save_history_doc,
+            save_doc=_landing_save(landed),
             today=date.today(),
             fresh_within_days=1,
             normalize=_history_basis_normalizer("daily_topup", basis_lines),
         )
-        _journal_basis_lines(eng.portfolio, basis_lines, db.is_connected())
+        _journal_basis_lines(eng.portfolio, basis_lines, landed)
         log.info("[daily-topup] custom universe: %s", summ)
         if summ.get("failed"):
             eng.portfolio.decision_journal.append({

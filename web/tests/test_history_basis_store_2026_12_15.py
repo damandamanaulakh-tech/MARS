@@ -226,12 +226,25 @@ def test_the_positions_row_says_what_was_done(clean_basis):
                                        "ratio": 2.0, "bars": 245, "since": "2026-12-15T04:30:00"}}}
     page = _owner().get("/positions").text
     assert 'data-history-basis="restated"' in page and "245 day(s) before the ex 2026-12-14" in page
+    # read side only: the stored chart still shows the step (review of 15 Dec)
+    assert 'data-history-stored="no"' in page and "the stored chart is corrected once" in page
+    p.history_basis["state"][KEY]["stored"] = True
+    page = _owner().get("/positions").text
+    assert 'data-history-stored="yes"' in page and "the stored chart is corrected once" not in page
+    p.history_basis["state"][KEY].update(carried=False)
+    page = _owner().get("/positions").text
+    assert "put back on the old share price (× 2.0)" in page and "it was not carried out" in page
     p.history_basis = {"state": {KEY: {"ticker": pos.ticker, "state": "undecided", "ex_date": T,
                                        "ratio": 1.1, "reason": "ratio_too_small",
                                        "paused": ["score", "danger"], "since": "2026-12-15T04:30:00"}}}
     page = _owner().get("/positions").text
-    assert 'data-history-basis="undecided"' in page and "score and danger checks paused" in page
+    assert 'data-history-basis="undecided"' in page
+    assert "the score check, the score-tightened trail and the danger alarms are paused" in page
     assert "the ratio is too small" in page
+    # a score-only pause is named as one (review of 15 Dec)
+    p.history_basis["state"][KEY]["paused"] = ["score"]
+    page = _owner().get("/positions").text
+    assert "the score check and the score-tightened trail are paused for this stock (the danger alarms run)" in page
 
 
 def test_a_paused_score_never_shows_an_older_number(clean_basis):

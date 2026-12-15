@@ -764,14 +764,18 @@ def list_backtests(limit: int = 50) -> list:
 
 # ---------- OHLCV history store (bulk Upstox download → durable) ----------
 
-def save_history_doc(doc: dict) -> None:
-    """Upsert one ticker's full daily history (keyed by _id=ticker)."""
+def save_history_doc(doc: dict) -> bool:
+    """Upsert one ticker's full daily history (keyed by _id=ticker). Returns
+    whether the write landed (row S22, review of 15 Dec: a write Atlas
+    refused while connected was reported as stored)."""
     if not _CONNECTED or _DB is None:
-        return
+        return False
     try:
         _DB.ohlcv.replace_one({"_id": doc["_id"]}, doc, upsert=True)
+        return True
     except Exception as e:
         log.warning("Mongo save_history_doc failed: %s", e)
+        return False
 
 
 def load_history_doc(ticker: str) -> Optional[dict]:
