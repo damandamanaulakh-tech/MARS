@@ -136,13 +136,22 @@ def _ca_check_rows(pos) -> list:
     applied - waiting for a price, held because the price did not move by the
     ratio, held as a likely duplicate of one applied, ruled out, or closed as
     that duplicate."""
+    from trading.corporate_actions import UNPRICED_CHECKS, unproven_old_price
     out = []
     for key, rec in sorted((getattr(pos, "ca_pending", None) or {}).items()):
-        if not isinstance(rec, dict) or rec.get("state") not in ("waiting", "unconfirmed", "duplicate",
-                                                                 "expired", "duplicate_closed"):
+        if not isinstance(rec, dict):
+            continue
+        state = rec.get("state")
+        if (state == "applied" and rec.get("check") in UNPRICED_CHECKS and not rec.get("proven_at")
+                and unproven_old_price(rec, rec.get("ref_price"))):
+            # row S21: applied on the company's ratio, no price on the new
+            # basis seen yet - the old price is held out; 'suspect' once two
+            # different prices traded on the old basis after the ex-date
+            state = "suspect" if rec.get("suspect_at") else "unproven"
+        elif state not in ("waiting", "unconfirmed", "duplicate", "expired", "duplicate_closed"):
             continue
         last = rec.get("last") or {}
-        out.append({"key": key, "state": rec["state"], "subject": rec.get("subject") or key,
+        out.append({"key": key, "state": state, "subject": rec.get("subject") or key,
                     "ex_date": rec.get("ex_date"), "ratio": rec.get("ratio"),
                     "ref_price": last.get("ref_price", rec.get("ref_price")),
                     "ref_day": last.get("ref_day", rec.get("ref_day")),
@@ -923,7 +932,7 @@ def _owner_close(p, eng, ticker, price, reason, decision_of, now, expect_qty=Non
                 # row S20: the price shows a split/bonus the holding does not
                 # carry yet - or, on the day the price confirmed one, the price
                 # is from before it
-                if why.endswith(":applied_today"):
+                if why.endswith((":applied_today", ":unproven")):
                     return "split_old_price", why
                 return "split_waiting", why
             if why.startswith("quote_stale"):
@@ -1032,10 +1041,13 @@ def _sell_one(ticker: str, typed: str, shown: str = ""):
             # open split/bonus first - as every engine pass does with its
             # quotes - so a confirmed action is applied before the booking, and
             # a price on the other basis is never used (it leaves `prices`)
-            eng._absorb_corporate_actions("owner_sale_quote", prices, asked=[ticker])
+            held_out = eng._absorb_corporate_actions("owner_sale_quote", prices, asked=[ticker]) or {}
             if ticker not in prices:
-                return RedirectResponse(f"/positions?error=split_waiting&t={quote(ticker)}",
-                                        status_code=303)
+                # which side the price is on decides the message (review of
+                # 15 Dec): it shows an action not applied yet, or it is still
+                # on the old basis of one already applied
+                err = "split_waiting" if held_out.get(ticker, "pending") == "pending" else "split_old_price"
+                return RedirectResponse(f"/positions?error={err}&t={quote(ticker)}", status_code=303)
         px = prices.get(ticker)
         if px and px > 0 and live and (not isinstance(prices, qe.QuoteBatch) or qe.executable(prices, ticker, live_only=True)):
             quote_ev = qe.observation(prices, ticker)
@@ -1117,8 +1129,9 @@ def _owner_sell_many(p, eng, tickers, reason, put_owner_gate):
     # row S20 (review of 15 Dec, round 2): the live prices in hand settle an
     # open split/bonus first, as a single Sell does (outside the book lock)
     had = set(prices)
+    held_out = {}
     try:
-        eng._absorb_corporate_actions("owner_sale_quote", prices, asked=list(tickers))
+        held_out = eng._absorb_corporate_actions("owner_sale_quote", prices, asked=list(tickers)) or {}
     except Exception:                                   # noqa: BLE001
         log.exception("corporate-action check before a bulk owner sale failed")
     held_for_split = had - set(prices)
@@ -1129,7 +1142,10 @@ def _owner_sell_many(p, eng, tickers, reason, put_owner_gate):
             left_open.append(f"{t}: market closed before it was reached")
             continue
         if t in held_for_split:
-            left_open.append(f"{t}: split/bonus not settled yet - the price shows it, the holding does not; left open")
+            if held_out.get(t, "pending") == "pending":
+                left_open.append(f"{t}: split/bonus not settled yet - the price shows it, the holding does not; left open")
+            else:
+                left_open.append(f"{t}: split/bonus applied - the price is still on the old share basis; left open")
             continue
         px = prices.get(t)
         if not px or px <= 0:
@@ -1162,7 +1178,7 @@ def _owner_sell_many(p, eng, tickers, reason, put_owner_gate):
         elif outcome == "split_waiting":
             left_open.append(f"{t}: split/bonus not settled yet - the price shows it, the holding does not; left open")
         elif outcome == "split_old_price":
-            left_open.append(f"{t}: today's split/bonus is applied and the price is from before it - left open")
+            left_open.append(f"{t}: split/bonus applied - the price is still on the old share basis; left open")
         else:
             left_open.append(f"{t}: {why}")
     return closed, already_sold, no_price, left_open

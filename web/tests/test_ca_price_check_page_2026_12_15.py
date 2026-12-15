@@ -103,7 +103,7 @@ def test_an_owner_sale_at_an_old_price_on_the_day_of_the_restatement_has_its_own
     assert _q(r)["error"] == ["split_old_price"]
     assert book.positions[pos.ticker].qty == 200
     page = _owner().get(f"/positions?error=split_old_price&t={pos.ticker}").text
-    assert 'data-split-old-price="1"' in page and "sell again at today's price" in page
+    assert 'data-split-old-price="1"' in page and "sell again at a price on the" in page
 
 
 def test_an_owner_sale_on_a_live_price_settles_the_action_first(book, monkeypatch):
