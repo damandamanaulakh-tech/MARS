@@ -664,6 +664,43 @@ def stamp_for(outcome: "Outcome", at: str, old=None) -> dict:
     return {"keys": keys}
 
 
+REBASE_MIN_ROWS = 5         # ASSUMED: fewer differing rows are revisions, not a re-base
+REBASE_SHARE = 0.6          # ASSUMED: the shift explains this share of the odd rows
+
+
+def _rebase_shift(rows, oc) -> float:
+    """The provider's shift for a later action among (i, j, factor, f) rows,
+    or 0.0. A row is odd when the stamp alone does not explain it."""
+    odd_f, odd_lf, odd_tol = [], [], []
+    for i, j, factor, f in rows:
+        if f == 0.0:
+            continue                                # untouched by the download
+        tol = _tol("source", oc[j])
+        lf = math.log(factor) if factor != 1.0 else None
+        if abs(f) <= tol or (lf is not None and abs(f - lf) <= tol):
+            continue
+        odd_f.append(f)
+        odd_lf.append(lf if lf is not None else np.nan)
+        odd_tol.append(tol)
+    if len(odd_f) < REBASE_MIN_ROWS:
+        return 0.0
+    F, LF, TOL = np.array(odd_f), np.array(odd_lf), np.array(odd_tol)
+    cands = np.concatenate([F, (F - LF)[~np.isnan(LF)]])
+    vals, cnt = np.unique(np.round(cands, 3), return_counts=True)
+    best, best_n, best_mask = 0.0, 0, None
+    for c in vals[np.argsort(-cnt)][:20]:
+        direct = np.abs(F - c) <= TOL
+        via = np.abs(F - LF - c) <= TOL
+        n = int((direct | via).sum())
+        if n > best_n:
+            best, best_n, best_mask = float(c), n, (direct, via)
+    if best_n < REBASE_MIN_ROWS or best_n < REBASE_SHARE * len(F) or abs(best) <= SAME_SOURCE_TOL:
+        return 0.0
+    direct, via = best_mask
+    implied = np.concatenate([F[direct], (F - LF)[via & ~direct]])
+    return float(np.median(implied))
+
+
 def stamp_merge(old: Optional[pd.DataFrame], stamp, merged: pd.DataFrame):
     """Before a new download replaces stamped rows: on each day the stamp says
     is already on the new basis, the new row must agree with the stored one
@@ -691,29 +728,29 @@ def stamp_merge(old: Optional[pd.DataFrame], stamp, merged: pd.DataFrame):
             if c["from"] <= d < (c["until"] or "9999"):
                 factor *= r
         rows.append((i, j, factor, math.log(mc[i] / oc[j])))
-    # a later split/bonus Upstox re-based everything by (review of 15 Dec):
-    # the whole overlap moves by one factor that is not the stamp's - a new
-    # basis for every row, not a revised print; the stored rows are scaled by
-    # it instead of being kept on the old one
-    rebase = 0.0
-    if rows:
-        def _explained(f, factor, tol):
-            return abs(f) <= tol or (factor != 1.0 and abs(f - math.log(factor)) <= tol)
-        odd = np.array([f for i, j, factor, f in rows if not _explained(f, factor, _tol("source", oc[j]))])
-        if len(odd) >= 0.6 * len(rows):
-            med = float(np.median(odd))
-            if np.mean(np.abs(odd - med) <= max(SAME_SOURCE_TOL, 0.01)) >= 0.9:
-                rebase = med
+    # a later split/bonus the provider re-based the history by (review of 15
+    # Dec; round 2): ONE shift c explains the rows the stamp alone does not -
+    # an unstamped row moved by c, a stamped row by c (the download is on the
+    # stamp's basis) or by c + ln(factor) (the download is raw for the stamp).
+    # Found among the rows that differ only (a top-up's untouched rows say
+    # nothing), from at least REBASE_MIN_ROWS of them; a row outside every
+    # stamp always takes the download.
+    rebase = _rebase_shift(rows, oc)
     for i, j, factor, f in rows:
+        if factor == 1.0:
+            continue
         tol = _tol("source", oc[j])
-        if factor == 1.0 and not rebase:
-            continue
-        if abs(f - rebase) <= tol:
-            continue
-        if factor != 1.0 and abs(f - rebase - math.log(factor)) <= tol:
-            div_rows.append((i, factor))
-        elif factor != 1.0 or abs(f) > tol:
-            keep_rows.append((i, j))
+        lf = math.log(factor)
+        if abs(f) <= tol:
+            continue                                # the download agrees with the stamp
+        if abs(f - lf) <= tol:
+            div_rows.append((i, factor))            # raw again: divided
+        elif rebase and abs(f - rebase) <= tol:
+            continue                                # re-based for a later action, on the stamp's basis
+        elif rebase and abs(f - rebase - lf) <= tol:
+            div_rows.append((i, factor))            # re-based for the later one, raw for the stamp
+        else:
+            keep_rows.append((i, j))                # a revised print: the stored row stays
     for i, factor in div_rows:
         for c in OHLC:
             if c in out.columns:

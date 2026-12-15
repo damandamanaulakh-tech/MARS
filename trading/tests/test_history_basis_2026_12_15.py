@@ -739,3 +739,76 @@ def test_each_undecided_action_carries_the_age_of_its_own_newest_unknown_day():
     by = {x["key"]: x for x in res.actions}
     assert by["BLSE|" + old_ex]["unknown_age"] >= 260
     assert by[KEY]["unknown_age"] < 22
+
+
+def _stamp(frm, ratio=2.0, ex=T):
+    return {"keys": {KEY: {"ratio": ratio, "ex_date": ex, "boundary": ex, "state": "restated", "from": frm}}}
+
+
+def test_a_top_up_follows_a_later_rebase_inside_its_own_window():
+    """R0: a long stamped doc; Upstox re-based everything for a later 1:5
+    split; a 1-year top-up. The rows the download brings follow it - no step
+    is written at the earlier ex-date."""
+    clean = _clean(n=900, end="2026-12-16")
+    e1 = clean.index[-200].strftime("%Y-%m-%d")
+    stamp = _stamp(hb._days(clean)[0], ex=e1)
+    stamp["keys"] = {"BLSE|" + e1: stamp["keys"][KEY]}
+    rebased = clean.copy()
+    pre2 = rebased.index < pd.Timestamp(T)
+    rebased.loc[pre2, ["Open", "High", "Low", "Close"]] /= 5.0
+    merged = clean.copy()
+    merged.iloc[-250:] = rebased.iloc[-250:].to_numpy()
+    out, counts = hb.stamp_merge(clean, stamp, merged)
+    assert counts["rebase"] == pytest.approx(0.2, rel=1e-3) and counts["kept"] == 0
+    win = out.iloc[-250:]
+    steps = np.abs(np.diff(np.log(win["Close"].to_numpy(float))))
+    assert steps[: list(win.index).index(pd.Timestamp(T)) - 1].max() < math.log(1.2)
+
+
+def test_a_rebase_never_rescales_a_revised_print_outside_every_stamp():
+    """R1: a revised print on a day after the re-basing split takes the
+    download; it is never replaced by the stored value times the shift."""
+    clean = _clean(n=600, end="2026-12-18")
+    e1 = clean.index[-200].strftime("%Y-%m-%d")
+    stamp = {"keys": {"BLSE|" + e1: {"ratio": 2.0, "ex_date": e1, "boundary": e1, "state": "restated",
+                                     "from": hb._days(clean)[0]}}}
+    download = clean.copy()
+    download.loc[download.index < pd.Timestamp(T), ["Open", "High", "Low", "Close"]] /= 2.0
+    revised = download.index[-2]
+    download.loc[revised, "Close"] *= 1.01
+    out, counts = hb.stamp_merge(clean, stamp, download)
+    assert counts["rebase"] == pytest.approx(0.5, rel=1e-3)
+    assert float(out.loc[revised, "Close"]) == pytest.approx(float(download.loc[revised, "Close"]), rel=1e-6)
+
+
+def test_a_stamp_raw_again_and_a_later_rebase_are_both_applied():
+    """S2 (VRLLOG type): split A restated by this rule because Upstox never
+    adjusted it; Upstox later re-bases a 1:5 split B but still not A. The
+    stamped rows are divided by A AND follow B - never put back at 2x."""
+    truth = _clean(n=500, end="2026-12-18")
+    ea = truth.index[-150].strftime("%Y-%m-%d")
+    pre_a = truth.index < pd.Timestamp(ea)
+    pre_b = truth.index < pd.Timestamp(T)
+    stored = truth.copy()
+    stored.loc[pre_b, ["Open", "High", "Low", "Close"]] *= 5.0      # stored before B: A-new, B-old
+    stamp = {"keys": {"BLSE|" + ea: {"ratio": 2.0, "ex_date": ea, "boundary": ea, "state": "restated",
+                                     "from": hb._days(truth)[0]}}}
+    download = truth.copy()
+    download.loc[pre_a, ["Open", "High", "Low", "Close"]] *= 2.0     # B re-based, A still raw
+    out, counts = hb.stamp_merge(stored, stamp, download)
+    assert counts["rebase"] == pytest.approx(0.2, rel=1e-3)
+    assert _err(out, truth) < 1e-4
+
+
+def test_a_correct_download_over_a_partly_restated_doc_changes_no_correct_row():
+    """E0 (third part): stamp from F; the older days stored raw; a correct full
+    download. Stamped rows stay, the older rows take the download."""
+    truth = _clean()
+    f = len(truth) - 40
+    stored = _raw(truth, 2.0)
+    restated = (np.arange(len(stored)) >= f) & (stored.index < pd.Timestamp(T))
+    stored.loc[restated] = truth.loc[restated].to_numpy()
+    stamp = _stamp(truth.index[f].strftime("%Y-%m-%d"))
+    out, counts = hb.stamp_merge(stored, stamp, truth.copy())
+    assert counts["divided"] == 0 and counts["kept"] == 0
+    assert _err(out, truth) < 1e-6
