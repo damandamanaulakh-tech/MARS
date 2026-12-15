@@ -124,18 +124,39 @@ def test_u12_the_morning_after_a_bonus_sells_nothing(eng, monkeypatch):
     assert len(_acts(eng, "HISTORY_BASIS_RESTATED")) == 1
 
 
-def test_a_real_crash_after_the_bonus_is_still_sold(eng, monkeypatch):
+def _capture_frames(monkeypatch, eng):
+    """What the danger layer and the score read this pass (review of 15 Dec:
+    the stop sweep used to sell before S22 ran, so a test proved nothing)."""
+    seen = {"danger": {}, "score": {}}
+    real_pass = eng._danger_pass
+    monkeypatch.setattr(eng, "_danger_pass", lambda prices, history, now: (
+        seen["danger"].update(history), real_pass(prices, history, now))[1])
+    import trading.engine as engine_mod
+    real = engine_mod.score_for_mode
+    monkeypatch.setattr(engine_mod, "score_for_mode", lambda mode, t, f, *a, **k: (
+        seen["score"].__setitem__(t, f), real(mode, t, f, *a, **k))[1])
+    return seen
+
+
+def test_a_real_crash_after_the_bonus_stays_in_what_the_checks_read(eng, monkeypatch):
+    """The real -50% day after the bonus reaches the danger layer and the score
+    unchanged, and the protection reacts (stop below the crash, so it is the
+    danger layer / score that act, not the early stop sweep)."""
     clean = _clean()
     crash = clean.copy()
     crash.iloc[-1, :4] *= 0.5
     crash.iloc[-1, 4] *= 4
     last = float(crash["Close"].iloc[-1])
-    pos = _pos(float(clean["Close"].iloc[-1]))
+    pos = _pos(float(clean["Close"].iloc[-1]), stop_price=last * 0.5, peak_price=last)
     eng.portfolio.positions = {pos.ticker: pos}
     _wire(monkeypatch, eng, {pos.ticker: _u12(crash)}, {pos.ticker: last})
+    seen = _capture_frames(monkeypatch, eng)
     eng.refresh()
-    assert pos.ticker not in eng.portfolio.positions
-    assert eng.portfolio.trades and eng.portfolio.trades[-1].reason in ("STOP_LOSS", "TRAILING_STOP")
+    for read in (seen["danger"][pos.ticker], seen["score"][pos.ticker]):
+        assert float(read["Close"].iloc[-1]) == pytest.approx(last)
+        assert float(read["Close"].iloc[-1] / read["Close"].iloc[-2]) == pytest.approx(
+            float(crash["Close"].iloc[-1] / crash["Close"].iloc[-2]), rel=1e-5)
+    assert _acts(eng, "DANGER_EXIT_HALF", "DANGER_TIGHTEN") or eng.portfolio.trades
 
 
 def test_a_real_crash_the_stop_does_not_reach_still_meets_the_danger_layer(eng, monkeypatch):
@@ -173,7 +194,8 @@ def test_undecided_pauses_the_score_and_the_danger_layer_but_not_the_stop(eng, m
     und, = _acts(eng, "HISTORY_BASIS_UNDECIDED")
     assert und["reason"] == "ratio_too_small" and set(und["paused"]) == {"score", "danger"}
     assert eng.portfolio.history_basis["state"][KEY]["state"] == "undecided"
-    # the stop still sells a real fall
+    # the stop still sells a real fall: the early stop sweep reads the quote,
+    # not the stored history, so the pause cannot hold it
     _wire(monkeypatch, eng, {pos.ticker: _u12(clean, 1.1)}, {pos.ticker: pos.stop_price * 0.95})
     eng.refresh()
     assert pos.ticker not in eng.portfolio.positions
@@ -265,3 +287,104 @@ def test_history_basis_survives_the_json_save(eng, tmp_path):
     eng.portfolio.save()
     back = Portfolio.load_or_fresh(eng.cfg)
     assert back.history_basis == eng.portfolio.history_basis
+
+
+def test_an_action_not_carried_out_leaves_a_later_real_crash_as_it_traded(eng, monkeypatch):
+    """rule-2 at the exit pass: an expired 1:2 bonus with its copy and a real
+    -32% last day: the danger layer reads the crash as it traded."""
+    clean = _clean()
+    crash = clean.copy()
+    crash.iloc[-1, :4] *= 0.68
+    last = float(crash["Close"].iloc[-1])
+    pos = _pos(float(clean["Close"].iloc[-1]), stop_price=last * 0.5, peak_price=last)
+    pos.ca_applied = []
+    pos.ca_pending = {KEY: {"state": "expired", "ratio": 1.5, "ex_date": T}}
+    from trading import history_basis as hb
+    cp, _ = hb.update_copy(None, pos.ticker, T, 1.5, crash[crash.index < pd.Timestamp(T)])
+    eng.portfolio.history_basis = {"copies": {KEY: cp}}
+    eng.portfolio.positions = {pos.ticker: pos}
+    _wire(monkeypatch, eng, {pos.ticker: crash}, {pos.ticker: last})
+    seen = _capture_frames(monkeypatch, eng)
+    eng.refresh()
+    assert float(seen["danger"][pos.ticker]["Close"].iloc[-1]) == pytest.approx(last)
+
+
+def test_a_small_bonus_the_market_did_not_carry_out_sells_nothing(eng, monkeypatch):
+    """engine-1: a false 1:3 bonus applied on the company ratio, the copy taken,
+    the first post-ex day on the old price: no fake rally, no half-sale."""
+    from trading import history_basis as hb
+    clean = _clean()
+    old_all = clean * (4 / 3)
+    old_all["Volume"] = clean["Volume"]
+    last = float(old_all["Close"].iloc[-1])
+    pos = _pos(last, ratio=4 / 3, check="not_decisive")
+    cp, _ = hb.update_copy(None, pos.ticker, T, 4 / 3, old_all[old_all.index < pd.Timestamp(T)])
+    eng.portfolio.history_basis = {"copies": {KEY: cp}}
+    eng.portfolio.positions = {pos.ticker: pos}
+    _wire(monkeypatch, eng, {pos.ticker: old_all}, {pos.ticker: last})
+    eng.refresh()
+    assert not _acts(eng, "DANGER_EXIT_HALF", "SELL", "SELL_PARTIAL")
+    und, = _acts(eng, "HISTORY_BASIS_UNDECIDED")
+    assert und["reason"] == "not_seen_at_open"
+
+
+def test_a_holding_missing_from_one_pass_keeps_its_record(eng, monkeypatch):
+    """engine-4: one pass without the holding's frame does not erase its record,
+    so RESTATED is journaled once, not again when the frame comes back."""
+    clean = _clean()
+    last = float(clean["Close"].iloc[-1])
+    pos = _pos(last)
+    other = PaperPosition(ticker="OTH.NS", qty=10, entry_price=last, entry_date=datetime(2026, 11, 2, 4, 0),
+                          sector="IT", peak_price=last, entry_score=60.0, reasoning="f",
+                          stop_price=last * 0.8, target_price=last * 1.5, mode="nifty200_momentum")
+    eng.portfolio.positions = {pos.ticker: pos, other.ticker: other}
+    _wire(monkeypatch, eng, {pos.ticker: _u12(clean), other.ticker: clean}, {pos.ticker: last, other.ticker: last})
+    eng.refresh()
+    _wire(monkeypatch, eng, {other.ticker: clean}, {pos.ticker: last, other.ticker: last})
+    import trading.engine as engine_mod
+    monkeypatch.setattr(engine_mod, "fetch_daily",
+                        lambda tickers, period="6mo": {t: clean for t in ([tickers] if isinstance(tickers, str) else tickers)
+                                                       if t != pos.ticker})
+    eng.refresh()
+    assert eng.portfolio.history_basis["state"][KEY]["state"] == "restated"
+    _wire(monkeypatch, eng, {pos.ticker: _u12(clean), other.ticker: clean}, {pos.ticker: last, other.ticker: last})
+    eng.refresh()
+    assert len(_acts(eng, "HISTORY_BASIS_RESTATED")) == 1
+
+
+def test_a_pause_that_lifts_into_a_restatement_says_the_checks_run_again(eng, monkeypatch):
+    """critic-5: undecided (S20 still checking), then applied and restated: the
+    owner gets the line that the score and danger checks run again."""
+    clean = _clean()
+    last = float(clean["Close"].iloc[-1])
+    pos = _pos(last)
+    pos.ca_applied = []
+    pos.ca_pending = {KEY: {"state": "unconfirmed", "ratio": 2.0, "ex_date": T}}
+    eng.portfolio.positions = {pos.ticker: pos}
+    _wire(monkeypatch, eng, {pos.ticker: _u12(clean)}, {pos.ticker: last})
+    monkeypatch.setattr(eng, "_absorb_corporate_actions", lambda *a, **k: {})
+    eng.refresh()
+    assert _acts(eng, "HISTORY_BASIS_UNDECIDED")
+    pos.ca_applied = [KEY]
+    pos.ca_pending = {KEY: {"state": "applied", "ratio": 2.0, "ex_date": T, "check": "confirmed", "applied_day": T}}
+    eng.refresh()
+    names = [e["action"] for e in _acts(eng, "HISTORY_BASIS_DECIDED", "HISTORY_BASIS_RESTATED")]
+    assert names == ["HISTORY_BASIS_DECIDED", "HISTORY_BASIS_RESTATED"]
+
+
+def test_the_undecided_line_names_only_what_is_paused(eng, monkeypatch):
+    """critic-3: a score-only pause is not told as 'score and danger'."""
+    clean = _clean()
+    last = float(clean["Close"].iloc[-1])
+    pos = _pos(last, ratio=1.1, check="not_decisive")
+    eng.portfolio.positions = {pos.ticker: pos}
+    pre = np.flatnonzero(clean.index < pd.Timestamp(T))
+    deep = clean.copy()
+    deep.iloc[pre[:-100], :4] *= 1.1                 # unknown days 100+ sessions back only
+    from trading import history_basis as hb
+    recent = {d.strftime("%Y-%m-%d"): [float(clean.loc[d, "Close"]) * 1.1, "raw"] for d in clean.index[pre[-100:]]}
+    eng.portfolio.history_basis = {"copies": {KEY: {"closes": recent}}}
+    _wire(monkeypatch, eng, {pos.ticker: deep}, {pos.ticker: last})
+    eng.refresh()
+    und, = _acts(eng, "HISTORY_BASIS_UNDECIDED")
+    assert und["paused"] == ["score"] and "the danger alarms run" in und["why"]

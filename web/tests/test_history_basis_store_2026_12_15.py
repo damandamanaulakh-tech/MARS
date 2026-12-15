@@ -269,3 +269,100 @@ def test_a_store_line_is_journaled_only_when_the_write_landed(clean_basis):
     p.decision_journal = []
     scheduler._journal_basis_lines(p, list(lines), landed=True)
     assert [x["action"] for x in p.decision_journal] == ["PRE_EX_HISTORY_COPIED", "HISTORY_BASIS_STORED"]
+
+
+# ------------------------------------------------ review of 15 Dec (store) ---
+def test_no_copy_is_taken_once_the_holding_has_absorbed_the_action(clean_basis, monkeypatch):
+    """store-1: after the apply, the stored doc and the marks are no longer
+    pre-ex evidence, so neither the 08:50 job nor the ex-date top-up copies."""
+    p, pos = clean_basis
+    _applied(p, pos)
+    p.history_basis = {}
+    raw = _raw(_clean(end="2026-12-11"))
+    row = {"symbol": "BLSE", "exDate": "14-Dec-2026", "subject": "Bonus 1:1", "series": "EQ"}
+    tca.set_store_reader(lambda syms: [row] if "BLSE" in syms else [])
+    monkeypatch.setattr(db, "history_docs", lambda names, rows=0: {"BLSE.NS": df_to_records("BLSE.NS", raw)})
+    monkeypatch.setattr(scheduler, "_ist_today_iso", lambda: "2026-12-11")
+    assert scheduler._preex_copy_step(p, "08:50") == []
+    store = {"BLSE.NS": df_to_records("BLSE.NS", raw)}
+    top_up_history(_Broker(_clean(end=T)), {"BLSE.NS": "K"}, load_doc=store.get,
+                   save_doc=lambda d: store.__setitem__(d["_id"], d), today=date(2026, 12, 14),
+                   fresh_within_days=0,
+                   normalize=scheduler._history_basis_normalizer("daily_topup", [], today_iso=T))
+    assert not (p.history_basis.get("copies") or {})
+
+
+def test_the_copy_starts_after_an_earlier_action(clean_basis, monkeypatch):
+    """Two actions close together: the second one's copy holds only days after
+    the first one's ex-date (days before it are on yet another basis)."""
+    p, pos = clean_basis
+    p.positions = {pos.ticker: pos}
+    pos.ca_applied, pos.ca_pending = [], {}
+    p.history_basis = {}
+    raw = _raw(_clean(end="2026-12-10"))
+    rows = [{"symbol": "BLSE", "exDate": "01-Dec-2026", "subject": "Face Value Split From Rs 10 To Rs 5", "series": "EQ"},
+            {"symbol": "BLSE", "exDate": "14-Dec-2026", "subject": "Bonus 1:1", "series": "EQ"}]
+    tca.set_store_reader(lambda syms: rows if "BLSE" in syms else [])
+    monkeypatch.setattr(db, "history_docs", lambda names, rows=0: {"BLSE.NS": df_to_records("BLSE.NS", raw)})
+    monkeypatch.setattr(scheduler, "_ist_today_iso", lambda: "2026-12-11")
+    scheduler._preex_copy_step(p, "08:50")
+    cp = p.history_basis["copies"][KEY]
+    assert cp["first"] >= "2026-12-01" and min(cp["closes"]) >= "2026-12-01"
+
+
+def test_a_refused_write_leaves_no_store_line_and_no_stored_state(clean_basis, monkeypatch):
+    """store-5: the top-up saves per doc; a doc Mongo refused journals no
+    HISTORY_BASIS_STORED and records nothing as stored."""
+    p, pos = clean_basis
+    clean = _clean()
+    raw = _raw(clean)
+    _applied(p, pos)
+    _copy_into(p, raw)
+    p.decision_journal = []
+    store = {"BLSE.NS": df_to_records("BLSE.NS", raw[raw.index < pd.Timestamp(T)])}
+    monkeypatch.setattr(db, "save_history_doc", lambda doc: False)
+    landed, lines = set(), []
+    top_up_history(_Broker(raw), {"BLSE.NS": "K"}, load_doc=store.get,
+                   save_doc=scheduler._landing_save(landed), today=date(2026, 12, 15),
+                   fresh_within_days=0, normalize=scheduler._history_basis_normalizer("test", lines))
+    assert landed == set() and any(x["action"] == "HISTORY_BASIS_STORED" for x in lines)
+    scheduler._journal_basis_lines(p, lines, landed)
+    assert not [x for x in p.decision_journal if x["action"] == "HISTORY_BASIS_STORED"]
+    assert not (p.history_basis.get("state") or {}).get(KEY, {}).get("stored")
+
+
+def test_a_refused_refetch_is_reported_as_failed(clean_basis, monkeypatch):
+    p, pos = clean_basis
+    clean = _clean()
+    raw = _raw(clean)
+    _applied(p, pos)
+    _copy_into(p, raw)
+    p.decision_journal = []
+    monkeypatch.setattr(db, "save_history_doc", lambda doc: False)
+    monkeypatch.setattr(db, "load_history_doc", lambda t: None)
+    monkeypatch.setattr(db, "is_connected", lambda: True)
+    import trading.brokers.upstox_instruments as ui
+    monkeypatch.setattr(ui, "to_instrument_key", lambda t: "NSE_EQ|X")
+    monkeypatch.setattr("trading.history_store.download_ticker_history", lambda b, k, y, d: raw)
+    assert not scheduler._refetch_history("BLSE.NS", "test", broker=object(), today=date(2026, 12, 15))
+    acts = [e["action"] for e in p.decision_journal]
+    assert "HISTORY_REFETCH_FAILED" in acts
+    assert "HISTORY_BASIS_STORED" not in acts and "HISTORY_REFETCHED" not in acts
+
+
+def test_a_landed_write_is_recorded_so_positions_can_say_the_chart_is_corrected(clean_basis):
+    """store-7: a held stock's landed restatement is kept on the book as
+    stored; an undecided record from the exit pass is never overwritten."""
+    p, pos = clean_basis
+    p.positions = {pos.ticker: pos}
+    p.decision_journal = []
+    line = {"ts": "2026-12-15T03:00:00", "action": "HISTORY_BASIS_STORED", "ticker": pos.ticker,
+            "actions": [{"key": KEY, "state": "restated", "restated": 245, "ratio": 2.0, "ex_date": T,
+                         "carried": True, "first": "2025-12-01", "last": "2026-12-11"}]}
+    p.history_basis = {}
+    scheduler._journal_basis_lines(p, [dict(line)], {pos.ticker})
+    st = p.history_basis["state"][KEY]
+    assert st["state"] == "restated" and st["stored"] is True and st["bars"] == 245
+    p.history_basis = {"state": {KEY: {"state": "undecided", "ticker": pos.ticker, "paused": ["score"]}}}
+    scheduler._journal_basis_lines(p, [dict(line)], {pos.ticker})
+    assert p.history_basis["state"][KEY]["state"] == "undecided"

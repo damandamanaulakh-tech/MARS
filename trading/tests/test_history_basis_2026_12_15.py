@@ -492,3 +492,167 @@ def test_unknown_days_of_an_action_with_no_record_never_pause_through_another():
     out = hb.classify(raw, [held_across, row_only])
     assert out.paused(hb.WINDOW_MOMENTUM)["danger"] is None
     assert out.paused(hb.WINDOW_MOMENTUM)["score"] is not None
+
+
+# ------------------------------------------------ review of 15 Dec ---
+def test_a_revised_ex_date_twin_is_that_action_not_a_second_one():
+    """rule-3 (HIGH): one real 1:1 bonus listed twice. The applied row plus its
+    S20 'duplicate_closed' twin, both with copies, Upstox re-based: the frame
+    is left exactly as it is and nothing pauses (it used to double every day)."""
+    clean = _clean()
+    t1, t2 = T, "2026-12-15"
+    pos = _pos()
+    k1, k2 = "BLSE|" + t1, "BLSE|" + t2
+    pos.ca_applied = [k1]
+    pos.ca_pending = {k1: {"state": "applied", "ratio": 2.0, "ex_date": t1, "check": "confirmed", "applied_day": t1},
+                      k2: {"state": "duplicate_closed", "ratio": 2.0, "ex_date": t2, "duplicate_of": [k1]}}
+    raw = _raw(clean, 2.0)
+    copies = {k1: {"closes": {d: [v[0], v[1]] for d, v in _copy(raw).items()}},
+              k2: {"closes": {d: [v[0], v[1]] for d, v in _copy(raw, before=t2).items()}}}
+    acts = hb.actions_for_position(pos, [], copies)
+    assert [a.key for a in acts] == [k1]
+    out = hb.classify(clean, acts)
+    assert not out.changed and out.paused(hb.WINDOW_MOMENTUM) == {"score": None, "danger": None}
+
+
+def test_a_real_ratio_sized_crash_in_the_old_days_is_never_divided_away():
+    """rule-1: an adjusted 1:2-bonus series with a real -32% day months before
+    the ex-date and no copy: the stretch before the crash is NOT divided (it
+    used to read +92 momentum on a stock down 13%); it pauses instead."""
+    clean = _clean()
+    i = int(np.flatnonzero(clean.index < pd.Timestamp(T))[-120])
+    crash = clean.copy()
+    crash.iloc[i:, :4] *= 0.68                       # a real -32% day, nothing after recovers it
+    out = hb.classify(crash, [_act(1.5)])
+    assert not out.changed and out.actions[0]["state"] == "undecided"
+    assert out.paused(hb.WINDOW_MOMENTUM)["score"]
+
+
+def test_an_action_not_carried_out_never_touches_days_after_its_ex_date():
+    """rule-2: an expired 1:2 bonus with its copy, and a real ratio-sized crash
+    on the last day: the crash bar stays as it traded."""
+    clean = _clean()
+    crash = clean.copy()
+    crash.iloc[-1, :4] *= 0.68
+    a = hb.Action(KEY, T, 1.5, carried=False, hold_if_unknown=False,
+                  refs=[hb.Ref("copy", _copy(crash))])
+    out = hb.classify(crash, [a])
+    post = crash.index >= pd.Timestamp(T)
+    assert (out.frame[post].to_numpy() == crash[post].to_numpy()).all()
+
+
+def test_a_small_action_that_did_not_show_at_the_open_is_never_divided():
+    """engine-1 (critic hole 6): a false 1:3 bonus (4/3) applied on the company
+    ratio; the first post-ex day opened on the old price. The copy says the old
+    days are raw - dividing them would invent a +33% rally that fired the
+    danger layer. Paused instead."""
+    clean = _clean()
+    old_all = clean * (4 / 3)                         # every day on the old basis
+    old_all["Volume"] = clean["Volume"]
+    out = hb.classify(old_all, [_act(4 / 3, [hb.Ref("copy", _copy(old_all))])])
+    assert not out.changed and out.actions[0]["reason"] == "not_seen_at_open"
+    # the same bonus carried out (opened on the new price) is restated
+    out = hb.classify(_raw(clean, 4 / 3), [_act(4 / 3, [hb.Ref("copy", _copy(_raw(clean, 4 / 3), depth=520))])])
+    assert out.actions[0]["state"] == "restated" and _err(out.frame, clean) < 1e-5
+
+
+def test_suspect_then_proven_is_judged_like_any_applied_action():
+    """engine-2: S21 marked it suspect, then saw a price on the new basis. The
+    pause ends; the days up to that first new-basis price are old days too."""
+    pos = _pos()
+    pos.ca_applied = [KEY]
+    rec = {"state": "applied", "ratio": 2.0, "ex_date": T, "check": "no_reference", "applied_day": T,
+           "suspect_at": "2026-12-15T04:00:00"}
+    pos.ca_pending = {KEY: dict(rec)}
+    a, = hb.actions_for_position(pos, [], {})
+    assert a.hold_reason == "action_looks_not_carried_out"
+    pos.ca_pending = {KEY: {**rec, "proven_at": "2026-12-16T04:00:00"}}
+    a, = hb.actions_for_position(pos, [], {})
+    assert a.hold_reason is None and a.boundary == "2026-12-16"
+    out = hb.classify(_clean(), [a])
+    assert out.paused(hb.WINDOW_MOMENTUM) == {"score": None, "danger": None}
+
+
+def test_an_action_the_app_applied_late_keeps_the_ex_date_as_boundary():
+    """critic-1: the app was down on the ex-date and applied a 1:4 bonus two
+    days later with no sign of old-basis trading: a consistent frame with a full
+    copy pauses nothing (it used to pause for a year)."""
+    clean = _clean(end="2026-12-17")
+    raw_copy = _copy(_raw(clean, 1.25), depth=520)
+    pos = _pos()
+    pos.ca_applied = [KEY]
+    pos.ca_pending = {KEY: {"state": "applied", "ratio": 1.25, "ex_date": T, "check": "not_decisive",
+                            "applied_day": "2026-12-16"}}
+    a, = hb.actions_for_position(pos, [], {KEY: {"closes": {d: list(v) for d, v in raw_copy.items()}}})
+    out = hb.classify(clean, [a])
+    assert not out.changed and out.paused(hb.WINDOW_MOMENTUM) == {"score": None, "danger": None}
+
+
+def test_two_actions_close_together_upstox_perfect_pause_nothing():
+    """rule-low-b: two bonuses 6 sessions apart, each copied before its own
+    ex-date, Upstox adjusting both: nothing paused, nothing divided."""
+    clean = _clean()
+    t_a, t_b = "2026-12-04", T
+    truth_b_raw = _raw(clean, 2.0, before=t_b)
+    truth_raw = _raw(truth_b_raw, 1.5, before=t_a)
+    pos = _pos()
+    ka, kb = "BLSE|" + t_a, KEY
+    pos.ca_applied = [ka, kb]
+    pos.ca_pending = {ka: {"state": "applied", "ratio": 1.5, "ex_date": t_a, "check": "not_decisive", "applied_day": t_a},
+                      kb: {"state": "applied", "ratio": 2.0, "ex_date": t_b, "check": "confirmed", "applied_day": t_b}}
+    copy_a = _copy(truth_raw, before=t_a, depth=520)                       # taken before A, raw for both
+    after_a = _raw(clean, 2.0, before=t_b)                                 # Upstox adjusted A by then
+    copy_b = {**{d: v for d, v in _copy(truth_raw, before=t_a, depth=520).items()},
+              **{d: v for d, v in _copy(after_a, before=t_b).items() if d >= t_a}}
+    copies = {ka: {"closes": {d: list(v) for d, v in copy_a.items()}},
+              kb: {"closes": {d: list(v) for d, v in copy_b.items()}}}
+    acts = hb.actions_for_position(pos, [], copies)
+    out = hb.classify(clean, acts)
+    assert not out.changed and out.paused(hb.WINDOW_MOMENTUM) == {"score": None, "danger": None}
+
+
+def test_the_first_copy_labels_each_stretch_by_its_own_evidence():
+    """rule-low-a: Upstox re-based early and the 1-year top-up merged it over
+    raw older days; the first copy's marks see only the recent (re-based)
+    stretch. The older stretch is labelled raw, not 'adj' like the marks."""
+    clean = _clean(end="2026-12-10")
+    mixed = clean.copy()
+    pre_old = np.arange(len(mixed)) < len(mixed) - 250
+    mixed.loc[pre_old, ["Open", "High", "Low", "Close"]] *= 2.0
+    marks = {d.strftime("%Y-%m-%d"): float(clean.loc[d, "Close"]) * 2.0 for d in clean.index[-3:]}
+    cp, _ = hb.update_copy(None, "BLSE.NS", T, 2.0, mixed, marks=marks)
+    days = list(cp["closes"])
+    assert cp["closes"][days[-1]][1] == "adj" and cp["closes"][days[0]][1] == "raw"
+    assert cp["basis"] == "mixed_verified"
+
+
+def test_a_copy_starts_after_an_earlier_action():
+    clean = _clean(end="2026-12-10")
+    cp, _ = hb.update_copy(None, "BLSE.NS", T, 2.0, clean, since="2026-11-20")
+    assert min(cp["closes"]) >= "2026-11-20"
+
+
+def test_a_stamp_is_never_downgraded_by_a_write_that_cannot_decide():
+    """store-4: the doc's record of rows already put on the new basis stays."""
+    clean = _clean()
+    old = {"keys": {KEY: {"ratio": 2.0, "ex_date": T, "boundary": T, "state": "restated",
+                          "from": "2024-12-17"}}}
+    out = hb.classify(_raw(clean, 2.0), [_act(2.0, hold_reason="action_looks_not_carried_out")])
+    st = hb.stamp_for(out, "now", old=old)
+    assert st["keys"][KEY]["state"] == "restated" and st["keys"][KEY]["from"] == "2024-12-17"
+    assert st["keys"][KEY]["last_check"] == "undecided"
+
+
+def test_a_stamped_doc_follows_a_later_rebase():
+    """store-3 / rule-low-c: a later 1:5 split Upstox re-based everything by:
+    the stored rows follow it instead of keeping the old basis (a fake -80%
+    step at the first ex-date used to be written)."""
+    clean = _clean()
+    stamp = {"keys": {KEY: {"ratio": 2.0, "ex_date": T, "boundary": T, "state": "restated",
+                            "from": clean.index[0].strftime("%Y-%m-%d")}}}
+    rebased = clean.copy()
+    rebased[["Open", "High", "Low", "Close"]] /= 5.0
+    rebased["Volume"] *= 5.0
+    out, counts = hb.stamp_merge(clean, stamp, rebased)
+    assert counts["kept"] == 0 and counts["rebase"] == pytest.approx(0.2, rel=1e-3)
+    assert _err(out, rebased) < 1e-5
