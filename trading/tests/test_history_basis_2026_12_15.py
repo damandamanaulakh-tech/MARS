@@ -812,3 +812,30 @@ def test_a_correct_download_over_a_partly_restated_doc_changes_no_correct_row():
     out, counts = hb.stamp_merge(stored, stamp, truth.copy())
     assert counts["divided"] == 0 and counts["kept"] == 0
     assert _err(out, truth) < 1e-6
+
+
+def test_a_few_revised_prints_are_never_read_as_a_rebase():
+    """Fewer than REBASE_MIN_ROWS revised stamped rows, even by one shift:
+    revisions, kept as stored."""
+    clean = _clean()
+    stamp = _stamp(hb._days(clean)[0])
+    download = clean.copy()
+    rows = download.index[100:103]
+    download.loc[rows, ["Open", "High", "Low", "Close"]] *= 1.03
+    out, counts = hb.stamp_merge(clean, stamp, download)
+    assert counts["rebase"] == 1.0 and counts["kept"] == 3
+    assert _err(out, clean) < 1e-6
+
+
+def test_a_shift_explaining_too_few_odd_rows_is_not_a_rebase():
+    """Six stamped rows moved by one shift and six by others: the shift
+    explains half the odd rows, below REBASE_SHARE - all twelve are revisions."""
+    clean = _clean()
+    stamp = _stamp(hb._days(clean)[0])
+    download = clean.copy()
+    same = download.index[100:106]
+    download.loc[same, ["Open", "High", "Low", "Close"]] *= 0.8
+    for k, d in enumerate(download.index[200:206]):
+        download.loc[d, ["Open", "High", "Low", "Close"]] *= 1.05 + 0.04 * k
+    out, counts = hb.stamp_merge(clean, stamp, download)
+    assert counts["rebase"] == 1.0 and counts["kept"] == 12

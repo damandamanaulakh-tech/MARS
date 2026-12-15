@@ -673,8 +673,6 @@ def _rebase_shift(rows, oc) -> float:
     or 0.0. A row is odd when the stamp alone does not explain it."""
     odd_f, odd_lf, odd_tol = [], [], []
     for i, j, factor, f in rows:
-        if f == 0.0:
-            continue                                # untouched by the download
         tol = _tol("source", oc[j])
         lf = math.log(factor) if factor != 1.0 else None
         if abs(f) <= tol or (lf is not None and abs(f - lf) <= tol):
@@ -732,9 +730,9 @@ def stamp_merge(old: Optional[pd.DataFrame], stamp, merged: pd.DataFrame):
     # Dec; round 2): ONE shift c explains the rows the stamp alone does not -
     # an unstamped row moved by c, a stamped row by c (the download is on the
     # stamp's basis) or by c + ln(factor) (the download is raw for the stamp).
-    # Found among the rows that differ only (a top-up's untouched rows say
-    # nothing), from at least REBASE_MIN_ROWS of them; a row outside every
-    # stamp always takes the download.
+    # It must explain a share of the ODD rows (a top-up's untouched rows are
+    # never odd, so they no longer dilute it), from at least REBASE_MIN_ROWS
+    # of them; a row outside every stamp always takes the download.
     rebase = _rebase_shift(rows, oc)
     for i, j, factor, f in rows:
         if factor == 1.0:
