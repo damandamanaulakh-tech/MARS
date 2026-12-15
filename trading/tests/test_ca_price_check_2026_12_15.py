@@ -786,3 +786,53 @@ def test_a_batch_for_other_names_settles_nothing_for_this_one(eng):
     # the call that asked for BLSE and got nothing settles it on the company ratio
     applied = _run(eng, act, qe.QuoteBatch({}), now=_at(last), today=last, asked=["BLSE.NS"])
     assert len(applied) == 1 and pos.qty == 5000
+
+
+def test_a_price_back_at_the_reference_is_no_evidence(eng):
+    """After a first reading, a price exactly at the reference is the last
+    price unchanged since that mark - not a second trade on the old basis."""
+    pos = _pos()
+    eng.portfolio.positions = {pos.ticker: pos}
+    _run(eng, _act(), _quotes(321.5))
+    t2 = AT_10 + timedelta(minutes=30)
+    _run(eng, _act(), _quotes(320.0, t2), now=t2)
+    assert pos.ca_pending[KEY]["state"] == "waiting"
+
+
+def test_an_unconfirmed_action_with_no_reference_left_is_never_applied_on_the_ratio(eng):
+    pos = _pos(marks={})
+    pos.ca_pending = {KEY: {"state": "unconfirmed", "ratio": 2.0, "ex_date": EX, "subject": "Bonus 1:1",
+                            "kind": "bonus", "symbol": "BLSE"}}
+    eng.portfolio.positions = {pos.ticker: pos}
+    assert _run(eng, _act()) == [] and pos.qty == 100
+
+
+def test_an_old_price_on_the_restatement_day_is_never_a_mark(eng):
+    pos = _pos()
+    eng.portfolio.positions = {pos.ticker: pos}
+    _run(eng, _act(), _quotes(161.0))
+    assert pos.qty == 200 and pos.session_marks[EX] == 161.0
+    t2 = AT_10 + timedelta(minutes=30)
+    _run(eng, _act(), _quotes(320.0, t2), now=t2)                  # a quote from before it
+    assert pos.session_marks[EX] == 161.0
+
+
+def test_a_mark_from_the_pre_open_is_no_reference():
+    """From ~09:08 the pre-open match already trades on the new basis: only a
+    mark received before 09:00 IST on the ex-date is certainly the old one."""
+    pos = _pos(marks={})
+    pos.last_mark = {"price": 160.0, "source": "quote_response",
+                     "received_at": "2026-12-15T03:40:00+00:00", "asof": None, "provider_time": None}
+    assert ca.old_basis_mark(pos, EX) is None and ca.reference_mark(pos, _act(), EX) is None
+    pos.last_mark["received_at"] = "2026-12-15T03:20:00+00:00"
+    assert ca.old_basis_mark(pos, EX) == ("2026-12-15", 160.0)
+
+
+def test_a_price_that_confirms_an_action_after_its_window_is_named_late(eng):
+    pos = _pos()
+    pos.ca_pending = {KEY: {"state": "waiting", "ratio": 2.0, "ex_date": EX, "subject": "Bonus 1:1",
+                            "kind": "bonus", "symbol": "BLSE"}}
+    eng.portfolio.positions = {pos.ticker: pos}
+    later = date(2026, 12, 22)
+    applied = _run(eng, [], _quotes(161.0, _at(later)), now=_at(later), today=later)
+    assert applied[0]["price_check"]["status"] == "confirmed" and applied[0]["price_check"]["late"] is True
