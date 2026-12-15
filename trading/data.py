@@ -145,6 +145,8 @@ def _from_store(tickers: list[str], period: str) -> Dict[str, pd.DataFrame]:
             continue
         df.attrs.update(interval='1d', source='ohlcv_store', price_basis='unverified',
                         provider_source=doc.get('source', 'unknown'))
+        if doc.get('basis'):
+            df.attrs['basis'] = doc['basis']      # row S22: the doc's own stamp
         out[t] = df
     return out
 

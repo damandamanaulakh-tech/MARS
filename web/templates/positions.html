@@ -379,6 +379,13 @@
             {%- else -%}split/bonus ex {{ c.ex_date }} (×{{ c.ratio }}): the same action as one already applied — never applied{%- endif -%}
           </span>
           {%- endfor %}
+          {%- for h in r.history_basis %}
+          <span class="block text-[10px] whitespace-normal {{ 'text-amber-800 font-semibold' if (h.state == 'undecided' and h.paused) else 'text-ink-soft' }}" data-history-basis="{{ h.state }}"{% if h.state == 'restated' %} data-history-stored="{{ 'yes' if h.stored else 'no' }}"{% endif %} title="Row S22: after a split or bonus the stored price history must be on one share price - the app divides the days still on the old price by the company's ratio (your S7 rule), using its own prices from before the ex-date as the evidence, and never divides a day twice.{% if h.state == 'undecided' %} Here it cannot tell: {{ h.reason }}. {{ h.paused_text }}. Its stop, target, trailing stop and holding limit still sell it on a real fall.{% endif %}"><!-- history_basis_marker -->
+            {%- if h.state == 'undecided' -%}{% if h.paused %}⚠ {% endif %}price history around the ex {{ h.ex_date }} split/bonus: share basis of some old days unknown since {{ h.since }} — {% if h.paused %}{{ h.paused_text | lower }}{% else %}nothing affected{% endif %}; stop, target and trail still protect it
+            {%- elif not h.carried -%}price history: {{ h.bars }} day(s) re-based for the ex {{ h.ex_date }} split/bonus put back on the old share price (× {{ h.ratio }}) — it was not carried out
+            {%- else -%}price history: {{ h.bars }} day(s) before the ex {{ h.ex_date }} split/bonus put on the new share price (÷ {{ h.ratio }}){% if not h.stored %} for the exit checks; the stored chart is corrected once the app has its own evidence{% endif %}{%- endif -%}
+          </span>
+          {%- endfor %}
         </td>
         <td class="px-3 lg:px-4 py-4 tabular-nums text-right whitespace-nowrap">₹{{ r.value | inr }}</td>
         <td class="px-3 lg:px-4 py-4 tabular-nums text-right font-semibold whitespace-nowrap {% if r.pnl >= 0 %}text-emerald-700{% else %}text-red-700{% endif %}" data-pnl-pct="{{ '%.2f' % r.pnl_pct }}">

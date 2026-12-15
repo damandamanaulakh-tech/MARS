@@ -90,9 +90,12 @@ def test_daily_topup_covers_the_custom_names_with_daily_freshness(monkeypatch):
     seen = {}
 
     def fake_topup(broker, keys, load_doc, save_doc, today,
-                   fresh_within_days=4):
+                   fresh_within_days=4, **kw):
         seen["names"] = sorted(keys)
         seen["fresh"] = fresh_within_days
+        # row S22: every write of the store runs the history-basis rule
+        seen["normalize"] = callable(kw.get("normalize"))
+        seen["load_doc"] = load_doc
         return {"ok": len(keys), "skipped_fresh": 0, "failed": 0,
                 "total": len(keys)}
     monkeypatch.setattr("trading.history_store.top_up_history", fake_topup)
@@ -120,6 +123,13 @@ def test_daily_topup_covers_the_custom_names_with_daily_freshness(monkeypatch):
         assert seen["names"] == sorted({"HFCL.NS", "TCS.NS", "HELD_ONLY.NS"}
                                        | set(study_panel()))
         assert seen["fresh"] == 1               # daily window, not weekly
+        assert seen["normalize"]                # row S22: one share basis before every save
+        # row S22 (review round 2): a failed read is a failed name, never "no
+        # doc" (a 1-year doc in its place would drop the 12 years and the stamp)
+        asked = []
+        monkeypatch.setattr(db, "load_history_doc", lambda t, strict=False: asked.append(strict))
+        seen["load_doc"]("TCS.NS")
+        assert asked == [True]
     finally:
         _restore(old)
         trading_data.set_history_broker(old_hist)

@@ -92,17 +92,22 @@ def download_history(broker, ticker_to_key: dict[str, str], years: int,
             "years": years}
 
 
-def df_to_records(ticker: str, df: pd.DataFrame) -> dict:
-    """Compact Mongo doc for one ticker's history (float32 rounded)."""
+def df_to_records(ticker: str, df: pd.DataFrame, basis: Optional[dict] = None) -> dict:
+    """Compact Mongo doc for one ticker's history (float32 rounded).
+    `basis` (row S22): the doc's own record of which split/bonus its stored
+    days were put on the new share basis for; omitted when there is none."""
     recs = [
         [ts.strftime("%Y-%m-%d"), round(float(r.Open), 2), round(float(r.High), 2),
          round(float(r.Low), 2), round(float(r.Close), 2), float(r.Volume)]
         for ts, r in df.iterrows()
     ]
-    return {"_id": ticker, "ticker": ticker, "candles": recs,
-            "n": len(recs),
-            "start": recs[0][0] if recs else None,
-            "end": recs[-1][0] if recs else None}
+    doc = {"_id": ticker, "ticker": ticker, "candles": recs,
+           "n": len(recs),
+           "start": recs[0][0] if recs else None,
+           "end": recs[-1][0] if recs else None}
+    if basis:
+        doc["basis"] = basis
+    return doc
 
 
 def records_to_df(doc: dict) -> Optional[pd.DataFrame]:
@@ -128,7 +133,8 @@ def top_up_history(broker, ticker_to_key: dict[str, str],
                    save_doc: Callable[[dict], None],
                    today: date, fresh_within_days: int = 4,
                    max_fetches: int = 0,
-                   time_budget_s: float = 0.0) -> dict:
+                   time_budget_s: float = 0.0,
+                   normalize: Optional[Callable] = None) -> dict:
     """Weekly freshness pass (owner order 2026-07-27: "renewed every week").
 
     For each ticker, download only the RECENT candles (1 paginated year is
@@ -179,7 +185,21 @@ def top_up_history(broker, ticker_to_key: dict[str, str],
             old = records_to_df(doc) if doc else None
             merged = new if old is None else pd.concat([old, new])
             merged = merged[~merged.index.duplicated(keep="last")].sort_index()
-            save_doc(df_to_records(ticker, merged))
+            basis = (doc or {}).get("basis")
+            if normalize is not None:
+                # row S22: one share basis before the save (the stamp keeps
+                # rows already put on the new basis; a held stock's split is
+                # judged on the app's own evidence). A failure saves as
+                # before, except for a stamped doc: its rows would be written
+                # under a stamp they no longer match (review round 2) - that
+                # name is skipped and retried at the next top-up.
+                try:
+                    merged, basis = normalize(ticker, doc, old, merged)
+                except Exception as e:                       # noqa: BLE001
+                    log.warning("history basis check failed for %s: %s", ticker, e)
+                    if basis:
+                        raise
+            save_doc(df_to_records(ticker, merged, basis=basis))
             ok += 1
         except Exception as e:
             log.warning("weekly top-up failed for %s: %s", ticker, e)

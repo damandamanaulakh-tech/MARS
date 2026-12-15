@@ -764,23 +764,34 @@ def list_backtests(limit: int = 50) -> list:
 
 # ---------- OHLCV history store (bulk Upstox download → durable) ----------
 
-def save_history_doc(doc: dict) -> None:
-    """Upsert one ticker's full daily history (keyed by _id=ticker)."""
+def save_history_doc(doc: dict) -> bool:
+    """Upsert one ticker's full daily history (keyed by _id=ticker). Returns
+    whether the write landed (row S22, review of 15 Dec: a write Atlas
+    refused while connected was reported as stored)."""
     if not _CONNECTED or _DB is None:
-        return
+        return False
     try:
         _DB.ohlcv.replace_one({"_id": doc["_id"]}, doc, upsert=True)
+        return True
     except Exception as e:
         log.warning("Mongo save_history_doc failed: %s", e)
+        return False
 
 
-def load_history_doc(ticker: str) -> Optional[dict]:
+def load_history_doc(ticker: str, strict: bool = False) -> Optional[dict]:
+    """The stored OHLCV doc, or None. `strict` (row S22, a writer about to
+    replace the doc): a failed read raises instead of reading as 'no doc', so
+    the doc's share-basis stamp is never lost to a transient error."""
     if not _CONNECTED or _DB is None:
+        if strict:
+            raise RuntimeError("Mongo offline - the stored doc cannot be read")
         return None
     try:
         return _DB.ohlcv.find_one({"_id": ticker})
     except Exception as e:
         log.warning("Mongo load_history_doc failed: %s", e)
+        if strict:
+            raise
         return None
 
 
@@ -1413,7 +1424,7 @@ def history_docs(tickers, rows: int = 0) -> dict:
     names = [str(t) for t in (tickers or []) if t]
     if not names:
         return {}
-    proj = {"ticker": 1, "end": 1, "start": 1, "candles": 1}
+    proj = {"ticker": 1, "end": 1, "start": 1, "candles": 1, "basis": 1}
     if rows and int(rows) > 0:
         proj["candles"] = {"$slice": -int(rows)}
     out: dict = {}

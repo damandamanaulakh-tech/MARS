@@ -139,6 +139,10 @@ def test_apply_job_restates_the_position_and_replaces_its_history(held, monkeypa
     tca.set_store_reader(lambda syms: [API_ROW] if "BLSE" in syms else [])
     saved = []
     monkeypatch.setattr(db, "save_history_doc", lambda doc: saved.append(doc))
+    # row S22 (review round 2): the re-fetch reads the doc it replaces strictly
+    # (a failed read is never "no doc"); this test fakes the connection, so it
+    # fakes the read too - no stored doc yet
+    monkeypatch.setattr(db, "load_history_doc", lambda t, strict=False: None)
     import trading.brokers.upstox_instruments as ui
     monkeypatch.setattr(ui, "to_instrument_key", lambda t: "NSE_EQ|INE0NLT01028")
 

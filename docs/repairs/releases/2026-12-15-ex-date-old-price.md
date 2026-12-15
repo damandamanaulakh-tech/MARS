@@ -101,3 +101,17 @@ a band.
 - **A holding with no old-basis price at all** (no session mark and no mark received before 09:00 on
   the ex-date) has no reference and is not held, as before.
 - **Pyramid adds** (off by default) are buys and have no corporate-action guard.
+
+## Deployment
+
+PR #260 was squash-merged on 15 Dec 2026 at 19:29 IST, on the owner's "ship S21 after S20 once all 12
+checks pass".
+- Before the merge, at 19:29:13 IST: all twelve CI checks were green on 4678032; the live book's last
+  save was confirmed at 17:35:03 IST, `write_error` None, pending exports 0; the day's rotation had
+  finished 5 of 5 segments; the market was closed.
+- Main and deployed revision: 78a69273aea60138105f9036f6a13126b1e290d5.
+- `/healthz` at 19:31:12 IST: `build_commit` 78a6927, book save confirmed 19:31:02 IST, `write_error`
+  None, pending exports 0.
+- Runtime proof still owed: the next split or bonus on a held name applied on the company's ratio reads
+  CORPORATE_ACTION_PRICE_HELD "unproven" until its first trade on the new basis, then
+  CORPORATE_ACTION_NEW_BASIS_SEEN.
