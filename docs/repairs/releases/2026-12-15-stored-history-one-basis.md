@@ -49,6 +49,9 @@ Two tolerances apply:
 For ratios no real one-day move reaches (|ln r| ≥ 2·ln 1.2, the S21 line), a ratio-sized one-day
 step is a basis seam:
 - Days between two seams share one basis, so evidence for one day decides the whole run.
+- **The first day a write put on the new basis is a run boundary** (read neither way): the days
+  before it were not decided by that write, and once divided, a real ratio-sized move there no
+  longer looks like a step.
 - **Only the step into the first day after the ex-date is read across.** It is read at the midpoint
   (S20/S21's basis test), on the read side only, and only over consecutive sessions; a first post-ex
   day that came more than 5 days late is a break, read neither way. A ratio-sized drop deeper in the
@@ -57,25 +60,36 @@ step is a basis seam:
 - **Did the action show at the open?** For a carried action of ratio 1.21 or more (2·ln 1.1), with the
   app's own old-basis close of the day before: a first post-ex open nearer that close than the
   close ÷ ratio means the market did not carry it out that day. Nothing is divided; it is paused.
+- **Nothing before the first day after the ex-date.** While the frame holds no day after an action
+  and its stored days are on one basis, nothing is divided or stamped (the ex-date's own re-fetch
+  ends the day before): whether the market carried it out shows only from that day.
 
 Where the app cannot tell, nothing is divided.
 
 **What reads it.** In the exit pass (`engine.refresh`), each held stock's frame is put on one basis
-before any score, tripwire or peer reading:
+before any score, tripwire or peer reading. An older action's evidence is compared through the
+ratios of the newer ones only once the frame holds a day after them (a split held back on the
+morning of its ex-date moved nothing):
 - **Score paused:** a stock with an undecided day inside the score's look-back (260 bars momentum,
   70 composite) gets no score. That uses the existing "score unavailable" path, so decay and the
   tightened trail wait. The HOLD line carries `current_score: null` and `score_paused`, and Positions
   shows no older number.
 - **Danger paused:** a stock with an undecided day inside 70 bars is no tripwire target. As a peer it
   counts as missing, instead of being re-read from the store.
-- **Other holdings protected:** the stock is also left out of other holdings' sector score (review
-  hole 2).
+- **Other holdings protected:** while an undecided day sits in the last 22 closes (what the sector
+  basket of T12W_0094 and the composite sector score read), the stock is left out of other
+  holdings' peer and sector readings (review hole 2). As a target of its own tripwires the window
+  stays 70 bars.
 - **Unchanged frames:** the stop watch and the valuation re-mark keep the frames as stored; each has
   its own corporate-action guard.
 - **Journal:** HISTORY_BASIS_RESTATED (once), HISTORY_BASIS_UNDECIDED (when it starts, then once a
-  day while something is paused), HISTORY_BASIS_DECIDED (whenever a pause lifts). Each line names
-  what is paused (score only, or score and danger) and, for an action not carried out, says the days
-  were put back on the old share price. The state lives on the book (`history_basis`), saved to the
+  day while something is paused), HISTORY_BASIS_DECIDED (whenever a pause lifts - also when the
+  undecided days age out of what the checks read, or the action stops being one of the holding's,
+  as when S20 closes a revised ex-date's twin). Each line names what that action pauses and what
+  runs again; an action whose ratio is not on record is never given one. A read-side restatement
+  retires once the stored history no longer needs it. A HOLD line is also written when the score
+  pause starts or lifts during the day, so Positions never shows a score the exit pass is not
+  using. The state lives on the book (`history_basis`), saved to the
   file and to Mongo both ways, merged pass by pass (a holding missing from one pass keeps its
   record), not read back from the trimmed journal.
 
@@ -83,14 +97,22 @@ before any score, tripwire or peer reading:
 daily and weekly top-up merge, the 12-year re-fetch after an action, and your N200 download button:
 - **Stamped rows stay on the new basis.** On rows the doc's stamp says are already restated, a raw
   row from a new download is divided. A row that matches neither keeps the stored value, for example
-  after a revised print.
+  after a revised print. A row outside every stamp always takes the download.
+- **A later re-base is followed.** When Upstox re-bases the history for a later split, one shift
+  explains the rows the stamp alone does not (unstamped rows move by it; stamped rows by it, or by it
+  times the stamp's ratio when the download is raw for the stamp). It must explain at least 60% of
+  those rows, and at least 5 (both ASSUMED); fewer are revisions.
+- **A doc that cannot be read or checked is never replaced.** The re-fetch fails and retries at the
+  next pass; a top-up counts the name failed (a failed read is never "no doc", which would save a
+  1-year doc over 12 years); the owner download skips it.
 - **Held stocks are judged on their own evidence.** Only days decided by same-day evidence, or
   sharing a run with such a day, are written. A basis is never read from the step itself when
   writing; that inference stays on the read side, every pass.
 - **The doc records what was done** (`basis`): per action, its ratio, boundary, state and the first
   day whose basis was decided. A later write that cannot decide never erases that record. If Upstox
   later re-bases the whole history for another action, the stored rows follow it instead of being
-  kept on the old basis.
+  kept on the old basis. A put-back for an action not carried out is stamped too (on the old basis),
+  so a re-based download after the holding is sold is put back again.
 - **Unchanged names:** a stock no one holds and never stamped is saved exactly as before.
 - **Journal:** HISTORY_BASIS_STORED, only for a doc whose write landed (checked per doc). A held
   stock's landed restatement is kept on the book, so Positions can say the stored chart is corrected.
@@ -101,12 +123,15 @@ daily and weekly top-up merge, the 12-year re-fetch after an action, and your N2
   re-based days, and never once the holding has absorbed the action.
 - **Each day is labelled by its own evidence:** its overlap with the copy or a mark, else the run it
   shares with such a day, else "raw" (days before an ex-date). It starts after any earlier action's
-  ex-date.
+  ex-date, unless the holding's record shows that action was not carried out. Once an early re-base
+  is seen, a stretch with no evidence of its own is left out instead of labelled "raw" (it could be
+  a real ratio-sized fall inside a re-based history).
 - **The ex-date's own top-up** also copies from the doc it replaces, which was written before that
   day. This covers a holding bought the day before.
 - **An early re-base:** a later value about one ratio below the first means Upstox re-based early.
-  It is journaled once as HISTORY_ADJUSTED_EARLY, the first values are kept, and new days are
-  labelled as already adjusted.
+  It is journaled once as HISTORY_ADJUSTED_EARLY, the first values are kept, and a new day is added
+  only with evidence of its own basis (a mark, or the run it shares with one); the rest are left
+  out.
 - **Pruning:** copies are dropped for stocks no longer held and after 800 days.
 
 **Which actions** (`history_basis.actions_for_position`):
@@ -181,6 +206,15 @@ Sealed research inputs (`exits.py`, `fees.py`, `calendars.py`, `intraday_bars.py
   drop forward. This is unchanged and is its own row.
 - **Old docs never stamped:** a stored doc whose pre-ex days are missing from the new download keeps
   them as stored.
+- **Two actions where the earlier one was bought after:** the later action's copy starts after the
+  earlier ex-date, so older days stay undecided (the score pauses while they are within 260 bars)
+  and the stored chart keeps a step at the earlier ex-date. Not upheld as a fault by the second
+  review (1 of 2), stated here.
+- **The order of actions:** carried actions are judged before the ones not carried out. A case where
+  that order pauses a stock needlessly needs stored days the writes would already have put back; not
+  upheld (1 of 2).
+- **HISTORY_BASIS_STORED repeats** on every top-up while Upstox keeps serving a re-based (or raw)
+  version of rows already put on one basis; each line says truthfully what that write did.
 - **The wording of HISTORY_ADJUSTED_EARLY** says Upstox re-based "before the ex-date" whenever the copy
   sees a re-based day; for an overnight re-base on the evening before, that is literally true but does
   not say which evening. The timing study above is what measures it.
@@ -214,5 +248,41 @@ fails on the first build:
 
 Not upheld: engine-5 (0 of 2 skeptics), store-2 (1 of 2; its wording note is in Known limits).
 
-Mutation check after the fixes: 60 of 60 guards switched off one at a time, each caught by a failing
+Mutation check after the first round's fixes: 60 of 60 guards switched off one at a time, each caught by a failing
 test (`scratchpad mut_s22.py`).
+
+### Second review
+
+A second independent review of the fixes (same three lenses, two skeptics per finding, a critic)
+reported 16 findings; 12 were upheld by both skeptics, 11 distinct (the rule and the store lens
+found the same top-up fault). The rule and store skeptics and the critic re-ran after a usage limit.
+All upheld ones are fixed, each with a test that fails on the first round's code:
+
+| Finding | What went wrong | Fix |
+|---|---|---|
+| E0 (medium) | A write across a real ratio-sized move let older days take the stamped days' basis with no evidence, and a later correct download could then halve correct rows | The stamp's first day is a run boundary; the re-base check below |
+| R0 (medium) | The re-base was never found on a top-up (untouched rows diluted it), so stamped rows went back to the old basis | Found among odd rows only |
+| R1 (medium) | With a re-base found, a revised print after the re-basing split was replaced by the stored value times the shift | A row outside every stamp takes the download |
+| S2 (medium) | Raw-for-the-stamp rows picked the wrong shift and the write doubled every day before the later split | One shift that explains unstamped and stamped rows alike |
+| E1 (medium) | A revised twin closed by S20 left a permanent false pause | Retired with a DECIDED line |
+| E2 (low) | A split held back on its ex-date morning paused an older, correct split | The divisor needs a day after the action |
+| E3 (low) | A read-side restatement never retired | Retired once the store needs none |
+| E4 (low) | A paused stock was left out as a peer for 70 bars, not the 22 its readings take | Peer window 22 |
+| E5 (low) | DECIDED always named both checks; an aged-out pause was silent; a ratio was invented; one pause on every action | Per-action pause, exact wording |
+| E6 (low) | The pause rode on the once-a-day HOLD line | A HOLD line on a pause change |
+| S3 (low) | The STORED line said "divided" for an action not carried out | Per-kind wording |
+
+The critic then found three more, each reproduced on both builds before fixing:
+
+| Finding | What went wrong | Fix |
+|---|---|---|
+| C0 (high) | The ex-date's re-fetch (no day after the ex-date yet) divided and stamped a small split the market then did not carry out: a permanent fake rally | Nothing restated or stamped before the first day after it while the stored days are on one basis |
+| C1 (medium) | A first copy taken after an early re-base labelled a stretch with no evidence "raw", so a real ratio-sized fall was divided away, read and stored | That stretch is left out; it pauses |
+| C2 (medium) | A put-back for an action not carried out was never stamped, so after the sale the next top-up stored a fake step | Stamped on the old basis |
+
+Also done though not upheld by both (1 of 2 each): a doc that cannot be read or checked is never
+replaced without its stamp; an earlier row not carried out no longer cuts a copy.
+Not upheld, stated under Known limits: the order of actions (1 of 2).
+
+Mutation check after the second round: 84 of 84 guards switched off one at a time, each caught by a
+failing test.
