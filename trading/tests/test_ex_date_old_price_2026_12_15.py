@@ -231,6 +231,9 @@ def test_two_old_prices_after_the_ex_date_name_the_action_suspect(eng):
         t = datetime(2026, 12, 16, 4, 30) + timedelta(minutes=30 * i)
         eng.apply_corporate_actions(today=date(2026, 12, 16), now=t, actions_for=lambda s: [],
                                     quotes=_quotes(px, t), asked=[pos.ticker])
+        if i == 0:                                   # one old price is no evidence
+            assert not pos.ca_pending[KEY].get("suspect_at")
+            assert not _journal(eng, "CORPORATE_ACTION_SUSPECT")
     lines = _journal(eng, "CORPORATE_ACTION_SUSPECT")
     assert len(lines) == 1 and "looks not carried out" in lines[0]["why"]
     assert pos.ca_pending[KEY]["suspect_at"] and ca.price_conflict(pos, 912.0, "2026-12-16") == "unproven"
@@ -260,3 +263,25 @@ def test_the_proof_replaces_the_record(eng):
     assert ca.prove_new_basis(pos, 604.0, EX, AT_10.isoformat())
     assert before == snap and pos.ca_pending[KEY] is not before
     assert not ca.prove_new_basis(pos, 600.0, EX, AT_10.isoformat())      # once
+
+
+def test_two_old_prices_on_the_ex_date_itself_are_no_evidence(eng):
+    """Before a name's first trade on the ex-date its LTP is yesterday's last
+    trade, which differs from yesterday's stored close: two different old
+    prices that day are no sign the action was not carried out."""
+    pos, _ = _applied(eng)
+    for i, px in enumerate((905.0, 907.5)):
+        t = AT_10 + timedelta(minutes=30 * i)
+        eng.apply_corporate_actions(today=date.fromisoformat(EX), now=t, actions_for=lambda s: [],
+                                    quotes=_quotes(px, t), asked=[pos.ticker])
+    assert len(pos.ca_pending[KEY].get("held_prices") or []) == 2
+    assert not pos.ca_pending[KEY].get("suspect_at")
+    assert not _journal(eng, "CORPORATE_ACTION_SUSPECT")
+
+
+def test_a_price_before_the_ex_date_proves_nothing(eng):
+    pos, _ = _applied(eng)
+    day_before = (date.fromisoformat(EX) - timedelta(days=1)).isoformat()
+    assert ca.prove_new_basis(pos, 604.0, day_before, AT_10.isoformat()) == []
+    assert not pos.ca_pending[KEY].get("proven_at")
+    assert ca.prove_new_basis(pos, 604.0, EX, AT_10.isoformat()) == [KEY]
