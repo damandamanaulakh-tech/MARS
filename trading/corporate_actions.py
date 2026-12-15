@@ -464,10 +464,14 @@ SESSION_MARKS_KEPT = 7
 
 def decisive(ratio, sessions: int = 1) -> bool:
     """True when the price can tell a carried-out action (price x 1/ratio) from
-    one that was not (price x 1) over `sessions` sessions: the two answers are
-    more than two real moves apart. A small bonus (1:10, 1:2) never is, and a
-    bigger one stops being after a few sessions: then the company's announced
-    ratio is applied as before (the owner's S7 rule)."""
+    one that was not (price x 1): the two answers are more than two real
+    one-session moves apart. A small bonus (1:10, 1:2) never is: then the
+    company's announced ratio is applied as before (the owner's S7 rule).
+    The engine asks with one session (review of 15 Dec, round 2: widening the
+    allowance with the sessions since the reference let an open action go
+    silent after one day with no price, while a real move across the
+    midpoint over a few sessions is far rarer than that gap). `sessions` is
+    kept for the measurements that use it."""
     r = _f(ratio)
     k = max(1, int(sessions or 1))
     return bool(r) and r > 0 and abs(math.log(r)) >= 2 * k * MAX_SESSION_MOVE_LOG - 1e-12
@@ -530,15 +534,31 @@ def price_conflict(pos, price, today_iso: str) -> Optional[str]:
             ref = _record_reference(pos, key, rec, today_iso)
             if ref is None:
                 continue
-            k = sessions_between(ref[0], today_iso)
-            if decisive(r, k) and basis_verdict(r, ref[1], q, k) == "moved":
+            if decisive(r) and basis_verdict(r, ref[1], q) == "moved":
                 return "pending"
         elif (state == "applied" and rec.get("check") == "confirmed"
               and rec.get("applied_day") == today_iso and _f(rec.get("ref_price"))):
-            k = sessions_between(str(rec.get("ref_day") or today_iso), today_iso)
-            if decisive(r, k) and basis_verdict(r, rec["ref_price"], q, k) == "not_moved":
+            if decisive(r) and basis_verdict(r, rec["ref_price"], q) == "not_moved":
                 return "applied_today"
     return None
+
+
+def book_prices(portfolio, prices, today_iso: str):
+    """A copy of `prices` without any held name's price on the other basis than
+    its holding (price_conflict) - for the screens that value the book (review
+    of 15 Dec, round 2: the dashboard and Positions showed a split that is
+    still open as a false loss). Keeps a QuoteBatch's evidence. Never changes
+    the caller's mapping (a shared cache may own it)."""
+    from . import quote_evidence as qe
+    if not prices:
+        return prices
+    drop = set()
+    for t, pos in list(getattr(portfolio, "positions", {}).items()):
+        if t in prices and getattr(pos, "ca_pending", None) and price_conflict(pos, prices.get(t), today_iso):
+            drop.add(t)
+    if not drop:
+        return prices
+    return qe.select(prices, lambda t, v: t not in drop)
 
 
 def unresolved(pos) -> bool:
@@ -576,15 +596,37 @@ def record_session_mark(pos, day_iso: str, price, keep: int = SESSION_MARKS_KEPT
 def reference_mark(pos, ca: dict, today_iso: str) -> Optional[tuple]:
     """(day, price) the price check compares with: the latest session mark from
     before the ex-date - or, for an action already judged 'not moved', the
-    latest one before today (judged on the old basis, so the reference rolls
-    forward and the allowance stays one session wide)."""
+    latest one before today (judged on the old basis; marks on the other basis
+    are never recorded, so the reference rolls forward on the old one). With no
+    such session mark, the holding's last mark received before 09:00 IST on
+    the ex-date (review of 15 Dec, round 2: every holding starts with no
+    session marks on the day this deploys)."""
     rec = (getattr(pos, "ca_pending", None) or {}).get(ca_key(ca)) or {}
     before = today_iso if rec.get("state") == "unconfirmed" else ca["ex_date"]
     marks = getattr(pos, "session_marks", None) or {}
     days = sorted(d for d in marks if isinstance(d, str) and d < before and _f(marks[d]))
-    if not days:
+    if days:
+        return days[-1], float(marks[days[-1]])
+    return old_basis_mark(pos, ca["ex_date"])
+
+
+def old_basis_mark(pos, ex_date_iso: str) -> Optional[tuple]:
+    """(day, price) of the holding's last mark RECEIVED before 09:00 IST on the
+    ex-date - certainly on the old basis (the pre-open match from ~09:08
+    already trades on the new one). Any source: before the ex-date a stored
+    close is not yet back-adjusted. None when there is no such mark."""
+    from .portfolio_marks import last_mark
+    mark = last_mark(pos)
+    if not mark:
         return None
-    return days[-1], float(marks[days[-1]])
+    try:
+        t = datetime.fromisoformat(str(mark.get("received_at")).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    t = t.replace(tzinfo=timezone.utc) if t.tzinfo is None else t.astimezone(timezone.utc)
+    if t >= _ex_preopen_utc(ex_date_iso):
+        return None
+    return (t + timedelta(hours=5, minutes=30)).date().isoformat(), float(mark["price"])
 
 
 def _restate_session_marks(pos, ca: dict) -> None:
@@ -597,6 +639,12 @@ def _restate_session_marks(pos, ca: dict) -> None:
     ratio = float(ca["ratio"])
     marks = getattr(pos, "session_marks", None) or {}
     pos.session_marks = {d: round(float(v) / ratio, 4) for d, v in marks.items()}
+
+
+def _ex_preopen_utc(ex_date_iso: str) -> datetime:
+    """09:00 IST on the ex-date (the pre-open session starts), tz-aware UTC."""
+    d = date.fromisoformat(ex_date_iso)
+    return datetime(d.year, d.month, d.day, 9, 0, tzinfo=timezone.utc) - timedelta(hours=5, minutes=30)
 
 
 def _ex_open_utc(ex_date_iso: str) -> datetime:

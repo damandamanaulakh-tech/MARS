@@ -230,6 +230,11 @@ def positions_view(
 
     tickers = [pos.ticker for pos in p.positions.values()]
     prices, quotes_live = state.marks(tickers)
+    # row S20 (review of 15 Dec, round 2): a holding whose split/bonus is still
+    # open is shown at its last price on its own basis, not at a price that
+    # already shows the action (a false loss, a false 'stop met')
+    from trading import corporate_actions as _ca
+    prices = _ca.book_prices(p, prices, _ca._ist_date(datetime.utcnow()).isoformat())
 
     # F4: latest journaled current_score per ticker (from HOLD entries) so we
     # can flag positions decaying toward the score-decay exit floor — each
@@ -1027,6 +1032,9 @@ def _sell_one(ticker: str, typed: str, shown: str = ""):
             # quotes - so a confirmed action is applied before the booking, and
             # a price on the other basis is never used (it leaves `prices`)
             eng._absorb_corporate_actions("owner_sale_quote", prices)
+            if ticker not in prices:
+                return RedirectResponse(f"/positions?error=split_waiting&t={quote(ticker)}",
+                                        status_code=303)
         px = prices.get(ticker)
         if px and px > 0 and live and (not isinstance(prices, qe.QuoteBatch) or qe.executable(prices, ticker, live_only=True)):
             quote_ev = qe.observation(prices, ticker)
@@ -1105,11 +1113,22 @@ def _owner_sell_many(p, eng, tickers, reason, put_owner_gate):
     journal line and saves. Returns (closed, already_sold, no_price, left_open)."""
     closed, already_sold, no_price, left_open = [], [], [], []
     prices, _live = state.marks(tickers, max_age=_OWNER_FILL_MAX_AGE)   # row X8
+    # row S20 (review of 15 Dec, round 2): the live prices in hand settle an
+    # open split/bonus first, as a single Sell does (outside the book lock)
+    had = set(prices)
+    try:
+        eng._absorb_corporate_actions("owner_sale_quote", prices)
+    except Exception:                                   # noqa: BLE001
+        log.exception("corporate-action check before a bulk owner sale failed")
+    held_for_split = had - set(prices)
     market_closed = False
     for t in tickers:
         if market_closed or market_gate.trading_blocked(state.cfg()):
             market_closed = True
             left_open.append(f"{t}: market closed before it was reached")
+            continue
+        if t in held_for_split:
+            left_open.append(f"{t}: split/bonus not settled yet - the price shows it, the holding does not; left open")
             continue
         px = prices.get(t)
         if not px or px <= 0:

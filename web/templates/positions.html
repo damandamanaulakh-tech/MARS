@@ -110,8 +110,7 @@
 <div class="bg-amber-50 border border-amber-300 text-amber-900 p-3 mb-4 text-sm" data-split-waiting="1">
   <strong>{{ request.query_params.get('t') }}</strong> has a split or bonus the app has not settled yet, and
   the price you sold at already shows it while the holding does not. Nothing was sold. The app applies it as
-  soon as a live price confirms it (that needs your Upstox login), or on the company's ratio once its
-  5-session window ends; then sell again.
+  soon as a live price shows it (that needs your Upstox login); then sell again.
 </div>
 {% elif error == 'split_old_price' %}
 <div class="bg-amber-50 border border-amber-300 text-amber-900 p-3 mb-4 text-sm" data-split-old-price="1">

@@ -120,10 +120,15 @@ def test_a_row_the_market_did_not_carry_out_is_held_and_named_once_a_day(eng):
     eng.portfolio.positions = {pos.ticker: pos}
     assert _run(eng, _act(), _quotes(318.0)) == []
     assert pos.qty == 100 and pos.entry_price == 320.0 and pos.ca_applied == []
+    # one reading on the old basis is not yet a verdict (it can be the
+    # official close before the first trade): two different prices are
     rec = pos.ca_pending[KEY]
-    assert rec["state"] == "unconfirmed" and rec["last"]["quote"] == 318.0
-    assert _run(eng, _act(), _quotes(319.0, AT_10 + timedelta(minutes=30)),
-                now=AT_10 + timedelta(minutes=30)) == []
+    assert rec["state"] == "waiting" and rec["seen_old"] == [318.0]
+    assert _journal(eng, "CORPORATE_ACTION_UNCONFIRMED") == []
+    t2, t3 = AT_10 + timedelta(minutes=30), AT_10 + timedelta(minutes=60)
+    assert _run(eng, _act(), _quotes(319.0, t2), now=t2) == []
+    assert pos.ca_pending[KEY]["state"] == "unconfirmed" and pos.ca_pending[KEY]["last"]["quote"] == 319.0
+    assert _run(eng, _act(), _quotes(318.5, t3), now=t3) == []
     lines = _journal(eng, "CORPORATE_ACTION_UNCONFIRMED")
     assert len(lines) == 1 and lines[0]["key"] == KEY and "NOT applied" in lines[0]["why"]
     assert pos.ca_pending[KEY]["checks"] == 2
@@ -215,7 +220,7 @@ def test_a_never_priced_action_is_applied_on_its_last_window_session(eng):
     applied = _run(eng, act, qe.QuoteBatch({}), today=last, now=datetime(2026, 12, 21, 5, 0))
     assert len(applied) == 1 and pos.qty == 5000
     assert applied[0]["price_check"]["status"] == "window_end_unpriced"
-    assert "whole window" in applied[0]["why"]
+    assert "5-session window" in applied[0]["why"]
 
 
 def test_a_held_action_is_judged_next_session_against_the_last_old_basis_price(eng):
@@ -231,22 +236,30 @@ def test_a_held_action_is_judged_next_session_against_the_last_old_basis_price(e
     assert _run(eng, _act(), _quotes(317.0, nxt), now=nxt, today=date(2026, 12, 16)) == []
     rec = pos.ca_pending[KEY]
     assert pos.qty == 100 and rec["state"] == "unconfirmed"
-    assert rec["last"]["ref_day"] == EX and rec["last"]["sessions"] == 1
-    # the day after, a price that halved from that mark still applies it
+    assert pos.session_marks["2026-12-16"] == 317.0
+    # the day after, the reference has rolled to the last old-basis price
+    # (16 Dec), and a price that halved from it applies the action
     nxt2 = datetime(2026, 12, 17, 4, 30)
     applied = _run(eng, _act(), _quotes(158.0, nxt2), now=nxt2, today=date(2026, 12, 17))
     assert len(applied) == 1 and pos.qty == 200
     assert applied[0]["price_check"]["status"] == "confirmed"
+    assert applied[0]["price_check"]["ref_day"] == "2026-12-16"
 
 
 def test_a_held_action_leaving_its_window_is_named_not_carried_out_once(eng):
     pos = _pos()
     eng.portfolio.positions = {pos.ticker: pos}
     _run(eng, _act(), _quotes(318.0))
+    _run(eng, _act(), _quotes(319.0, AT_10 + timedelta(minutes=30)), now=AT_10 + timedelta(minutes=30))
+    assert pos.ca_pending[KEY]["state"] == "unconfirmed"
     later = date(2026, 12, 22)                   # EX no longer in the 5-session window
     assert EX not in ca.recent_sessions(later)
+    # a call with no quotes settles nothing (review of 15 Dec, round 2) ...
     _run(eng, _act(), today=later, now=datetime(2026, 12, 22, 5, 0))
-    _run(eng, _act(), today=later, now=datetime(2026, 12, 22, 5, 30))
+    assert pos.ca_pending[KEY]["state"] == "unconfirmed"
+    # ... the pass's own call does, once
+    _run(eng, _act(), qe.QuoteBatch({}), today=later, now=datetime(2026, 12, 22, 5, 0))
+    _run(eng, _act(), qe.QuoteBatch({}), today=later, now=datetime(2026, 12, 22, 5, 30))
     assert pos.ca_pending[KEY]["state"] == "expired" and pos.qty == 100
     assert len(_journal(eng, "CORPORATE_ACTION_NOT_CARRIED_OUT")) == 1
 
@@ -264,14 +277,15 @@ def test_a_waiting_action_never_priced_in_its_window_is_applied_on_the_company_r
     pos.last_mark = {"price": 320.0, "source": "quote_response",
                      "received_at": "2026-12-18T05:00:00+00:00", "asof": None, "provider_time": None}
     later = date(2026, 12, 22)
-    applied = _run(eng, [], today=later, now=datetime(2026, 12, 22, 5, 0))
+    assert _run(eng, [], today=later, now=datetime(2026, 12, 22, 5, 0)) == []     # no quotes: waits
+    applied = _run(eng, [], qe.QuoteBatch({}), today=later, now=datetime(2026, 12, 22, 5, 0))
     assert len(applied) == 1 and pos.qty == 200 and pos.entry_price == 160.0
     assert applied[0]["price_check"]["status"] == "window_end_unpriced"
     assert applied[0]["price_check"]["late"] is True
     assert "after its 5-session window ended" in applied[0]["why"]
     assert pos.ca_pending[KEY]["state"] == "applied" and KEY in pos.ca_applied
     assert pos.last_mark["price"] == 160.0
-    assert _run(eng, [], today=later, now=datetime(2026, 12, 22, 5, 30)) == []   # once
+    assert _run(eng, [], qe.QuoteBatch({}), today=later, now=datetime(2026, 12, 22, 5, 30)) == []   # once
 
 
 def test_a_plain_price_or_a_yahoo_close_never_decides(eng):
@@ -391,6 +405,7 @@ def test_a_judged_not_carried_out_verdict_travels_with_the_closed_trade(eng):
     pos = _pos()
     eng.portfolio.positions = {pos.ticker: pos}
     _run(eng, _act(), _quotes(318.0))
+    _run(eng, _act(), _quotes(319.0, AT_10 + timedelta(minutes=30)), now=AT_10 + timedelta(minutes=30))
     eng._close(pos.ticker, 318.0, "OWNER_SELL", AT_10)
     check = eng.portfolio.trades[-1].trade_evidence["exit"]["corporate_action_check"]
     assert check[KEY]["state"] == "unconfirmed" and check[KEY]["ratio"] == 2.0
@@ -465,22 +480,28 @@ def test_once_the_price_says_not_moved_the_company_ratio_never_overrules_it(eng)
     eng.portfolio.positions = {pos.ticker: pos}
     act = _act(ex="2026-12-14")
     _run(eng, act, _quotes(319.0, _at(MON)), now=_at(MON), today=MON)
+    _run(eng, act, _quotes(318.5, _at(MON, 5, 0)), now=_at(MON, 5, 0), today=MON)
     assert pos.ca_pending["BLSE|2026-12-14"]["state"] == "unconfirmed"
     assert _run(eng, act, now=_at(WED), today=WED) == []
     assert _run(eng, act, _quotes(320.0, _at(WED)), now=_at(WED), today=WED) == []
     assert pos.qty == 100 and pos.ca_pending["BLSE|2026-12-14"]["state"] == "unconfirmed"
+    # and the price, not the gap, still decides: a halved price two sessions on applies it
+    applied = _run(eng, act, _quotes(160.0, _at(WED, 5, 0)), now=_at(WED, 5, 0), today=WED)
+    assert len(applied) == 1 and applied[0]["price_check"]["status"] == "confirmed"
 
 
 def test_a_rally_the_wrong_way_is_never_read_as_the_split(eng):
     pos = _pos()
     eng.portfolio.positions = {pos.ticker: pos}
-    assert _run(eng, _act(), _quotes(410.0)) == []                 # +28% rally, 1:1 bonus
-    assert pos.qty == 100 and pos.ca_pending[KEY]["state"] == "unconfirmed"
+    # +45%: beyond one session's allowance, so the round-1 band read it as
+    # 'moved' and applied the bonus; it is nearer the old basis
+    assert _run(eng, _act(), _quotes(465.0)) == []
+    assert pos.qty == 100 and pos.ca_pending[KEY]["state"] in ca.UNRESOLVED
     cons = _act(ratio=0.1, kind="consolidation", subject="Consolidation Re 1 To Rs 10")
     pos2 = _pos(ticker="BLSE.NS")
     eng.portfolio.positions = {pos2.ticker: pos2}
-    assert _run(eng, cons, _quotes(240.0)) == []                   # a -25% fall, not x10
-    assert pos2.qty == 100 and pos2.ca_pending[KEY]["state"] == "unconfirmed"
+    assert _run(eng, cons, _quotes(224.0)) == []                   # a -30% fall, not x10
+    assert pos2.qty == 100 and pos2.ca_pending[KEY]["state"] in ca.UNRESOLVED
 
 
 def test_an_unchanged_last_price_is_no_evidence_and_the_window_end_applies_the_ratio(eng):
@@ -509,7 +530,20 @@ def test_the_duplicate_check_is_bounded_to_a_few_sessions(eng):
     assert applied[0]["price_check"]["status"] == "no_reference"
 
 
-def test_a_price_that_shows_an_open_action_is_kept_out_of_the_pass(eng):
+@pytest.fixture()
+def frozen(monkeypatch):
+    """The engine's clock at 10:00 IST on the ex-date, whatever today is
+    (review of 15 Dec, round 2: these tests read the real clock)."""
+    import trading.engine as engine_mod
+
+    class Clock(datetime):
+        @classmethod
+        def utcnow(cls):
+            return AT_10
+    monkeypatch.setattr(engine_mod, "datetime", Clock)
+
+
+def test_a_price_that_shows_an_open_action_is_kept_out_of_the_pass(eng, frozen):
     """Reviewer's case: while a real split waits, the scan marked the
     unadjusted holding at the new price and latched the kill switch."""
     from trading import portfolio_marks as pm
@@ -531,7 +565,7 @@ def test_a_price_that_shows_an_open_action_is_kept_out_of_the_pass(eng):
     assert q2 == {pos.ticker: 318.0}
 
 
-def test_a_refetched_price_on_the_other_basis_never_replaces_the_pass_quote(eng, monkeypatch):
+def test_a_refetched_price_on_the_other_basis_never_replaces_the_pass_quote(eng, monkeypatch, frozen):
     pos = _pos()
     pos.ca_pending = {KEY: {"state": "unconfirmed", "ratio": 2.0, "ex_date": EX, "subject": "Bonus 1:1"}}
     eng.portfolio.positions = {pos.ticker: pos}
@@ -548,8 +582,12 @@ def test_no_mark_is_recorded_before_the_open_or_on_the_other_basis(eng):
     _run(eng, [], _quotes(321.0, PRE_OPEN), now=PRE_OPEN)
     assert EX not in pos.session_marks                             # yesterday's price, pre-open
     pos.ca_pending = {KEY: {"state": "unconfirmed", "ratio": 2.0, "ex_date": EX, "subject": "Bonus 1:1"}}
-    _run(eng, [], _quotes(160.0))                                  # rows unreadable this pass
-    assert EX not in pos.session_marks
+    _run(eng, [], {pos.ticker: 160.0})                             # a price that cannot decide
+    assert EX not in pos.session_marks and pos.qty == 100
+    # with the rows unreadable, the open record is still judged from itself:
+    # an executable halved price applies it, and its mark is on the new basis
+    applied = _run(eng, [], _quotes(160.0))
+    assert len(applied) == 1 and pos.qty == 200 and pos.session_marks[EX] == 160.0
 
 
 def test_a_pre_open_old_price_is_no_verdict(eng):
@@ -570,14 +608,28 @@ def test_a_holding_sold_before_the_apply_lock_is_not_restated(eng):
 
 
 def test_a_published_record_is_never_changed_in_place(eng):
-    pos = _pos()
+    """Every record published to pos.ca_pending is snapshotted at the moment it
+    is published; none may change afterwards (a save may be reading it)."""
+    import copy
+    published = []
+
+    class Spy(PaperPosition):
+        def __setattr__(self, name, value):
+            if name == "ca_pending" and isinstance(value, dict):
+                published.extend((rec, copy.deepcopy(rec)) for rec in value.values()
+                                 if isinstance(rec, dict))
+            super().__setattr__(name, value)
+    pos = Spy(**{f: getattr(_pos(), f) for f in ("ticker", "qty", "entry_price", "entry_date", "sector",
+                                                 "peak_price", "entry_score", "reasoning", "stop_price",
+                                                 "target_price", "mode")})
+    pos.session_marks = {"2026-12-14": 320.0}
     eng.portfolio.positions = {pos.ticker: pos}
-    _run(eng, _act(), _quotes(318.0))
-    first = pos.ca_pending[KEY]
-    snap = dict(first)
-    _run(eng, _act(), _quotes(317.0, AT_10 + timedelta(minutes=30)), now=AT_10 + timedelta(minutes=30))
-    assert first == snap and pos.ca_pending[KEY] is not first
-    assert pos.ca_pending[KEY]["checks"] == 2
+    for i, px in enumerate((318.0, 319.0, 318.5)):
+        t = AT_10 + timedelta(minutes=30 * i)
+        _run(eng, _act(), _quotes(px, t), now=t)
+    assert pos.ca_pending[KEY]["state"] == "unconfirmed" and len(published) >= 3
+    for rec, snap in published:
+        assert rec == snap
 
 
 def test_a_duplicate_leaving_its_window_is_named_as_one(eng):
@@ -586,7 +638,7 @@ def test_a_duplicate_leaving_its_window_is_named_as_one(eng):
                                           "subject": "Bonus 1:1", "duplicate_of": [KEY]}}
     eng.portfolio.positions = {pos.ticker: pos}
     later = date(2026, 12, 28)
-    _run(eng, [], today=later, now=_at(later))
+    _run(eng, [], qe.QuoteBatch({}), today=later, now=_at(later))
     assert pos.ca_pending["BLSE|2026-12-17"]["state"] == "duplicate_closed" and pos.qty == 100
     line = _journal(eng, "CORPORATE_ACTION_DUPLICATE_CLOSED")
     assert len(line) == 1 and "same action" in line[0]["why"]
@@ -621,3 +673,94 @@ def test_the_booking_guard_reads_the_booking_day_not_the_real_clock(eng):
     with pytest.raises(ValueError, match="^quote_stale_corporate_action:applied_today$"):
         eng._close(pos.ticker, 320.0, "TAKE_PROFIT", datetime(2027, 1, 5, 4, 30))
     assert eng.portfolio.trades == []
+
+
+
+# ------------------------------------------ review of 15 Dec, round 2 --
+THU, DEC24 = date(2026, 12, 17), date(2026, 12, 24)
+
+
+def test_an_open_action_never_goes_silent_after_a_day_with_no_price(eng):
+    """Reviewer's case: 'unconfirmed' Tue, no price Wed, Thu 160: the
+    allowance used to widen with the gap, the conflict test fell silent, the
+    stop sweep sold the unadjusted holding at 160 and the 160 became the
+    reference. Now the price keeps deciding."""
+    pos = _pos()
+    eng.portfolio.positions = {pos.ticker: pos}
+    _run(eng, _act(), _quotes(321.5))
+    _run(eng, _act(), _quotes(320.9, AT_10 + timedelta(minutes=30)), now=AT_10 + timedelta(minutes=30))
+    assert pos.ca_pending[KEY]["state"] == "unconfirmed"
+    assert ca.price_conflict(pos, 160.0, "2026-12-17") == "pending"
+    with pytest.raises(ValueError, match="^quote_stale_corporate_action:pending$"):
+        eng._close(pos.ticker, 160.0, "STOP_LOSS", _at(THU))
+    applied = _run(eng, _act(), _quotes(160.0, _at(THU)), now=_at(THU), today=THU)
+    assert len(applied) == 1 and pos.qty == 200 and "2026-12-17" in pos.session_marks
+    assert pos.session_marks["2026-12-17"] == 160.0 and eng.portfolio.trades == []
+
+
+def test_one_reading_near_the_old_price_is_no_verdict(eng):
+    """Reviewer's case: the 09:15 LTP is the official close (321.5), not the
+    15:35 mark (320): one reading is not 'not carried out'."""
+    pos = _pos()
+    eng.portfolio.positions = {pos.ticker: pos}
+    _run(eng, _act(), _quotes(321.5))
+    assert pos.ca_pending[KEY]["state"] == "waiting"
+    assert _journal(eng, "CORPORATE_ACTION_UNCONFIRMED") == []
+    applied = _run(eng, _act(), _quotes(160.5, AT_10 + timedelta(minutes=30)), now=AT_10 + timedelta(minutes=30))
+    assert len(applied) == 1 and pos.qty == 200
+
+
+def test_a_halted_name_whose_price_never_changes_takes_the_company_ratio(eng):
+    """Reviewer's case: the stuck last trade (320.35) differs from the last
+    mark (320.10): it was read 'not moved' and expired; the real split then
+    met the old stop at the new price."""
+    pos = _pos(marks={"2026-12-14": 320.10})
+    eng.portfolio.positions = {pos.ticker: pos}
+    act = _act(ratio=10.0, kind="split", subject="Fv Split Rs.10 To Re.1")
+    for d in (date(2026, 12, 15), date(2026, 12, 16), date(2026, 12, 17), date(2026, 12, 18)):
+        _run(eng, act, _quotes(320.35, _at(d)), now=_at(d), today=d)
+        assert pos.ca_pending[KEY]["state"] == "waiting"
+    last = date(2026, 12, 21)
+    applied = _run(eng, act, _quotes(320.35, _at(last)), now=_at(last), today=last)
+    assert len(applied) == 1 and applied[0]["price_check"]["status"] == "window_end_unpriced"
+    assert _journal(eng, "CORPORATE_ACTION_NOT_CARRIED_OUT") == []
+
+
+def test_two_waiting_rows_for_one_action_are_applied_once_after_their_window(eng):
+    """Reviewer's case: a 1:10 split and its revised row both 'waiting', the
+    app down past both windows: both used to be applied late (qty x100)."""
+    pos = _pos(marks={"2026-12-11": 1000.0}, entry_price=1000.0, stop_price=950.0,
+               target_price=1200.0, peak_price=1010.0)
+    rows = [_act(ratio=10.0, ex="2026-12-14", kind="split", subject="Fv Split Rs.10 To Re.1"),
+            _act(ratio=10.0, ex="2026-12-16", kind="split", subject="Fv Split Rs.10 To Re.1")]
+    eng.portfolio.positions = {pos.ticker: pos}
+    _run(eng, rows, now=_at(date(2026, 12, 16)), today=date(2026, 12, 16))
+    assert {r["state"] for r in pos.ca_pending.values()} == {"waiting"}
+    applied = _run(eng, rows, qe.QuoteBatch({}), now=_at(DEC24), today=DEC24)
+    assert len(applied) == 1 and pos.qty == 1000
+    assert pos.ca_pending["BLSE|2026-12-16"]["state"] == "duplicate"
+    _run(eng, rows, qe.QuoteBatch({}), now=_at(DEC24, 5, 0), today=DEC24)
+    assert pos.ca_pending["BLSE|2026-12-16"]["state"] == "duplicate_closed" and pos.qty == 1000
+
+
+def test_the_first_day_after_deploy_uses_the_last_mark_as_reference(eng):
+    """Reviewer's case: every holding has no session marks on the day this
+    deploys; the last mark received before 09:00 IST is on the old basis."""
+    pos = _pos(marks={})
+    pos.last_mark = {"price": 320.0, "source": "quote_response",
+                     "received_at": "2026-12-14T10:05:00+00:00", "asof": None, "provider_time": None}
+    eng.portfolio.positions = {pos.ticker: pos}
+    assert _run(eng, _act(), _quotes(318.0)) == [] and pos.qty == 100
+    applied = _run(eng, _act(), _quotes(160.0, AT_10 + timedelta(minutes=30)), now=AT_10 + timedelta(minutes=30))
+    assert applied[0]["price_check"]["status"] == "confirmed"
+    assert applied[0]["price_check"]["ref_price"] == 320.0 and pos.qty == 200
+
+
+def test_an_action_the_previous_build_applied_counts_for_the_duplicate_check(eng):
+    pos = _pos(marks={}, qty=200, entry_price=160.0, stop_price=152.0, target_price=192.0)
+    pos.ca_applied = ["BLSE|2026-12-14"]                # applied before this build: no record
+    eng.portfolio.positions = {pos.ticker: pos}
+    rows = [_act(ex="2026-12-14"), _act(ex="2026-12-16")]
+    day = _at(WED)
+    assert _run(eng, rows, now=day, today=WED) == []
+    assert pos.qty == 200 and pos.ca_pending["BLSE|2026-12-16"]["state"] == "duplicate"

@@ -206,3 +206,41 @@ def test_the_correct_tap_refuses_a_restatement_the_price_check_holds(tmp_path):
                                cfg=cfg, now=now, force=True)
     assert out["done"] == [] and "has not settled" in out["refused"][0]["why"]
     assert pos.qty == 100 and pos.entry_price == 320.16
+
+
+# ---------------------------------------------- review of 15 Dec, round 2 --
+def _waiting_book(book, ex, prev, monkeypatch, px=160.0, executable=False):
+    from trading import quote_evidence as qe
+    pos = _pos(entry_price=320.0, entry_date=datetime(2026, 10, 1, 4, 0))
+    pos.session_marks = {prev: 320.0}
+    pos.last_mark = {"price": 320.0, "source": "quote_response",
+                     "received_at": datetime.utcnow().isoformat() + "+00:00", "asof": None, "provider_time": None}
+    pos.ca_pending = {f"BLSE|{ex}": {"state": "waiting", "ratio": 2.0, "ex_date": ex,
+                                    "subject": "Bonus 1:1", "kind": "bonus", "symbol": "BLSE"}}
+    book.positions = {pos.ticker: pos}
+    src = "upstox" if executable else "yf_close"
+    monkeypatch.setattr(state, "marks", lambda tickers, max_age=None: (
+        qe.QuoteBatch({pos.ticker: px}, evidence={pos.ticker: qe.make(px, src, datetime.utcnow())}),
+        executable))
+    return pos
+
+
+def test_the_screens_never_value_an_open_action_at_a_price_that_shows_it(book, monkeypatch):
+    ex, prev = _sessions()
+    pos = _waiting_book(book, ex, prev, monkeypatch)
+    page = _owner().get("/positions").text
+    assert 'data-pnl-pct="-50.00"' not in page and 'data-pnl-pct="0.00"' in page
+    dash = _owner().get("/").text
+    # the holding is valued at its last mark (100 x 320), not 100 x 160
+    assert "32,000" in dash and "16,000" not in dash
+
+
+def test_close_all_settles_the_action_with_its_own_live_price_first(book, monkeypatch):
+    ex, prev = _sessions()
+    pos = _waiting_book(book, ex, prev, monkeypatch, px=160.4, executable=True)
+    act = {"symbol": "BLSE", "ex_date": ex, "kind": "bonus", "ratio": 2.0, "subject": "Bonus 1:1",
+           "isin": "", "source": "test"}
+    monkeypatch.setattr("trading.corporate_actions.actions_for_many", lambda syms: {"BLSE": [act]})
+    r = _owner().post("/positions/close-all", data={}, follow_redirects=False)
+    assert pos.ticker not in book.positions, _q(r)
+    assert book.trades[-1].qty == 200
