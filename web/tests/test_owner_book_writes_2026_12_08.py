@@ -294,7 +294,7 @@ def test_a_sale_applies_today_s_split_first(book, monkeypatch):
     _hold(p, "SPLIT.NS", qty=10, entry=1000.0)
     eng = state.engine()
 
-    def absorb(where):
+    def absorb(where, quotes=None):
         pos = p.positions["SPLIT.NS"]
         pos.qty, pos.entry_price = 20, 500.0
         pos.ca_applied = ["SPLIT.NS|2026-12-08"]
@@ -303,7 +303,7 @@ def test_a_sale_applies_today_s_split_first(book, monkeypatch):
     r = _client().post("/positions/SPLIT.NS/sell", data={"price": "990"}, follow_redirects=False)
     assert "error=split_applied" in r.headers["location"] and "SPLIT.NS" in p.positions
     # a live price sells the restated holding
-    monkeypatch.setattr(eng, "_absorb_corporate_actions", lambda where: None)
+    monkeypatch.setattr(eng, "_absorb_corporate_actions", lambda where, quotes=None: None)
     monkeypatch.setattr(state, "marks", lambda tickers, max_age=120: _fresh(tickers, 495.0))
     r = _client().post("/positions/SPLIT.NS/sell", data={"price": ""}, follow_redirects=False)
     t = p.trades[-1]
@@ -316,7 +316,7 @@ def test_close_all_applies_today_s_split_before_selling(book, monkeypatch):
     eng = state.engine()
     seen = []
 
-    def absorb(where):
+    def absorb(where, quotes=None):
         seen.append(where)
         pos = p.positions["SPLIT.NS"]
         pos.qty, pos.entry_price = 20, 500.0
@@ -383,7 +383,7 @@ def test_a_typed_price_is_refused_when_the_quantity_changed_since_the_page(book,
     p, _ = book
     _hold(p, "SPLIT.NS", qty=20, entry=500.0)      # already restated to 20 by another check
     eng = state.engine()
-    monkeypatch.setattr(eng, "_absorb_corporate_actions", lambda where: None)
+    monkeypatch.setattr(eng, "_absorb_corporate_actions", lambda where, quotes=None: None)
     c = _client()
     r = c.post("/positions/SPLIT.NS/sell", data={"price": "990", "shown_qty": "10"}, follow_redirects=False)
     # Review round 2: a split another check applied is one of several reasons
