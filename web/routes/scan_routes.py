@@ -923,13 +923,17 @@ def download_history_route(request: Request, years: int = 12):
             normalize = _history_basis_normalizer("owner_download", basis_lines)
 
             def _save(ticker, df):
-                basis = None
+                # a doc whose basis could not be checked is not replaced (it
+                # would lose its stamp - review round 2); the next download
+                # tries again
                 try:
-                    old_doc = _db.load_history_doc(ticker)
+                    old_doc = _db.load_history_doc(ticker, strict=True)
+                    basis = None
                     if old_doc and (old_doc.get("basis") or ticker in _st.portfolio().positions):
                         df, basis = normalize(ticker, old_doc, _r2d(old_doc), df)
                 except Exception:                       # noqa: BLE001
-                    log.exception("history basis check failed for %s", ticker)
+                    log.exception("history basis check failed for %s - not replaced", ticker)
+                    return
                 if _db.save_history_doc(df_to_records(ticker, df, basis=basis)) is not False:
                     landed.add(ticker)
 

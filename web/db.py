@@ -778,13 +778,20 @@ def save_history_doc(doc: dict) -> bool:
         return False
 
 
-def load_history_doc(ticker: str) -> Optional[dict]:
+def load_history_doc(ticker: str, strict: bool = False) -> Optional[dict]:
+    """The stored OHLCV doc, or None. `strict` (row S22, a writer about to
+    replace the doc): a failed read raises instead of reading as 'no doc', so
+    the doc's share-basis stamp is never lost to a transient error."""
     if not _CONNECTED or _DB is None:
+        if strict:
+            raise RuntimeError("Mongo offline - the stored doc cannot be read")
         return None
     try:
         return _DB.ohlcv.find_one({"_id": ticker})
     except Exception as e:
         log.warning("Mongo load_history_doc failed: %s", e)
+        if strict:
+            raise
         return None
 
 

@@ -189,11 +189,16 @@ def top_up_history(broker, ticker_to_key: dict[str, str],
             if normalize is not None:
                 # row S22: one share basis before the save (the stamp keeps
                 # rows already put on the new basis; a held stock's split is
-                # judged on the app's own evidence). A failure saves as before.
+                # judged on the app's own evidence). A failure saves as
+                # before, except for a stamped doc: its rows would be written
+                # under a stamp they no longer match (review round 2) - that
+                # name is skipped and retried at the next top-up.
                 try:
                     merged, basis = normalize(ticker, doc, old, merged)
                 except Exception as e:                       # noqa: BLE001
                     log.warning("history basis check failed for %s: %s", ticker, e)
+                    if basis:
+                        raise
             save_doc(df_to_records(ticker, merged, basis=basis))
             ok += 1
         except Exception as e:

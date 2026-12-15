@@ -191,7 +191,7 @@ def test_the_refetch_puts_its_replacement_on_one_basis(clean_basis, monkeypatch)
     _copy_into(p, raw)
     saved = []
     monkeypatch.setattr(db, "save_history_doc", lambda doc: saved.append(doc))
-    monkeypatch.setattr(db, "load_history_doc", lambda t: None)
+    monkeypatch.setattr(db, "load_history_doc", lambda t, strict=False: None)
     import trading.brokers.upstox_instruments as ui
     monkeypatch.setattr(ui, "to_instrument_key", lambda t: "NSE_EQ|X")
     monkeypatch.setattr("trading.history_store.download_ticker_history", lambda b, k, y, d: raw)
@@ -339,7 +339,7 @@ def test_a_refused_refetch_is_reported_as_failed(clean_basis, monkeypatch):
     _copy_into(p, raw)
     p.decision_journal = []
     monkeypatch.setattr(db, "save_history_doc", lambda doc: False)
-    monkeypatch.setattr(db, "load_history_doc", lambda t: None)
+    monkeypatch.setattr(db, "load_history_doc", lambda t, strict=False: None)
     monkeypatch.setattr(db, "is_connected", lambda: True)
     import trading.brokers.upstox_instruments as ui
     monkeypatch.setattr(ui, "to_instrument_key", lambda t: "NSE_EQ|X")
@@ -366,3 +366,68 @@ def test_a_landed_write_is_recorded_so_positions_can_say_the_chart_is_corrected(
     p.history_basis = {"state": {KEY: {"state": "undecided", "ticker": pos.ticker, "paused": ["score"]}}}
     scheduler._journal_basis_lines(p, [dict(line)], {pos.ticker})
     assert p.history_basis["state"][KEY]["state"] == "undecided"
+
+
+def test_an_earlier_row_not_carried_out_does_not_cut_the_copy(clean_basis, monkeypatch):
+    """Round 2: the earlier row expired (not carried out), so the later
+    action's copy keeps the days before it."""
+    p, pos = clean_basis
+    p.positions = {pos.ticker: pos}
+    pos.ca_applied = []
+    pos.ca_pending = {"BLSE|2026-12-01": {"state": "expired", "ratio": 2.0, "ex_date": "2026-12-01"}}
+    p.history_basis = {}
+    raw = _raw(_clean(end="2026-12-10"))
+    rows = [{"symbol": "BLSE", "exDate": "01-Dec-2026", "subject": "Face Value Split From Rs 10 To Rs 5", "series": "EQ"},
+            {"symbol": "BLSE", "exDate": "14-Dec-2026", "subject": "Bonus 1:1", "series": "EQ"}]
+    tca.set_store_reader(lambda syms: rows if "BLSE" in syms else [])
+    monkeypatch.setattr(db, "history_docs", lambda names, rows=0: {"BLSE.NS": df_to_records("BLSE.NS", raw)})
+    monkeypatch.setattr(scheduler, "_ist_today_iso", lambda: "2026-12-11")
+    scheduler._preex_copy_step(p, "08:50")
+    cp = p.history_basis["copies"][KEY]
+    assert cp["first"] < "2026-12-01" and len(cp["closes"]) == len(raw)
+
+
+def test_a_doc_that_cannot_be_read_or_checked_is_never_replaced_unstamped(clean_basis, monkeypatch):
+    """Round 2 (store S4): a read error during the re-fetch fails the re-fetch
+    instead of writing a doc with no stamp; a top-up counts it failed; a
+    stamped doc whose check raises is skipped."""
+    p, pos = clean_basis
+    clean = _clean()
+    raw = _raw(clean)
+    _applied(p, pos)
+    p.decision_journal = []
+    saved = []
+    monkeypatch.setattr(db, "save_history_doc", lambda doc: saved.append(doc))
+    monkeypatch.setattr(db, "is_connected", lambda: True)
+
+    def boom(t, strict=False):
+        if strict:
+            raise RuntimeError("read timed out")
+        return None
+    monkeypatch.setattr(db, "load_history_doc", boom)
+    import trading.brokers.upstox_instruments as ui
+    monkeypatch.setattr(ui, "to_instrument_key", lambda t: "NSE_EQ|X")
+    monkeypatch.setattr("trading.history_store.download_ticker_history", lambda b, k, y, d: raw)
+    assert not scheduler._refetch_history("BLSE.NS", "test", broker=object(), today=date(2026, 12, 15))
+    assert saved == [] and "HISTORY_REFETCH_FAILED" in [e["action"] for e in p.decision_journal]
+    # a top-up: the read fails -> that name fails, nothing saved
+    summ = top_up_history(_Broker(raw), {"BLSE.NS": "K"}, load_doc=lambda t: boom(t, strict=True),
+                          save_doc=saved.append, today=date(2026, 12, 15), fresh_within_days=0)
+    assert summ["failed"] == 1 and saved == []
+    # a stamped doc whose check raises is skipped, never saved unchecked
+    stamp = {"keys": {KEY: {"ratio": 2.0, "ex_date": T, "boundary": T, "state": "restated",
+                            "from": hb._days(clean)[0]}}}
+    store = {"BLSE.NS": df_to_records("BLSE.NS", clean.iloc[:-1], basis=stamp)}
+
+    def bad(*a):
+        raise ValueError("bug")
+    summ = top_up_history(_Broker(raw), {"BLSE.NS": "K"}, load_doc=store.get, save_doc=saved.append,
+                          today=date(2026, 12, 15), fresh_within_days=0, normalize=bad)
+    assert summ["failed"] == 1 and saved == []
+
+
+def test_the_store_line_says_put_back_for_an_action_not_carried_out():
+    line = scheduler._stored_why("BLSE.NS", [{"restated": 259, "carried": False}], {"divided": 0, "kept": 0})
+    assert "put back on the old share price" in line and "divided by the company" not in line
+    line = scheduler._stored_why("BLSE.NS", [{"restated": 10, "carried": True}], {"divided": 3, "kept": 0})
+    assert "10 day(s) still on the old share price were divided" in line and "3 day(s) of the new download" in line

@@ -801,10 +801,16 @@ def _capture_preex_copies(p, frames: dict, rows: dict, today_iso: str, where: st
         if frame is None:
             continue
         key = tca.ca_key(ca)
-        # two actions close together: the copy starts after the latest earlier one
+        # two actions close together: the copy starts after the latest earlier
+        # one that was carried out (review round 2: a row the holding's record
+        # shows not carried out - expired, or a revised ex-date's closed twin -
+        # moved no stored day, so it cuts nothing; the rule's own cut agrees)
+        pend = getattr(pos, "ca_pending", None) or {}
         since = max((str(o.get("ex_date") or "") for o in rows.get(tca.bare(t), []) or []
                      if str(o.get("kind", "")).split("+")[0] in tca.APPLIED_KINDS and o.get("ratio")
-                     and str(o.get("ex_date") or "") < ca["ex_date"]), default="")
+                     and str(o.get("ex_date") or "") < ca["ex_date"]
+                     and (pend.get(tca.ca_key(o)) or {}).get("state") not in ("expired", "duplicate_closed")),
+                    default="")
         with p._lock:
             hbs = dict(getattr(p, "history_basis", None) or {})
             copies = dict(hbs.get("copies") or {})
@@ -899,13 +905,27 @@ def _history_basis_normalizer(where: str, lines: list, today_iso: str = ""):
                           "ticker": ticker, "where": where, "restated": restated,
                           "stamp_divided": counts["divided"], "stamp_kept": counts["kept"],
                           "actions": info,
-                          "why": (f"{ticker}: before saving its stored history, {restated} day(s) "
-                                  f"still on the old share price were divided by the company's "
-                                  f"ratio, {counts['divided']} raw day(s) of the new download were "
-                                  f"put on the basis already stored, and {counts['kept']} day(s) "
-                                  f"that matched neither kept the stored value (row S22).")})
+                          "why": _stored_why(ticker, info, counts)})
         return frame, (basis or None)
     return normalize
+
+
+def _stored_why(ticker: str, info: list, counts: dict) -> str:
+    """The HISTORY_BASIS_STORED text, saying for each kind of action what was
+    done (review round 2: an action not carried out was said 'divided')."""
+    div = sum(int(a.get("restated") or 0) for a in info if a.get("carried", True))
+    mul = sum(int(a.get("restated") or 0) for a in info if not a.get("carried", True))
+    parts = []
+    if div:
+        parts.append(f"{div} day(s) still on the old share price were divided by the company's ratio")
+    if mul:
+        parts.append(f"{mul} day(s) Upstox had re-based for a split/bonus that was not carried out "
+                     f"were put back on the old share price")
+    if counts.get("divided"):
+        parts.append(f"{counts['divided']} day(s) of the new download were put on the basis already stored")
+    if counts.get("kept"):
+        parts.append(f"{counts['kept']} day(s) that matched neither kept the stored value")
+    return f"{ticker}: before saving its stored history, " + "; ".join(parts or ["nothing changed"]) + " (row S22)."
 
 
 def _landing_save(landed: set):
@@ -984,15 +1004,15 @@ def _refetch_history(ticker: str, where: str, broker=None, today=None) -> bool:
             raise RuntimeError("Upstox returned no candles")
         # row S22: the replacement is put on one share basis first (the old
         # doc's stamp and the holding's own evidence), like every other write
+        # A replacement whose basis could not be checked (the old doc could
+        # not be read, or the check failed) is not written: it would erase
+        # the doc's stamp (review round 2). The outer handler journals
+        # HISTORY_REFETCH_FAILED and the next pass retries.
         basis_lines: list = []
-        basis = None
-        try:
-            from trading.history_store import records_to_df
-            old_doc = db.load_history_doc(ticker)
-            old = records_to_df(old_doc) if old_doc else None
-            df, basis = _history_basis_normalizer(where, basis_lines)(ticker, old_doc, old, df)
-        except Exception:                       # noqa: BLE001
-            log.exception("history basis check failed before the re-fetch of %s", ticker)
+        from trading.history_store import records_to_df
+        old_doc = db.load_history_doc(ticker, strict=True)
+        old = records_to_df(old_doc) if old_doc else None
+        df, basis = _history_basis_normalizer(where, basis_lines)(ticker, old_doc, old, df)
         doc = df_to_records(ticker, df, basis=basis)
         if db.save_history_doc(doc) is False:   # replace_one: the whole series
             raise RuntimeError("Mongo refused the write — the stored history was not replaced")
@@ -3885,7 +3905,10 @@ def _do_weekly_pull(eng, broker, _journal) -> int:
         landed: set = set()
         summ = top_up_history(
             broker, keys,
-            load_doc=db.load_history_doc,
+            # a failed read is a failed name, never "no doc": a 1-year doc
+            # saved in its place would truncate the history and drop its
+            # share-basis stamp (row S22, review round 2)
+            load_doc=lambda t: db.load_history_doc(t, strict=True),
             save_doc=_landing_save(landed),
             today=date.today(),
             time_budget_s=float(os.environ.get("SB_TOPUP_BUDGET_S", "2400")),
@@ -4641,7 +4664,10 @@ def _daily_universe_topup() -> None:
         landed: set = set()
         summ = top_up_history(
             broker, keys,
-            load_doc=db.load_history_doc,
+            # a failed read is a failed name, never "no doc": a 1-year doc
+            # saved in its place would truncate the history and drop its
+            # share-basis stamp (row S22, review round 2)
+            load_doc=lambda t: db.load_history_doc(t, strict=True),
             save_doc=_landing_save(landed),
             today=date.today(),
             fresh_within_days=1,
