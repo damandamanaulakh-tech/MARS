@@ -68,6 +68,17 @@ def collect(portfolio, quotes, history, fallback, now):
         previous = last_mark(pos)
         source_this_pass = "carried" if previous else "entry_only"
         quote = positive_price((quotes or {}).get(ticker))
+        open_action = False
+        if getattr(pos, "ca_pending", None):
+            # Row S20 (review of 15 Dec): a price on the other basis than the
+            # holding (a split/bonus not settled yet, or an old price on the
+            # day it was confirmed) is never remembered - it would mark the
+            # unadjusted quantity at the new price and could trip the kill
+            # switch. The last observed mark is carried instead.
+            from .corporate_actions import price_conflict, unresolved, _ist_date
+            open_action = unresolved(pos)
+            if quote is not None and price_conflict(pos, quote, _ist_date(now).isoformat()):
+                quote = None
         if quote is not None:
             remember(pos, quote, "quote_response", now)
             source_this_pass = "quote_response"
@@ -89,12 +100,10 @@ def collect(portfolio, quotes, history, fallback, now):
                 if action_day is not None:
                     entry_day = max(entry_day, action_day)
             old_day = _date(previous.get("asof") or previous.get("received_at"))
-            # Row S20: while a split/bonus waits for the price to confirm it,
+            # Row S20: while a split/bonus is neither applied nor ruled out,
             # stored history is on an unknown basis (a top-up can merge
             # back-adjusted bars): the last observed mark is carried instead.
-            waiting = any(isinstance(r, dict) and r.get("state") == "waiting"
-                          for r in (getattr(pos, "ca_pending", None) or {}).values())
-            history_newer = (not waiting) and (not previous or old_day is None or
+            history_newer = (not open_action) and (not previous or old_day is None or
                              (bar_day is not None and
                               (bar_day > old_day or
                                (bar_day == old_day and
