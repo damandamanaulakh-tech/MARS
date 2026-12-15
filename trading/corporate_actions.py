@@ -474,14 +474,76 @@ def decisive(ratio, sessions: int = 1) -> bool:
 
 
 def basis_verdict(ratio, ref_price, price, sessions: int = 1) -> Optional[str]:
-    """'not_moved' when `price` is within a real move of the reference (the
-    action did not reach the price), 'moved' otherwise, None for an unusable
-    price. Only meaningful when decisive(ratio, sessions)."""
+    """Which basis `price` is on: 'moved' when it is nearer the reference
+    restated by the action (ref / ratio) than the reference itself, else
+    'not_moved'; None for an unusable price. Direction counts (review of
+    15 Dec): a rally the wrong way is never read as a split. Only meaningful
+    when decisive(ratio, sessions): then the two answers are more than two
+    real moves apart, so a real move never crosses the midpoint. `sessions`
+    is kept for the callers' readability; decisive() is where it matters."""
     r, ref, q = _f(ratio), _f(ref_price), _f(price)
     if not r or not ref or not q or r <= 0 or ref <= 0 or q <= 0:
         return None
-    k = max(1, int(sessions or 1))
-    return "not_moved" if abs(math.log(q / ref)) <= k * MAX_SESSION_MOVE_LOG else "moved"
+    return "moved" if abs(math.log(q * r / ref)) < abs(math.log(q / ref)) else "not_moved"
+
+
+# Records of a split/bonus that is neither applied nor ruled out yet: while one
+# stands, a price on the other basis is kept out of every sale, mark and check.
+UNRESOLVED = ("waiting", "unconfirmed", "duplicate")
+# A same-ratio action applied within this many sessions of another is most
+# likely the same action under a revised ex-date (EXR-02); farther apart it is
+# a second real action (review of 15 Dec: the check had no bound).
+DUPLICATE_SESSIONS = 10
+
+
+def no_trade_since(price, ref_price) -> bool:
+    """True when `price` equals the reference mark to the paisa: the last price
+    has not changed since that mark - a name with no trade since (halted, or
+    before its first trade) - so it is no evidence about the action."""
+    q, ref = _f(price), _f(ref_price)
+    return bool(q) and bool(ref) and round(q, 2) == round(ref, 2)
+
+
+def _record_reference(pos, key: str, rec: dict, today_iso: str) -> Optional[tuple]:
+    sym = key.split("|")[0]
+    return reference_mark(pos, {"symbol": sym, "ex_date": rec.get("ex_date", "")}, today_iso)
+
+
+def price_conflict(pos, price, today_iso: str) -> Optional[str]:
+    """Why `price` must not be used for this holding now, or None.
+    'pending': an action that is neither applied nor ruled out (UNRESOLVED)
+    can be told by the price, and the price shows it carried out - the
+    holding is still on the old basis. 'applied_today': an action the price
+    confirmed today, and this price is still on the old basis (a quote from
+    before the restatement). Reads the holding only."""
+    q = _f(price)
+    if not q or q <= 0:
+        return None
+    for key, rec in (getattr(pos, "ca_pending", None) or {}).items():
+        if not isinstance(rec, dict):
+            continue
+        r = _f(rec.get("ratio"))
+        if not r or r <= 0:
+            continue
+        state = rec.get("state")
+        if state in UNRESOLVED:
+            ref = _record_reference(pos, key, rec, today_iso)
+            if ref is None:
+                continue
+            k = sessions_between(ref[0], today_iso)
+            if decisive(r, k) and basis_verdict(r, ref[1], q, k) == "moved":
+                return "pending"
+        elif (state == "applied" and rec.get("check") == "confirmed"
+              and rec.get("applied_day") == today_iso and _f(rec.get("ref_price"))):
+            k = sessions_between(str(rec.get("ref_day") or today_iso), today_iso)
+            if decisive(r, k) and basis_verdict(r, rec["ref_price"], q, k) == "not_moved":
+                return "applied_today"
+    return None
+
+
+def unresolved(pos) -> bool:
+    return any(isinstance(r, dict) and r.get("state") in UNRESOLVED
+               for r in (getattr(pos, "ca_pending", None) or {}).values())
 
 
 def sessions_between(day_from: str, day_to: str) -> int:
@@ -500,7 +562,9 @@ def sessions_between(day_from: str, day_to: str) -> int:
 
 
 def record_session_mark(pos, day_iso: str, price, keep: int = SESSION_MARKS_KEPT) -> None:
-    """The last executable quote of an IST day, on the position."""
+    """The last executable quote of an IST day, on the position. The caller
+    records only in-session prices that do not conflict with an open action
+    (price_conflict), so a mark is always on the holding's own basis."""
     px = _f(price)
     if not px or px <= 0 or not math.isfinite(px):
         return
@@ -524,12 +588,15 @@ def reference_mark(pos, ca: dict, today_iso: str) -> Optional[tuple]:
 
 
 def _restate_session_marks(pos, ca: dict) -> None:
-    """A mark taken before the ex-date is on the old basis: restate it, so a
-    second pending action is checked against the new one."""
+    """Every mark held when an action is applied is on the old basis: marks
+    are recorded only in session and only when they do not conflict with an
+    open action, so one taken after the ex-date (the action held 'not moved')
+    is old-basis too. All are restated, so a second row for the same action
+    (a revised ex-date) is checked against the new basis (review of 15 Dec:
+    dividing only marks before the row's ex-date applied such a row twice)."""
     ratio = float(ca["ratio"])
     marks = getattr(pos, "session_marks", None) or {}
-    pos.session_marks = {d: (round(float(v) / ratio, 4) if d < ca["ex_date"] else v)
-                         for d, v in marks.items()}
+    pos.session_marks = {d: round(float(v) / ratio, 4) for d, v in marks.items()}
 
 
 def _ex_open_utc(ex_date_iso: str) -> datetime:
@@ -854,6 +921,9 @@ def apply_to_position(pos, ca: dict, quote_mark: Optional[dict] = None) -> dict:
     # again read the holding at 1/ratio^2 of its price and could trip the kill
     # switch), so it is dropped until the next quote - unless the price check
     # hands the quote that confirmed the action, which becomes the mark.
+    # an action the price check held open: every mark since was kept on the
+    # old basis by the conflict filter (price_conflict), so it is divided
+    held_open = ((getattr(pos, "ca_pending", None) or {}).get(key) or {}).get("state") in UNRESOLVED
     try:
         from .portfolio_marks import last_mark
         mark = last_mark(pos)
@@ -865,7 +935,7 @@ def apply_to_position(pos, ca: dict, quote_mark: Optional[dict] = None) -> dict:
                              "provider_time": None, "corporate_actions": done}
         elif mark:
             seen = _mark_time(mark)
-            if seen is not None and seen < _ex_open_utc(ex_date):
+            if held_open or (seen is not None and seen < _ex_open_utc(ex_date)):
                 pos.last_mark = {**mark, "price": float(mark["price"]) / ratio,
                                  "corporate_actions": done}
             else:
@@ -874,9 +944,11 @@ def apply_to_position(pos, ca: dict, quote_mark: Optional[dict] = None) -> dict:
         log.exception("last mark not restated for %s", who)
     try:
         _restate_session_marks(pos, ca)
-        rec = (getattr(pos, "ca_pending", None) or {}).get(key)
-        if isinstance(rec, dict):
-            rec["state"] = "applied"
+        pend = dict(getattr(pos, "ca_pending", None) or {})
+        if isinstance(pend.get(key), dict):
+            # replaced, never changed in place (a save may be reading it)
+            pend[key] = {**pend[key], "state": "applied"}
+            pos.ca_pending = pend
     except Exception:                               # noqa: BLE001
         log.exception("session marks not restated for %s", who)
     try:
