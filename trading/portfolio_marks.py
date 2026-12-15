@@ -141,3 +141,22 @@ def collect(portfolio, quotes, history, fallback, now):
         "provider_freshness_verified": False,
     }
     return result
+
+
+def book_prices(portfolio, prices, today_iso: str):
+    """A copy of `prices` without any held name's price on the other basis than
+    its holding (price_conflict) - for the screens that value the book (review
+    of 15 Dec, round 2: the dashboard and Positions showed a split that is
+    still open as a false loss). Keeps a QuoteBatch's evidence. Never changes
+    the caller's mapping (a shared cache may own it)."""
+    from . import quote_evidence as qe
+    from .corporate_actions import price_conflict
+    if not prices:
+        return prices
+    drop = set()
+    for t, pos in list(getattr(portfolio, "positions", {}).items()):
+        if t in prices and getattr(pos, "ca_pending", None) and price_conflict(pos, prices.get(t), today_iso):
+            drop.add(t)
+    if not drop:
+        return prices
+    return qe.select(prices, lambda t, v: t not in drop)

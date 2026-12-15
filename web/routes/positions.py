@@ -234,7 +234,8 @@ def positions_view(
     # open is shown at its last price on its own basis, not at a price that
     # already shows the action (a false loss, a false 'stop met')
     from trading import corporate_actions as _ca
-    prices = _ca.book_prices(p, prices, _ca._ist_date(datetime.utcnow()).isoformat())
+    from trading.portfolio_marks import book_prices as _book_prices
+    prices = _book_prices(p, prices, _ca._ist_date(datetime.utcnow()).isoformat())
 
     # F4: latest journaled current_score per ticker (from HOLD entries) so we
     # can flag positions decaying toward the score-decay exit floor — each

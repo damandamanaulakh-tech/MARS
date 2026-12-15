@@ -410,7 +410,7 @@ def test_refresh_missing_intraday_bars_does_not_sell_on_score_but_protective_exi
     p.positions['AAA'] = pos
     e = TradingEngine(cfg, p)
     freeze_engine(monkeypatch)
-    monkeypatch.setattr(e, '_absorb_corporate_actions', lambda *a:None)
+    monkeypatch.setattr(e, '_absorb_corporate_actions', lambda *a, **k: None)
     monkeypatch.setattr(e, '_danger_pass', lambda *a:None)
     monkeypatch.setattr(e, '_valuation_pass', lambda *a, **k:None)
     monkeypatch.setattr('trading.engine.routed_fetch_quotes', lambda *a, **k:{'AAA':price})
