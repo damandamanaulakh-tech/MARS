@@ -274,11 +274,44 @@ def _hold_correction(row: dict, why: str, **detail) -> dict:
 _NOT_CARRIED_WHY = ("the app's price check found {} not carried out: the price did not move "
                     "by the ratio after the ex-date (row S20) - not restated; if the market "
                     "really did it, it needs a hand fix")
+# Review of 15 Dec: an action still being checked is not a verdict - the
+# engine applies it as soon as a price confirms it, so the audit leaves it.
+_OPEN_CA_WHY = ("the app's price check has not settled {} yet: it is checked at every pass "
+                "with a live price and applied when the price confirms it (row S20) - not "
+                "restated by the audit")
+_SOLD_OPEN_CA_WHY = ("sold while the app's price check had not applied {} yet: the sale was "
+                     "booked on the old share basis (row S20) - not restated")
+_DUPLICATE_CA_WHY = ("the app's price check took {} as the same action as one already applied "
+                     "(a revised ex-date) - not restated; if it was a second action, it needs a "
+                     "hand fix")
+_CA_OPEN_STATES = ("waiting", "unconfirmed", "duplicate")
 
 
 def _judged_not_carried(record: dict) -> set:
     return {k for k, v in (record or {}).items()
-            if isinstance(v, dict) and v.get("state") in ("unconfirmed", "expired")}
+            if isinstance(v, dict) and v.get("state") in ("expired", "duplicate_closed")}
+
+
+def _ca_hold(record: dict, keys, sold: bool = False) -> Optional[tuple]:
+    """Row S20: (why, field, keys) when the price check's record holds back a
+    restatement of these keys, else None. A ruled-out action (expired), one
+    taken as a duplicate, and one still open are each named for what they are."""
+    keys = set(keys or [])
+    by_state = {}
+    for k, v in (record or {}).items():
+        if k in keys and isinstance(v, dict):
+            by_state.setdefault(v.get("state"), []).append(k)
+    expired = sorted(by_state.get("expired", []))
+    dup = sorted(by_state.get("duplicate_closed", []) + by_state.get("duplicate", []))
+    open_ = sorted(sum((by_state.get(s, []) for s in ("waiting", "unconfirmed")), []))
+    if expired:
+        return _NOT_CARRIED_WHY.format(", ".join(expired)), "ca_not_carried", expired
+    if dup:
+        return _DUPLICATE_CA_WHY.format(", ".join(dup)), "ca_duplicate", dup
+    if open_:
+        why = _SOLD_OPEN_CA_WHY if sold else _OPEN_CA_WHY
+        return why.format(", ".join(open_)), "ca_open", open_
+    return None
 
 
 def ca_after(ca: list[dict], date_iso: str) -> list[dict]:
@@ -736,11 +769,10 @@ def audit_trade(trade, fetch_daily: Callable, fetch_minute: Callable,
     }
     edge = unsettled_dates(watch, asof)
     ev_exit = ((getattr(t, "trade_evidence", None) or {}).get("exit") or {})
-    judged = sorted(_judged_not_carried(ev_exit.get("corporate_action_check")
-                                        if isinstance(ev_exit, dict) else {})
-                    & set((restate or {}).get("keys") or []))
-    if judged:
-        _hold_correction(row, _NOT_CARRIED_WHY.format(", ".join(judged)), ca_not_carried=judged)
+    held = _ca_hold(ev_exit.get("corporate_action_check") if isinstance(ev_exit, dict) else {},
+                    (restate or {}).get("keys"), sold=True)
+    if held:
+        _hold_correction(row, held[0], **{held[1]: held[2]})
     elif edge:
         _hold_correction(row, _EDGE_WHY.format(", ".join(edge)), ca_unsettled=edge)
     return row
@@ -847,10 +879,9 @@ def audit_position(pos, fetch_daily: Callable, fetch_minute: Callable,
     early = sorted({k for k in mine if str(k).split("|", 1)[-1] > asof[0]}
                    | {k for k in mine if k in early_keys})
     edge = unsettled_dates(watch, asof)
-    judged = sorted(_judged_not_carried(getattr(pos, "ca_pending", None))
-                    & set((restate or {}).get("keys") or []))
-    if judged:
-        _hold_correction(row, _NOT_CARRIED_WHY.format(", ".join(judged)), ca_not_carried=judged)
+    held = _ca_hold(getattr(pos, "ca_pending", None), (restate or {}).get("keys"))
+    if held:
+        _hold_correction(row, held[0], **{held[1]: held[2]})
     elif early:
         _hold_correction(row, (f"restated before its ex-date ({', '.join(early)}) by an earlier "
                                f"audit tap - the audit does not correct it; it needs a hand fix"),
@@ -997,8 +1028,13 @@ def book_signature(portfolio, archived_rows: list) -> tuple:
         h.update(f"{trade_id(t)}|{t.entry_price:.6f}|{t.exit_price:.6f}|{t.net_pnl:.4f}|"
                  f"{','.join(getattr(t, 'ca_applied', None) or [])};".encode())
     for pos in portfolio.positions.values():
+        # row S20 (review of 15 Dec): the price check's verdicts too - a row
+        # cached while an action waited must not outlive its verdict
+        pend = getattr(pos, "ca_pending", None) or {}
+        states = ",".join(f"{k}={(v or {}).get('state')}" for k, v in sorted(pend.items())
+                          if isinstance(v, dict))
         h.update(f"{position_id(pos)}|{pos.entry_price:.6f}|"
-                 f"{','.join(getattr(pos, 'ca_applied', None) or [])};".encode())
+                 f"{','.join(getattr(pos, 'ca_applied', None) or [])}|{states};".encode())
     for d in archived_rows or []:
         h.update(f"{trade_id(d)}|{d.get('entry_price')}|{d.get('exit_price')}|"
                  f"{d.get('net_pnl')}|{d.get('ca_applied')};".encode())
@@ -1739,6 +1775,12 @@ def apply_corrections(portfolio, result: dict, ids: list, cfg=None, side: str = 
                     or (rs and done_keys & set(rs.get("keys") or []))):
                 refused.append({"id": rid, "why": "position changed since the audit read "
                                                   "(already restated?) — reopen the audit"})
+                continue
+            held_now = _ca_hold(getattr(pos, "ca_pending", None), (rs or {}).get("keys"))
+            if rs and held_now:
+                # row S20 (review of 15 Dec): the price check's record at the
+                # moment of the tap, whatever the cached row said
+                refused.append({"id": rid, "why": held_now[0]})
                 continue
             old = float(pos.entry_price)
             old_qty = int(pos.qty)

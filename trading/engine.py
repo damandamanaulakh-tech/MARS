@@ -3470,6 +3470,9 @@ class TradingEngine:
                         entry["action"] = "DANGER_EXIT_HALF_WAITING"
                         entry["why"] += (" (market closed at booking: waits for the next session)"
                                          if "market_closed" in str(exc) else
+                                         " (the price is on the other share basis than the holding "
+                                         "- a split/bonus not settled yet: waits for the next check)"
+                                         if "corporate_action" in str(exc) else
                                          " (price older than 60 s at booking: waits for the next check)")
             self.portfolio.decision_journal.append(entry)
             if entry.get("action") == "DANGER_EXIT_HALF_WAITING":
@@ -4480,12 +4483,15 @@ class TradingEngine:
 
     @staticmethod
     def _note_ca_check(trade_ev: dict, pos) -> None:
-        """Row S20: a sale made while a split/bonus was judged NOT carried out
-        is a correct trade on the old basis; the verdict travels with the
-        trade so the owner's audit never restates it from the NSE row."""
+        """Row S20: a sale made while a split/bonus was not applied - still
+        being checked, ruled out, or taken as a duplicate - is a trade on the
+        old basis (the booking guard refused any price that showed the
+        action); the record travels with the trade so the owner's audit never
+        restates it from the NSE row."""
         judged = {k: {f: v.get(f) for f in ("state", "ratio", "ex_date", "subject")}
                   for k, v in (getattr(pos, "ca_pending", None) or {}).items()
-                  if isinstance(v, dict) and v.get("state") in ("unconfirmed", "expired")}
+                  if isinstance(v, dict) and v.get("state") in (
+                      "waiting", "unconfirmed", "duplicate", "expired", "duplicate_closed")}
         if judged and isinstance(trade_ev.get("exit"), dict):
             trade_ev["exit"]["corporate_action_check"] = judged
 

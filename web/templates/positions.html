@@ -109,8 +109,14 @@
 {% elif error == 'split_waiting' %}
 <div class="bg-amber-50 border border-amber-300 text-amber-900 p-3 mb-4 text-sm" data-split-waiting="1">
   <strong>{{ request.query_params.get('t') }}</strong> has a split or bonus the app has not settled yet, and
-  the price you sold at is on the other share basis. Nothing was sold - the next check (within 30 minutes)
-  applies or rules out the action first; then sell again.
+  the price you sold at already shows it while the holding does not. Nothing was sold. The app applies it as
+  soon as a live price confirms it (that needs your Upstox login), or on the company's ratio once its
+  5-session window ends; then sell again.
+</div>
+{% elif error == 'split_old_price' %}
+<div class="bg-amber-50 border border-amber-300 text-amber-900 p-3 mb-4 text-sm" data-split-old-price="1">
+  Today's split or bonus on <strong>{{ request.query_params.get('t') }}</strong> is applied, and the price you
+  sold at is from before it. Nothing was sold - sell again at today's price.
 </div>
 {% elif error == 'qty_changed' %}
 <div class="bg-amber-50 border border-amber-300 text-amber-900 p-3 mb-4 text-sm" data-qty-changed="1">
@@ -362,11 +368,13 @@
           </span>
           {% if r.ltp_available %}<span class="block text-[10px] text-ink-faint" title="Received {{ r.quote_evidence.received_at }}; provider time {{ r.quote_evidence.provider_at or 'unavailable' }}">{{ r.quote_evidence.interval or 'tick time unavailable' }}</span>{% endif %}
           {%- for c in r.ca_check %}
-          <span class="block text-[10px] whitespace-normal {{ 'text-ink-soft' if c.state == 'expired' else 'text-amber-800 font-semibold' }}" data-ca-check="{{ c.state }}" title="Row S20: a split, bonus or consolidation ({{ c.subject }}, ratio {{ c.ratio }}) is applied only when the price moves by its ratio from the last price before the ex-date{% if c.ref_price %} (₹{{ c.ref_price | inr(2) }} on {{ c.ref_day }}){% endif %}{% if c.quote %}; the last check saw ₹{{ c.quote | inr(2) }}{% endif %}. Until then nothing is restated, and a sale at a price on the other basis waits for the next check."><!-- ca_check_marker -->
-            {%- if c.state == 'waiting' -%}⏳ split/bonus ex {{ c.ex_date }} (×{{ c.ratio }}): waiting for a price to confirm it — not applied yet
-            {%- elif c.state == 'unconfirmed' -%}⚠ split/bonus ex {{ c.ex_date }} (×{{ c.ratio }}): the price did not move by the ratio — not applied, checked every pass
+          {%- set c_open = c.state in ('waiting', 'unconfirmed', 'duplicate') %}
+          <span class="block text-[10px] whitespace-normal {{ 'text-amber-800 font-semibold' if c_open else 'text-ink-soft' }}" data-ca-check="{{ c.state }}" title="Row S20: a split, bonus or consolidation ({{ c.subject }}, ratio {{ c.ratio }}) is applied only when the price shows it, against the last price on the old basis{% if c.ref_price %} (₹{{ c.ref_price | inr(2) }} on {{ c.ref_day }}){% endif %}{% if c.quote %}; the last check saw ₹{{ c.quote | inr(2) }}{% endif %}.{% if c_open %} Until it is settled nothing is restated, and no sale, mark or check uses a price that already shows it.{% endif %}"><!-- ca_check_marker -->
+            {%- if c.state == 'waiting' -%}⏳ split/bonus ex {{ c.ex_date }} (×{{ c.ratio }}): waiting for a price that shows a trade — not applied yet
+            {%- elif c.state == 'unconfirmed' -%}⚠ split/bonus ex {{ c.ex_date }} (×{{ c.ratio }}): the price is still on the old basis — not applied, checked every pass
+            {%- elif c.state == 'duplicate' -%}⚠ split/bonus ex {{ c.ex_date }} (×{{ c.ratio }}): same ratio already applied a few days apart — held as a likely revised date
             {%- elif c.state == 'expired' -%}split/bonus ex {{ c.ex_date }} (×{{ c.ratio }}): not carried out — never applied
-            {%- else -%}⚠ split/bonus ex {{ c.ex_date }} (×{{ c.ratio }}): never priced in its window — not applied; check by hand{%- endif -%}
+            {%- else -%}split/bonus ex {{ c.ex_date }} (×{{ c.ratio }}): the same action as one already applied — never applied{%- endif -%}
           </span>
           {%- endfor %}
         </td>
