@@ -141,9 +141,25 @@ def test_the_same_bar_on_a_new_day_sells_no_second_half(tmp_path):
     assert {pos.qty for pos in p.positions.values()} == {500}
     same = [e for e in p.decision_journal if e.get("action") == "DANGER_SAME_BAR"]
     assert len(same) == 4 and all(e["bar"] == str(next(iter(hist.values())).index[-1].date()) for e in same)
-    # and once a day only: a third pass the same day writes no more lines
+    # once per bar per day: a third pass the same day writes no more lines
     eng._danger_pass(prices, hist, datetime.utcnow())
     assert len([e for e in p.decision_journal if e.get("action") == "DANGER_SAME_BAR"]) == 4
+    assert len(p.trades) == 4
+
+
+def test_a_same_bar_skip_does_not_use_up_the_day(tmp_path):
+    """Review 16 Dec: the morning top-up can land the new bar after the first
+    check of the day. The same-bar skip must leave the holding to be judged
+    again; the new bar then acts the same day."""
+    eng, p, prices, hist = _book(tmp_path, n=2)
+    eng._danger_pass(prices, hist, datetime.utcnow())
+    assert len(p.trades) == 2
+    p.danger_acted = {"day": "1999-01-01", "tickers": []}          # a new day
+    eng._danger_pass(prices, hist, datetime.utcnow())               # top-up not landed yet
+    assert len(p.trades) == 2 and not p.danger_acted["tickers"]
+    eng._danger_pass(prices, _next_bar(hist), datetime.utcnow())    # it lands at 09:55
+    assert len(p.trades) == 4, "the new bar was never judged"
+    assert set(p.danger_acted["tickers"]) == set(p.positions)
 
 
 def test_the_same_bar_tightens_no_second_time(tmp_path, monkeypatch):
@@ -194,3 +210,56 @@ def test_a_stored_width_outside_0_to_1_loads_as_unknown(bad):
     d = pos.to_dict()
     d["entry_stop_width"] = bad
     assert PaperPosition.from_dict(d).entry_stop_width == 0.0
+
+
+
+def _amend(reason, before_stop, after_stop, entry=100.0, stop_pct=None):
+    return {"reason": reason, "before": {"stop": before_stop, "entry": entry},
+            "after": {"stop": after_stop, "entry": entry},
+            "details": ({"stop_pct": stop_pct} if stop_pct else {})}
+
+
+def _legacy(stop, evidence):
+    return PaperPosition(ticker="A.NS", qty=1, entry_price=100.0, entry_date=datetime(2026, 10, 1),
+                         sector="IT", peak_price=100.0, entry_score=70.0, reasoning="x",
+                         stop_price=stop, trade_evidence=evidence)
+
+
+def test_an_older_holding_with_an_owner_ticket_stop_reads_the_owners_stop():
+    """Review 16 Dec: the fill's stop (95, the engine's) was replaced by the
+    owner's ticket (85). The owner's 15% is the accepted width - either way."""
+    ev = {"entry": {"fill": {"price": 100.0, "stop": 95.0}},
+          "amendments": [_amend("OWNER_LEVELS", 95.0, 85.0, stop_pct=15.0)], "amendments_omitted": 0}
+    assert TradingEngine._entry_stop_width(_legacy(85.0, ev)) == (pytest.approx(0.15), "owner_ticket")
+    ev = {"entry": {"fill": {"price": 100.0, "stop": 88.0}},
+          "amendments": [_amend("OWNER_LEVELS", 88.0, 95.0, stop_pct=5.0)], "amendments_omitted": 0}
+    assert TradingEngine._entry_stop_width(_legacy(95.0, ev)) == (pytest.approx(0.05), "owner_ticket")
+    # a target-only ticket does not count as the owner's stop
+    ev = {"entry": {"fill": {"price": 100.0, "stop": 88.0}},
+          "amendments": [_amend("OWNER_LEVELS", 88.0, 88.0)], "amendments_omitted": 0}
+    assert TradingEngine._entry_stop_width(_legacy(88.0, ev)) == (pytest.approx(0.12), "entry_record")
+    # the same, read from the stop-move list
+    ev = {"entry": {"fill": {"price": 100.0, "stop": 95.0}}, "amendments": [],
+          "stop_moves": [{"reason": "OWNER_LEVELS", "before": {"stop": 95.0, "entry": 100.0},
+                          "after": {"stop": 85.0, "entry": 100.0}}]}
+    assert TradingEngine._entry_stop_width(_legacy(85.0, ev)) == (pytest.approx(0.15), "owner_ticket")
+    # an owner ticket AFTER a danger tighten is not the entry width
+    ev = {"entry": {"fill": {"price": 100.0, "stop": 88.0}},
+          "amendments": [_amend("DANGER_TIGHTEN", 88.0, 105.0), _amend("OWNER_LEVELS", 105.0, 97.0, stop_pct=3.0)],
+          "amendments_omitted": 0}
+    assert TradingEngine._entry_stop_width(_legacy(97.0, ev)) == (pytest.approx(0.12), "entry_record")
+
+
+def test_a_holding_bought_before_evidence_reads_its_stop_before_the_first_recorded_move():
+    """Critic 16 Dec: bought 20 Oct at 100 with a 12% stop (88), no entry
+    evidence; tightened to 105.6 on 1 Dec, which recorded before.stop = 88."""
+    ev = {"entry": {"status": "unavailable"},
+          "amendments": [_amend("DANGER_TIGHTEN", 88.0, 105.6)], "amendments_omitted": 0}
+    assert TradingEngine._entry_stop_width(_legacy(105.6, ev)) == (pytest.approx(0.12), "first_recorded_move")
+    # rows dropped from the record: the first one kept is not the first move
+    ev["amendments_omitted"] = 3
+    assert TradingEngine._entry_stop_width(_legacy(105.6, ev)) == (0.0, "unknown")
+    ev = {"entry": {"status": "unavailable"}, "amendments": [],
+          "stop_moves": [{"reason": "DANGER_TIGHTEN", "before": {"stop": 88.0, "entry": 100.0},
+                          "after": {"stop": 105.6, "entry": 100.0}}]}
+    assert TradingEngine._entry_stop_width(_legacy(105.6, ev)) == (pytest.approx(0.12), "first_recorded_move")

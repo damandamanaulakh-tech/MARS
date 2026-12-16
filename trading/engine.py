@@ -3608,15 +3608,57 @@ class TradingEngine:
                 return w, str(getattr(pos, "entry_stop_width_source", "") or "entry")
         except (TypeError, ValueError):
             pass
+        ev = getattr(pos, "trade_evidence", None)
+        ev = ev if isinstance(ev, dict) else {}
+
+        def _w(side):
+            try:
+                s_, e_ = float((side or {}).get("stop") or 0.0), float((side or {}).get("entry") or 0.0)
+            except (TypeError, ValueError, AttributeError):
+                return 0.0
+            return (e_ - s_) / e_ if 0.0 < s_ < e_ else 0.0
+        amends = [r for r in (ev.get("amendments") or []) if isinstance(r, dict)] \
+            if isinstance(ev.get("amendments"), list) else []
+        moves = [r for r in (ev.get("stop_moves") or []) if isinstance(r, dict)] \
+            if isinstance(ev.get("stop_moves"), list) else []
+        # Review 16 Dec: the owner's own ticket stop, applied right after the
+        # buy (an OWNER_LEVELS row before any danger tighten), is the width the
+        # owner accepted - the fill's stop is the engine's, which the ticket
+        # replaced.
+        for row in amends:
+            if row.get("reason") == "DANGER_TIGHTEN":
+                break
+            if row.get("reason") == "OWNER_LEVELS" and (row.get("details") or {}).get("stop_pct"):
+                w = _w(row.get("after"))
+                if w:
+                    return w, "owner_ticket"
+        for row in moves:
+            if row.get("reason") == "DANGER_TIGHTEN":
+                break
+            if (row.get("reason") == "OWNER_LEVELS"
+                    and (row.get("before") or {}).get("stop") != (row.get("after") or {}).get("stop")):
+                w = _w(row.get("after"))
+                if w:
+                    return w, "owner_ticket"
         try:
-            ev = getattr(pos, "trade_evidence", None)
-            fill = ((ev.get("entry") or {}).get("fill") or {}) if isinstance(ev, dict) else {}
+            fill = (ev.get("entry") or {}).get("fill") or {}
             fp = float(fill.get("price") or 0.0)
             fs = float(fill.get("stop") or 0.0)
             if 0.0 < fs < fp:
                 return (fp - fs) / fp, "entry_record"
         except (TypeError, ValueError, AttributeError):
             pass
+        # Review 16 Dec (critic): a holding bought before entry evidence whose
+        # stop was moved since has its stop before the first recorded move on
+        # file - read it when nothing earlier was dropped from the record.
+        if amends and not ev.get("amendments_omitted"):
+            w = _w(amends[0].get("before"))
+            if w:
+                return w, "first_recorded_move"
+        if moves and not ev.get("stop_moves_omitted"):
+            w = _w(moves[0].get("before"))
+            if w:
+                return w, "first_recorded_move"
         try:
             sp = float(getattr(pos, "stop_price", 0.0) or 0.0)
             ep = float(getattr(pos, "entry_price", 0.0) or 0.0)
@@ -3780,12 +3822,20 @@ class TradingEngine:
                     and str(getattr(pos, "danger_bar", "") or "") == bar):
                 # Row S26 (EXR-09): this bar already caused an action on this
                 # holding (a stored daily bar that did not advance - the morning
-                # top-up missed it). The same evidence never acts twice.
-                entry["action"] = "DANGER_SAME_BAR"
-                entry["why"] += (f" (no action: the daily bar of {bar} already caused a "
-                                 "danger action on this holding; a new bar is needed)")
-                de.journal_exit(self.portfolio, danger_decision, "held",
-                                f"danger_already_acted_on_bar_{bar}")
+                # top-up missed it). The same evidence never acts twice. Review
+                # 16 Dec: this does NOT use up the once-a-day guard - a new bar
+                # landing later today is judged at the next check - and the line
+                # is written once per holding per bar per day.
+                same = acted.setdefault("same_bar", {})
+                if same.get(ticker) != bar:
+                    same[ticker] = bar
+                    entry["action"] = "DANGER_SAME_BAR"
+                    entry["why"] += (f" (no action: the daily bar of {bar} already caused a "
+                                     "danger action on this holding; a new bar is needed)")
+                    self.portfolio.decision_journal.append(entry)
+                    de.journal_exit(self.portfolio, danger_decision, "held",
+                                    f"danger_already_acted_on_bar_{bar}")
+                continue
             elif reading.action == "ALERT":
                 entry["action"] = "DANGER_ALERT"
             elif reading.action == "TIGHTEN":

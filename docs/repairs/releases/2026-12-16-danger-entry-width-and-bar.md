@@ -21,20 +21,35 @@ rows within the weekly quota.
   `engine._open` for every buy (scan, owner ticket, limit fill) and by `orders.apply_custom_levels`
   for the owner's own ticket stop. Saved to the file and Mongo with the holding; an older file loads
   with 0 and "".
-- `engine._entry_stop_width(pos)` reads, in order: the kept width; the fill's own stop and price in
-  the holding's entry evidence ("entry_record", every buy since decision evidence, 12 Nov); the stop
-  while still below the buy price ("current_stop", the old reading); else 0 ("unknown": the floor is
-  2.5% and the category stop, as before). A width read the first time is kept on the holding, so
+- `engine._entry_stop_width(pos)` reads, in order: the kept width; the owner's own ticket stop applied
+  right after the buy (an `OWNER_LEVELS` row with a stop, before any danger tighten: "owner_ticket");
+  the fill's own stop and price in the holding's entry evidence ("entry_record", every buy since
+  decision evidence, 12 Nov); for a holding bought before that, the stop before its first recorded
+  move when nothing was dropped from the record ("first_recorded_move"); the stop while still below
+  the buy price ("current_stop", the old reading); else 0 ("unknown": the floor is 2.5% and the
+  category stop, as before). A width read the first time is kept on the holding, so
   it cannot shrink later. A fraction, so a split or bonus leaves it unchanged.
 - `PaperPosition.danger_bar`: the date of the daily bar that caused a tighten or a half sale. The
-  same bar never acts again (journal `DANGER_SAME_BAR`, held line `danger_already_acted_on_bar_<date>`);
-  a new bar is new evidence. A half sale that waits for a fresh price does not mark the bar.
+  same bar never acts again (journal `DANGER_SAME_BAR` once per holding per bar per day, held line
+  `danger_already_acted_on_bar_<date>`); a new bar is new evidence. A same-bar skip does not use up
+  the once-a-day guard, so a bar the morning top-up lands after the first check is judged at the next
+  check. A half sale that waits for a fresh price does not mark the bar.
 - Each danger journal line now carries `entry_width_pct`, `entry_width_source` and `bar`.
 
 ## Unchanged
 
 The 12 tripwires, the 2.5% leash, the "1 fire = tighten, 2+ = half" rule, the once-a-day guard, the
 alert-only window, stops, targets and every buy rule.
+
+## Independent review (16 Dec: two lenses, a skeptic per lens, a critic)
+
+Upheld and fixed, each with a test: a holding booked before this change with the owner's ticket stop
+read the engine's replaced stop from the entry record (now the `OWNER_LEVELS` row is read first, both
+ways); a same-bar skip used up the once-a-day guard, so a new bar landing later the same day was never
+judged (now it is not counted; the line is written once per bar per day); a holding bought before
+entry evidence and tightened since had its original stop on record but unread (now read from the first
+recorded move). Refuted as design choices and listed below: a corrected entry price and a pyramid add.
+Mutation: 22 of 22 guards caught.
 
 ## Known limits
 
@@ -43,11 +58,14 @@ alert-only window, stops, targets and every buy rule.
   which can be narrower than the width accepted at entry. It is kept from the first read, so it never
   shrinks further.
 - The same-bar memory reads the last bar of the history the exit pass loads. A bar the store holds
-  for today (an intraday partial) counts as a new bar.
+  for today (an intraday partial, only on the Yahoo last-resort path) counts as a new bar, and the
+  finished bar of that date the next day counts as the same bar.
+- The kept width is the width accepted at the buy. An owner price correction of an open holding
+  (/trades/correct) or a pyramid add (off by default) re-prices the entry but not the kept width.
 
 ## Tests
 
-- `trading/tests/test_danger_entry_width_and_bar_2026_12_16.py` (9): the 12% trace never narrows after
+- `trading/tests/test_danger_entry_width_and_bar_2026_12_16.py` (19): the 12% trace never narrows after
   the stop passes the buy price; entry-record reading kept; unmoved-stop reading kept; unknown falls
   back; owner ticket width; save/load and older file; same bar sells no second half (journal once a
   day); same bar tightens no second time, a new bar does; a waiting half exit does not mark the bar.
