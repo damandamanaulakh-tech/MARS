@@ -44,11 +44,35 @@ order does not block that.
 
 ## Tests
 
-`trading/tests/test_owner_profit_exit_2026_12_16.py` (10), through the real exit pass: a book the
+`trading/tests/test_owner_profit_exit_2026_12_16.py` (18), through the real exit pass: a book the
 order was never armed on is never touched; the start-up step arms it once, on the live book only,
-and not after its last day; up 5% or more
-sold once and the rest kept; nothing outside market hours; a holding with no tradeable price waits
-and is sold while still up, dropped when it fell below, and a holding that rose later is not sold;
-a booking refusal waits; one holding's fault never stops the order; the order lapses after 17 Dec;
-the record rides the book both ways; measured Kelly leaves it out and the trade check names it.
-Mutation check: 17 guards switched off one at a time, each caught by a failing test.
+and not after its last day; up 5% or more sold once and the rest kept; nothing outside market
+hours; a holding with no tradeable price waits and is sold while still up, dropped when it fell
+below, and a holding that rose later is not sold; a price that exists but is not tradeable (a
+closing price) is never sold on; a booking refusal waits; one holding's fault never stops the order;
+the order lapses after 17 Dec; the record rides the book both ways, including the saved database
+document built by the real save; a waiting holding that falls below 5%, that another check sells,
+or that was sold and bought back meanwhile is named as no longer part of the order; the phone names
+the order and its sales; measured Kelly leaves it out and the trade check names it as your order,
+keeping its notes on the price the sale used.
+
+Mutation check: 25 guards switched off one at a time, each caught by a failing test.
+
+## Independent review (16 Dec)
+
+Two lenses (money path, records and screens), two skeptics per finding, a critic.
+- **Upheld and fixed:** the order acted on every book until 17 Dec, test books and replays
+  included (now armed only by the start-up step on the live book); a waiting holding that dropped
+  out was never recorded (now named, with a journal line); the waiting list matched by ticker only,
+  so a holding sold and bought back meanwhile could be sold as part of the order (now matched by
+  its buy time); the phone pushed the sales as unexplained SELLs (now "your one-time +5% order");
+  the trade check skipped its notes on the sale price for these sales (they are priced by the
+  engine, not typed by you, so the notes stay); the database test did not build the real saved
+  document (it does now); the tradeable-price check had no test (one added).
+- **Refuted:** a mass sale overflowing the saved book; a re-buy by a later scan (true, and stated
+  above, not a fault).
+- **Open, the owner's decision:** measured Kelly leaves owner sales out, so this order takes every
+  current winner out of its sample while the holdings it did not sell, mostly the weaker ones, are
+  counted when they close later. Momentum's size cap reads that sample, so it can stay at the
+  minimum ticket longer than the strategy's record alone would say. Left as every owner sale until
+  the owner decides.

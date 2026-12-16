@@ -6280,7 +6280,7 @@
     "source_severity": "HIGH",
     "source_status": "OWNER REQUEST 2026-12-16",
     "updated_state": "LOCAL_TESTED",
-    "review_note": "Owner 16 Dec: 'Also exit from all trade which are at 5% plus margin on positive'; asked once or a rule, and whether a button: 'Its one time no button, nothing is needed just do it from back end' / 'No button its for now one time from back end'. Runs at the first exit check in market hours after the deploy; a holding held back (no tradeable price, a split/bonus hold, a booking refusal) is retried while still up 5% or more; lapses after 17 Dec. The record lives on the book (owner_orders), saved with the sales.",
+    "review_note": "Independent review 16 Dec (two lenses, two skeptics per finding, a critic): fired on every book until 17 Dec (fixed: armed only on the live book), dropped waiting names unrecorded, ticker-only waiting match, unexplained phone SELLs, trade-check price notes skipped, weak database test, untested tradeable-price check - all fixed with tests. Mutation 25 of 25. Open, owner's decision: measured Kelly leaves these sales out, so every current winner leaves the sample while the unsold holdings count later.",
     "draft_state": "BUILT",
     "proposed_fix": "engine.OWNER_PROFIT_EXIT + TradingEngine._owner_profit_exit (acts only on an order armed by the start-up step state._arm_owner_orders on the live book loaded from the database), called after the early stop sweep in refresh; Portfolio.owner_orders persisted JSON + Mongo; reason OWNER_EXIT_5PCT in measured_kelly.EXCLUDED_REASONS and exit_rule_check.OWNER_REASONS; journal OWNER_PROFIT_EXIT.",
     "effort": "S",

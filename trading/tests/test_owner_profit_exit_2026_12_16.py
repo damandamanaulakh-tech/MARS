@@ -97,6 +97,24 @@ def test_a_holding_with_no_tradeable_price_waits_and_is_sold_while_still_up(eng,
     assert [t.ticker for t in eng.portfolio.trades if t.reason == REASON] == ["UP6.NS", "NOQ.NS"]
 
 
+def test_a_price_that_is_not_tradeable_is_not_sold_on(eng, monkeypatch):
+    """A price exists but is not tradeable (here a closing price, not an Upstox
+    tick or a valid current 1-minute candle): the holding waits; it is never
+    sold on that price (review of 16 Dec)."""
+    from trading import quote_evidence as qe
+    _book(eng, monkeypatch, {"UP6.NS": 0.06, "CLS.NS": 0.09})
+    monkeypatch.setattr("trading.engine.routed_fetch_quotes",
+                        lambda tickers, upstox_client=None: qe.QuoteBatch(
+                            {t: {"UP6.NS": 106.0, "CLS.NS": 109.0}[t] for t in tickers},
+                            evidence={t: qe.make({"UP6.NS": 106.0, "CLS.NS": 109.0}[t],
+                                                 "upstox" if t == "UP6.NS" else "nse_close",
+                                                 datetime.utcnow()) for t in tickers}))
+    eng.refresh()
+    assert "CLS.NS" in eng.portfolio.positions
+    assert [t.ticker for t in eng.portfolio.trades if t.reason == REASON] == ["UP6.NS"]
+    assert _order(eng)["waiting"] == ["CLS.NS"]
+
+
 def test_a_booking_refusal_waits_for_the_next_check(eng, monkeypatch):
     _book(eng, monkeypatch, {"UP6.NS": 0.06})
     real = eng._close
@@ -235,6 +253,21 @@ def test_a_waiting_holding_that_drops_out_is_named(eng, monkeypatch):
     assert "below 5%" in rec["dropped"][0]["why"]
     second = _acts(eng, "OWNER_PROFIT_EXIT")[-1]
     assert second["dropped"][0]["ticker"] == "NOQ.NS" and "no longer part of it" in second["why"]
+
+
+def test_a_waiting_holding_sold_by_another_check_is_named(eng, monkeypatch):
+    """A holding the order waits for that another check sells meanwhile (say
+    its stop) is listed as no longer part of the order, and the order closes."""
+    _book(eng, monkeypatch, {"UP6.NS": 0.06, "NOQ.NS": 0.08, "OTH.NS": 0.01}, quoted={"UP6.NS", "OTH.NS"})
+    eng.refresh()
+    assert _order(eng)["waiting"] == ["NOQ.NS"]
+    eng.portfolio.positions.pop("NOQ.NS")          # sold by another check
+    _wire(monkeypatch, eng, {"OTH.NS": _clean()}, {"OTH.NS": 101.0})
+    eng.refresh()
+    rec = _order(eng)
+    assert rec["state"] == "done" and rec["waiting"] == []
+    assert rec["dropped"] == [{"ticker": "NOQ.NS", "why": "sold by another check meanwhile"}]
+    assert _acts(eng, "OWNER_PROFIT_EXIT")[-1]["dropped"][0]["ticker"] == "NOQ.NS"
 
 
 def test_a_holding_bought_back_after_the_order_is_another_holding(eng, monkeypatch):
