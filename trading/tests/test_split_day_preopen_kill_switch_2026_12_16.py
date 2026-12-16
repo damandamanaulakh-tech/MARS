@@ -18,6 +18,7 @@ import pytest
 
 import trading.engine as E
 from trading import corporate_actions as ca
+from trading import portfolio_marks as pm
 from trading import quote_evidence as qe
 from trading.config import Config
 from trading.engine import TradingEngine
@@ -34,6 +35,9 @@ def _pos(ticker, qty, px, entry_date=datetime(2026, 12, 1, 4, 0)):
                       peak_price=px, entry_score=70.0, reasoning="fixture", stop_price=px * 0.8,
                       target_price=px * 1.5, mode="nifty200_momentum")
     p.session_marks = {"2026-12-14": px}
+    # yesterday's mark, as every live holding carries one (without it the
+    # kill switch is never judged - "marks incomplete")
+    pm.remember(p, px, "quote", datetime(2026, 12, 14, 9, 50))
     return p
 
 
@@ -161,3 +165,15 @@ def test_a_one_to_one_bonus_is_still_settled_on_the_pre_open_quote(book, monkeyp
     _pass(eng, monkeypatch, PRE_OPEN, {"BLSE.NS": 500.0, "OTH.NS": 500.0})
     assert eng.portfolio.positions["BLSE.NS"].qty == 2000
     assert not _acts(eng, "CORPORATE_ACTION_PRICE_HELD") and not eng.portfolio.risk_day_killed
+
+
+def test_only_a_share_count_change_with_a_real_ratio_holds_the_price(book, monkeypatch):
+    """Defensive: a row the adjuster would never apply (rights, a dividend) or a
+    ratio of 1 never holds a price, whatever the parser hands over."""
+    eng = book
+    base = ca.parse_rows([{"symbol": "BLSE", "exDate": "15-Dec-2026", "subject": "Bonus 1:2", "series": "EQ"}])[0]
+    for row in ({**base, "kind": "rights"}, {**base, "kind": "other"}, {**base, "ratio": 1.0}):
+        monkeypatch.setattr(eng, "_ca_rows_cached", lambda syms, r=row: {"BLSE": [r]})
+        assert eng._ca_due_not_applied(["BLSE.NS", "OTH.NS"], EX) == set(), row
+    monkeypatch.setattr(eng, "_ca_rows_cached", lambda syms: {"BLSE": [base]})
+    assert eng._ca_due_not_applied(["BLSE.NS", "OTH.NS"], EX) == {"BLSE.NS"}

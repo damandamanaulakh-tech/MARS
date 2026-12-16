@@ -53,4 +53,9 @@ no false "stop due", leaves no fake equity point, and the 09:30 check applies it
 real loss elsewhere still latches; only an action due today and not absorbed holds a price (not
 tomorrow's, yesterday's, an applied one, an open S20 record, or one on a stock bought on the
 ex-date); the scan and the owner sale filters hold it too; a 1:1 bonus is still settled on the
-pre-open quote.
+pre-open quote. A row the adjuster never applies (rights, a dividend) or a ratio of 1 never holds a price
+(defensive; the parser never produces one). 8 tests; 5 fail on main eaa8f37 (the kill switch
+latches); the real-loss and 1:1 tests pass on both, as they should. Each fixture holding carries
+yesterday's mark, as every live holding does (without one the kill switch is never judged).
+
+Mutation check: 8 guards switched off one at a time, each caught by a failing test.
