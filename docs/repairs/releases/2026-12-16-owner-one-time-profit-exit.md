@@ -11,6 +11,11 @@ A session cannot reach the live book, so the order is a one-time step in the exi
 - **Which holdings:** every holding whose fresh, tradeable price (the same quote check every exit
   uses) is at least 5% above its buy price. "5%" is the price against the buy price, before the
   sale's charges.
+- **Armed once, on the live book only:** a start-up step (`state._arm_owner_orders`) arms the
+  order on a book loaded from the database (journal OWNER_ORDER_ARMED), once, and not after its
+  last day. The exit pass acts only on an armed order, so a test book, a replay or a JSON-only run
+  is never touched (the first full test run caught exactly this: 45 tests that price a holding 5%
+  or more above its buy price saw it sold).
 - **When:** the first exit check in market hours after the deploy, right after the early stop
   sweep. Outside market hours it waits.
 - **How:** the same sale path as every exit (`_close`): the S13 booking check, the S20/S21
@@ -39,9 +44,11 @@ order does not block that.
 
 ## Tests
 
-`trading/tests/test_owner_profit_exit_2026_12_16.py` (8), through the real exit pass: up 5% or more
+`trading/tests/test_owner_profit_exit_2026_12_16.py` (10), through the real exit pass: a book the
+order was never armed on is never touched; the start-up step arms it once, on the live book only,
+and not after its last day; up 5% or more
 sold once and the rest kept; nothing outside market hours; a holding with no tradeable price waits
 and is sold while still up, dropped when it fell below, and a holding that rose later is not sold;
 a booking refusal waits; one holding's fault never stops the order; the order lapses after 17 Dec;
 the record rides the book both ways; measured Kelly leaves it out and the trade check names it.
-Mutation check: 13 guards switched off one at a time, each caught by a failing test.
+Mutation check: 17 guards switched off one at a time, each caught by a failing test.

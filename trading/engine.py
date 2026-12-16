@@ -35,6 +35,9 @@ log = logging.getLogger(__name__)
 # price, a split/bonus hold, a booking refusal) is retried at later checks while
 # it is still up 5% or more, until the order closes (nothing waiting) or 17 Dec
 # ends. No rule changes: targets, stops and every other exit stay as they are.
+# The order acts only once a start-up step has ARMED it on the live book
+# (web/state._arm_owner_orders: a book loaded from the database), so no other
+# book - a test, a replay, a JSON-only run - is ever touched by it.
 OWNER_PROFIT_EXIT = {
     "id": "exit_5pct_2026_12_16",
     "min_gain": 0.05,
@@ -6417,8 +6420,8 @@ class TradingEngine:
             from . import corporate_actions as _ca
             orders = dict(getattr(self.portfolio, "owner_orders", None) or {})
             rec = dict(orders.get(order["id"]) or {})
-            if rec.get("state") in ("done", "lapsed"):
-                return sold
+            if rec.get("state") not in ("armed", "waiting"):
+                return sold                     # never armed on this book, or finished
             clock = datetime.utcnow()
             today = _ca._ist_date(clock).isoformat()
             if today > order["valid_until"]:
@@ -6435,7 +6438,7 @@ class TradingEngine:
                 return sold
             if not self._trading_allowed(clock):
                 return sold
-            first = not rec.get("state")
+            first = rec.get("state") == "armed"
             scope = list(self.portfolio.positions.keys()) if first else list(rec.get("waiting") or [])
             done_list = list(rec.get("sold") or [])
             failed = list(rec.get("failed") or [])

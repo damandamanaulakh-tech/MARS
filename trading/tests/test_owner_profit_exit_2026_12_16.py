@@ -32,9 +32,11 @@ def _hold(ticker, entry, mode="nifty200_momentum"):
                          stop_price=entry * 0.5, target_price=entry * 3.0, mode=mode)
 
 
-def _book(eng, monkeypatch, gains, now=NEXT_MORNING, quoted=None):
+def _book(eng, monkeypatch, gains, now=NEXT_MORNING, quoted=None, armed=True):
     """Holdings bought at 100 whose live price is 100 x (1 + gain)."""
     frame = _clean()
+    if armed:
+        eng.portfolio.owner_orders = {ID: {"state": "armed"}}   # the start-up step on the live book
     eng.portfolio.positions = {t: _hold(t, 100.0) for t in gains}
     prices = {t: 100.0 * (1 + g) for t, g in gains.items() if quoted is None or t in quoted}
     _wire(monkeypatch, eng, {t: frame for t in gains}, prices, now=now)
@@ -72,7 +74,7 @@ def test_nothing_happens_outside_market_hours(eng, monkeypatch):
     _book(eng, monkeypatch, {"UP6.NS": 0.06}, now=evening)
     monkeypatch.setattr(engine_mod.TradingEngine, "_trading_allowed", lambda self, now: False)
     eng.refresh()
-    assert "UP6.NS" in eng.portfolio.positions and not _order(eng)
+    assert "UP6.NS" in eng.portfolio.positions and _order(eng) == {"state": "armed"}   # still waiting to run
     assert not _acts(eng, "OWNER_PROFIT_EXIT")
     monkeypatch.setattr(engine_mod.TradingEngine, "_trading_allowed", lambda self, now: True)
     eng.refresh()
@@ -153,3 +155,52 @@ def test_the_sale_is_the_owners_not_a_strategy_verdict():
     assert mk.classify(REASON) == "excluded"
     from web.exit_rule_check import OWNER_REASONS
     assert REASON in OWNER_REASONS and "16 Dec" in OWNER_REASONS[REASON]
+
+
+def test_a_book_the_order_was_never_armed_on_is_never_touched(eng, monkeypatch):
+    """A test book, a replay or a JSON-only run: no start-up step armed the
+    order there, so a holding up 21% is judged by its own rules only."""
+    _book(eng, monkeypatch, {"UP21.NS": 0.21}, armed=False)
+    eng.refresh()
+    assert not _order(eng) and not _acts(eng, "OWNER_PROFIT_EXIT")
+    assert all(t.reason != REASON for t in eng.portfolio.trades)
+
+
+def test_the_start_up_step_arms_it_once_on_the_live_book_only(monkeypatch, tmp_path):
+    from web import db, state
+    from trading.config import Config
+    p = Portfolio.fresh(Config(state_dir=str(tmp_path)))
+    saves = []
+    monkeypatch.setattr(p, "save", lambda: saves.append(1))
+    # no database configured (tests, a JSON-only run): never armed
+    monkeypatch.delenv("MONGO_URL", raising=False)
+    p._durable_book_loaded = True
+    assert not state._arm_owner_orders(p) and not p.owner_orders
+    monkeypatch.setenv("MONGO_URL", "mongodb://example.invalid")
+    monkeypatch.setattr(db, "recovered_pending", lambda: False)
+    # a book not loaded from the database at this start-up: never armed
+    p._durable_book_loaded = False
+    assert not state._arm_owner_orders(p)
+    p._durable_book_loaded = True
+    import web.state as st
+
+    class Clock(datetime):
+        @classmethod
+        def utcnow(cls):
+            return datetime(2026, 12, 16, 4, 0)
+    monkeypatch.setattr(st, "datetime", Clock)
+    assert state._arm_owner_orders(p) and p.owner_orders[ID]["state"] == "armed" and saves
+    line = [e for e in p.decision_journal if e["action"] == "OWNER_ORDER_ARMED"]
+    assert len(line) == 1
+    # never twice, whatever state the order reached
+    p.owner_orders[ID]["state"] = "done"
+    assert not state._arm_owner_orders(p) and p.owner_orders[ID]["state"] == "done"
+    # never after its last day
+    p.owner_orders = {}
+
+    class Late(datetime):
+        @classmethod
+        def utcnow(cls):
+            return datetime(2026, 12, 18, 4, 0)
+    monkeypatch.setattr(st, "datetime", Late)
+    assert not state._arm_owner_orders(p) and not p.owner_orders

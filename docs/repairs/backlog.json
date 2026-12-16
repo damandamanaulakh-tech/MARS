@@ -6282,7 +6282,7 @@
     "updated_state": "LOCAL_TESTED",
     "review_note": "Owner 16 Dec: 'Also exit from all trade which are at 5% plus margin on positive'; asked once or a rule, and whether a button: 'Its one time no button, nothing is needed just do it from back end' / 'No button its for now one time from back end'. Runs at the first exit check in market hours after the deploy; a holding held back (no tradeable price, a split/bonus hold, a booking refusal) is retried while still up 5% or more; lapses after 17 Dec. The record lives on the book (owner_orders), saved with the sales.",
     "draft_state": "BUILT",
-    "proposed_fix": "engine.OWNER_PROFIT_EXIT + TradingEngine._owner_profit_exit, called after the early stop sweep in refresh; Portfolio.owner_orders persisted JSON + Mongo; reason OWNER_EXIT_5PCT in measured_kelly.EXCLUDED_REASONS and exit_rule_check.OWNER_REASONS; journal OWNER_PROFIT_EXIT.",
+    "proposed_fix": "engine.OWNER_PROFIT_EXIT + TradingEngine._owner_profit_exit (acts only on an order armed by the start-up step state._arm_owner_orders on the live book loaded from the database), called after the early stop sweep in refresh; Portfolio.owner_orders persisted JSON + Mongo; reason OWNER_EXIT_5PCT in measured_kelly.EXCLUDED_REASONS and exit_rule_check.OWNER_REASONS; journal OWNER_PROFIT_EXIT.",
     "effort": "S",
     "source_evidence": "Owner messages of 16 Dec 2026 (this session).",
     "source_origin": "Owner order 16 Dec 2026",

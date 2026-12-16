@@ -1058,6 +1058,38 @@ def _migrate_book_true_up(cfg, p) -> dict | None:
 PRE_MARS_MARKER = "archive_pre_mars_2026_09_15"
 
 
+def _arm_owner_orders(p) -> bool:
+    """Owner one-time orders run from the back end arm themselves ONCE, on the
+    live book only (loaded from the database at this start-up): the 16 Dec
+    order "exit from all trade which are at 5% plus margin on positive" /
+    "Its one time no button, nothing is needed just do it from back end"
+    (trading.engine.OWNER_PROFIT_EXIT). The exit pass acts on an armed order
+    only, so a test book, a replay or a JSON-only run is never touched. Not
+    armed after its last day, and never twice (its record stays on the book,
+    saved with it). Journals OWNER_ORDER_ARMED. Returns True when armed."""
+    from trading import corporate_actions as _ca
+    from trading.engine import OWNER_PROFIT_EXIT as order
+    if (not db.mongo_expected() or not getattr(p, "_durable_book_loaded", False)
+            or db.recovered_pending()):
+        return False
+    orders = dict(getattr(p, "owner_orders", None) or {})
+    if order["id"] in orders:
+        return False
+    now = datetime.utcnow()
+    if _ca._ist_date(now).isoformat() > order["valid_until"]:
+        return False
+    orders[order["id"]] = {"state": "armed", "armed_at": now.isoformat(),
+                           "min_gain": order["min_gain"], "valid_until": order["valid_until"]}
+    p.owner_orders = orders
+    p.decision_journal.append({
+        "ts": now.isoformat(), "action": "OWNER_ORDER_ARMED", "order": order["id"],
+        "why": (f"Your one-time order of 16 Dec is armed: at the next exit check in market hours "
+                f"every holding up {order['min_gain']:.0%} or more from its buy price is sold at "
+                f"its live price (until {order['valid_until']}). No rule changes.")})
+    p.save()
+    return True
+
+
 def _migrate_archive_pre_mars(p: Portfolio) -> dict:
     """OWNER ORDER 2026-10-11, item 5: "remove the entries before 15
     September, any file u need for back or data, keep rest needs to rest".
@@ -1405,6 +1437,13 @@ def _bootstrap() -> None:
         _migrate_book_true_up(_CFG, _PORTFOLIO)
     except Exception:
         log.exception("book true-up not applied")
+
+    # OWNER ORDER 2026-12-16 (one time, from the back end): arm the order that
+    # sells every holding up 5% or more at the next exit check in market hours.
+    try:
+        _arm_owner_orders(_PORTFOLIO)
+    except Exception:
+        log.exception("owner one-time order not armed")
 
     # Policy C migration: re-snapshot every open position's stop/target from
     # its own mode's table (unknown / blank tags -> momentum preset).
