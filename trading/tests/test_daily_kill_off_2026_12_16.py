@@ -120,3 +120,26 @@ def test_off_the_day_roll_line_says_the_rule_is_off(tmp_path):
     eng._roll_risk_day(p.cash, datetime.utcnow())
     line = [r for r in p.decision_journal if r.get("action") == "RISK_DAY_ROLL"][-1]
     assert "OFF" in line["why"] and "re-armed" not in line["why"]
+
+
+def test_off_a_latch_the_check_never_reaches_still_sells_nothing(eng, monkeypatch):
+    """The exit pass judges the day's loss only when every holding has a mark;
+    otherwise a latch from earlier (an older build, a restore) reaches the
+    sale block untouched. With the rule off that block must still sell
+    nothing; with it on the latch sells as before."""
+    monkeypatch.setattr(eng, "_risk_marks_ready", lambda *a, **k: False)
+    monkeypatch.setattr(eng, "_roll_risk_day", lambda *a, **k: None)
+    monkeypatch.setattr(eng, "_update_drawdown", lambda *a, **k: [])
+    for on, sold in ((True, True), (False, False)):
+        eng.portfolio.positions.clear()
+        eng.portfolio.trades.clear()
+        eng._st["calls"].clear()
+        _hold(eng, "A.NS", target=200.0, stop=50.0)
+        eng._st["px"] = {"A.NS": 99.0}
+        eng._st["fresh_px"] = {"A.NS": 98.0}
+        eng._st["refetch"] = True
+        eng.cfg.daily_kill_switch_enabled = on
+        eng.risk.kill_switch = True
+        eng.refresh()
+        trades = [t for t in eng.portfolio.trades if t.reason == "KILL_SWITCH"]
+        assert bool(trades) is sold, on
