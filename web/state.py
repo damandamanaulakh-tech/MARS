@@ -111,6 +111,7 @@ def _hydrate_portfolio_from_mongo(p: Portfolio, doc: dict) -> None:
     p.danger_alerts_start = doc.get("danger_alerts_start")
     p.danger_acted = doc.get("danger_acted") or {}
     p.history_basis = dict(doc.get("history_basis") or {})
+    p.owner_orders = dict(doc.get("owner_orders") or {})
     p.last_save = doc.get("last_save")
     p._durable_book_loaded = True
 
@@ -342,6 +343,7 @@ def _patch_portfolio_save_to_mirror_mongo() -> None:
             "danger_alerts_start": self.danger_alerts_start,
             "danger_acted": self.danger_acted,
             "history_basis": self.history_basis,
+            "owner_orders": self.owner_orders,
             "last_save": self.last_save,
         }
         info = book_doc.summary(book_doc.measure(doc), tally)
@@ -1056,6 +1058,41 @@ def _migrate_book_true_up(cfg, p) -> dict | None:
 PRE_MARS_MARKER = "archive_pre_mars_2026_09_15"
 
 
+def _arm_owner_orders(p) -> bool:
+    """Owner one-time orders run from the back end arm themselves ONCE, on the
+    live book only (loaded from the database at this start-up): the 16 Dec
+    order "exit from all trade which are at 5% plus margin on positive" /
+    "Its one time no button, nothing is needed just do it from back end"
+    (trading.engine.OWNER_PROFIT_EXIT). The exit pass acts on an armed order
+    only, so a test book, a replay or a JSON-only run is never touched. Not
+    armed after its last day, and never twice (its record stays on the book,
+    saved with it). Journals OWNER_ORDER_ARMED. Returns True when armed."""
+    from trading import corporate_actions as _ca
+    from trading.engine import OWNER_PROFIT_EXIT as order
+    if (not db.mongo_expected() or not getattr(p, "_durable_book_loaded", False)
+            or db.recovered_pending()):
+        return False
+    orders = dict(getattr(p, "owner_orders", None) or {})
+    if order["id"] in orders:
+        return False
+    now = datetime.utcnow()
+    if _ca._ist_date(now).isoformat() > order["valid_until"]:
+        return False
+    orders[order["id"]] = {"state": "armed", "armed_at": now.isoformat(),
+                           "min_gain": order["min_gain"], "valid_until": order["valid_until"]}
+    p.owner_orders = orders
+    p.decision_journal.append({
+        "ts": now.isoformat(), "action": "OWNER_ORDER_ARMED", "order": order["id"],
+        "why": (f"Your one-time order of 16 Dec is armed: at the next exit check in market hours "
+                f"every holding up {order['min_gain']:.0%} or more from its buy price is sold at "
+                f"its live price (until {order['valid_until']}). No rule changes.")})
+    # No save here: the start-up checkpoint (_confirm_startup_portfolio_save)
+    # saves this durable book a few steps later, armed record included; a
+    # second save would break its one-save start-up order. If that save never
+    # lands, the next start-up reloads a book without the record and arms it again.
+    return True
+
+
 def _migrate_archive_pre_mars(p: Portfolio) -> dict:
     """OWNER ORDER 2026-10-11, item 5: "remove the entries before 15
     September, any file u need for back or data, keep rest needs to rest".
@@ -1403,6 +1440,13 @@ def _bootstrap() -> None:
         _migrate_book_true_up(_CFG, _PORTFOLIO)
     except Exception:
         log.exception("book true-up not applied")
+
+    # OWNER ORDER 2026-12-16 (one time, from the back end): arm the order that
+    # sells every holding up 5% or more at the next exit check in market hours.
+    try:
+        _arm_owner_orders(_PORTFOLIO)
+    except Exception:
+        log.exception("owner one-time order not armed")
 
     # Policy C migration: re-snapshot every open position's stop/target from
     # its own mode's table (unknown / blank tags -> momentum preset).

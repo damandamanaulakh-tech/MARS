@@ -73,6 +73,10 @@ PUSH_ACTIONS = {
     "MONGO_RECOVERED": "✅",
     "MONGO_RECOVERED_CONFLICT": "🛑",
     "CORRUPT_STATE_RESET": "🛑",
+    # Owner one-time order of 16 Dec (sell every holding up 5% or more): the
+    # arming and the summary of what it sold reach the phone.
+    "OWNER_ORDER_ARMED": "💰",
+    "OWNER_PROFIT_EXIT": "💰",
 }
 
 
@@ -201,6 +205,8 @@ def push_journal_events() -> int:
         if label == "SELL" and e.get("exit_reason") in (
                 "KILL_SWITCH", "DRAWDOWN_LADDER", "SQUARE_OFF"):
             icon, label = "🛑", f"SELL ({e['exit_reason']})"
+        elif label == "SELL" and e.get("exit_reason") == "OWNER_EXIT_5PCT":
+            icon, label = "💰", "SELL (your one-time +5% order)"
         extra = e.get("reason") or e.get("why") or ""
         lines.append(f"{icon} {label} {tic} {str(extra)[:60]}".strip())
     if len(fresh) > 12:

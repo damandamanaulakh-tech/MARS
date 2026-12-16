@@ -59,7 +59,7 @@
   <p class="text-sm mt-1" data-exit-rule-counts>
     Of <b>{{ rc.total }}</b> closed trades:
     <b>{{ rc.counts['MET'] }}</b> met their rule ·
-    <b>{{ rc.counts['YOUR TAP'] }}</b> closed by your own tap ·
+    <b>{{ rc.counts['YOUR TAP'] }}</b> closed by your own tap or order ·
     <b class="{% if rc.counts['NOT MET'] %}text-red-700{% endif %}">{{ rc.counts['NOT MET'] }}</b> NOT met ·
     <b class="{% if rc.counts['CHECK'] %}text-amber-800{% endif %}">{{ rc.counts['CHECK'] }}</b> to check ·
     <b>{{ rc.counts['BOOK RULE'] }}</b> sold by a whole-book rule (kill switch / drawdown ladder) ·

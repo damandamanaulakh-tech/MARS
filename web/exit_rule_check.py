@@ -56,7 +56,12 @@ OWNER_REASONS = {
     "OWNER_SELL": "your SELL tap",
     "OWNER_CLOSE_ALL": "your Close-all tap",
     "OWNER_SECTOR_EXIT": "your sector square-off tap",
+    "OWNER_EXIT_5PCT": "your one-time order of 16 Dec: sell every holding up 5% or more",
 }
+# Owner sales whose PRICE the owner chose (a tap or a typed price). The
+# one-time order of 16 Dec is the owner's decision too, but its price is the
+# engine's live quote, so the quote and session notes still apply to it.
+OWNER_PRICED = {"OWNER_SELL", "OWNER_CLOSE_ALL", "OWNER_SECTOR_EXIT"}
 RULE_WORDS = {
     "stop": "stop-loss", "target": "target", "trailing": "trailing stop",
     "stop_close": "day's close under the stop (sold at the next check)",
@@ -336,7 +341,7 @@ def check_trade(trade) -> dict:
                      + " — confirm the market really executed it (the price "
                        "fell by the ratio on the ex-date).")
     t_ist = _exit_time_ist(trade)
-    if t_ist is not None and reason not in OWNER_REASONS:
+    if t_ist is not None and reason not in OWNER_PRICED:
         # Row S13 review (9 Dec): to the second - the session ends at 15:30:00,
         # so a sale at 15:30:25 (the DABUR case) is outside it.
         hms = (t_ist.hour, t_ist.minute, t_ist.second + t_ist.microsecond / 1e6)
@@ -350,7 +355,7 @@ def check_trade(trade) -> dict:
     q_src = q.get("source")
     q_age = _f(q.get("receipt_age_seconds"))
     stale_quote = False
-    if ex and reason not in OWNER_REASONS:
+    if ex and reason not in OWNER_PRICED:
         if q_src == "upstox_1min_delayed":
             notes.append("The sale price was the ~1-minute delayed public candle "
                          "(no live Upstox login at that moment).")

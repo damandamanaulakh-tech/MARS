@@ -41,9 +41,12 @@ def risk_view(request: Request):
         # today = the engine's own date (naive UTC, as scan() uses), so a
         # count from an earlier day never reads as a halt now.
         from datetime import datetime as _now_dt
+        # Review of 16 Dec: the same counts the scan's decision reads (open now
+        # plus the holdings the owner's one-time order sold today).
+        _n_book, _by_cat = eng.halt_book_counts(_now_dt.utcnow().date())
         cl = eng.loss_tracker.snapshot(
-            open_positions=len(eng.portfolio.positions),
-            open_by_category=eng._open_by_category(),
+            open_positions=_n_book,
+            open_by_category=_by_cat,
             scope=eng._loss_halt_scope(cfg),
             today=_now_dt.utcnow().date())
         try:

@@ -100,6 +100,7 @@ EXCLUDED_REASONS = {
     "OWNER_SELL": "the owner sold it by hand",
     "OWNER_CLOSE_ALL": "the owner closed the book",
     "OWNER_SECTOR_EXIT": "the owner exited a whole sector",
+    "OWNER_EXIT_5PCT": "the owner's one-time order: sell every holding up 5% or more (16 Dec)",
     "KILL_SWITCH": "portfolio halt — one decision, not a per-name verdict",
     "DRAWDOWN_LADDER": "portfolio crash brake — same",
     "RETAG_EXITS": "mode retag, not a market outcome",

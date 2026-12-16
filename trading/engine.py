@@ -26,6 +26,31 @@ import pandas as pd
 
 log = logging.getLogger(__name__)
 
+# OWNER ORDER, 16 Dec 2026 (one time, run from the back end): "exit from all
+# trade which are at 5% plus margin on positive" - asked whether once or as a
+# rule, and whether a button: "Its one time no button, nothing is needed just
+# do it from back end". Every holding at least 5% above its buy price at the
+# order - judged at the first exit check in market hours after this build is
+# live, by that check's price or a mark stored that day - is sold once at a
+# tradeable price; a holding held back at that check (no tradeable
+# price, a split/bonus hold, a booking refusal) is retried at later checks while
+# it is still up 5% or more, until the order closes (nothing waiting) or 17 Dec
+# ends. No rule changes: targets, stops and every other exit stay as they are.
+# The order acts only once a start-up step has ARMED it on the live book
+# (web/state._arm_owner_orders: a book loaded from the database), so no other
+# book - a test, a replay, a JSON-only run - is ever touched by it.
+OWNER_PROFIT_EXIT = {
+    "id": "exit_5pct_2026_12_16",
+    "min_gain": 0.05,
+    "valid_until": "2026-12-17",            # IST date; after it the order lapses
+    "reason": "OWNER_EXIT_5PCT",
+    # The book is saved after every this many sales, and a save the database
+    # refuses stops the selling for that check (the rest wait for the next
+    # one): a mass sale never rides on one save that could cross the 16 MiB
+    # document limit (S52 map critic, 16 Dec).
+    "save_every": 10,
+}
+
 # Owner order 2026-10-21 (the BLSE split): one ex-date adjustment at a time
 # (the scheduler thread and a web refresh must never both double a position),
 # and the names adjusted since the scheduler last re-fetched their history.
@@ -1398,15 +1423,16 @@ class TradingEngine:
                 # category's own losers and open count. cfg.loss_halt_scope
                 # "book" = the old book-wide rule.
                 halt_cat = self._loss_halt_category(pick, cfg)
+                halt_open = self._halt_open_in_category(halt_cat, now.date())
                 halted = self.loss_tracker.halted(
                         today=now.date(),
-                        open_positions=len(self.portfolio.positions),
+                        open_positions=len(self.portfolio.positions) + self._owner_order_sold_on(now.date()),
                         category=halt_cat,
-                        open_in_category=self._open_in_category(halt_cat),
+                        open_in_category=halt_open,
                         scope=self._loss_halt_scope(cfg))
                 de.put(d, "loss_halt", {"category": halt_cat, "losses": self.loss_tracker.by_category.get(halt_cat, 0),
-                    "book_losses": self.loss_tracker.losses_today, "count_day": str(self.loss_tracker.today), "evaluated_day": str(now.date()), "counts_current": self.loss_tracker.today == now.date(), "open_in_category": self._open_in_category(halt_cat)},
-                    {"scope": self._loss_halt_scope(cfg), "category_limit": self.loss_tracker.limit(self._open_in_category(halt_cat) + self.loss_tracker.losses_in(halt_cat)), "book_limit": self.loss_tracker.limit()}, passed=not halted)
+                    "book_losses": self.loss_tracker.losses_today, "count_day": str(self.loss_tracker.today), "evaluated_day": str(now.date()), "counts_current": self.loss_tracker.today == now.date(), "open_in_category": self._open_in_category(halt_cat), "sold_by_owner_order": self._owner_order_sold_on(now.date(), halt_cat)},
+                    {"scope": self._loss_halt_scope(cfg), "category_limit": self.loss_tracker.limit(halt_open + self.loss_tracker.losses_in(halt_cat)), "book_limit": self.loss_tracker.limit()}, passed=not halted)
                 if halted:
                     skipped.append({
                         "ticker": pick["ticker"],
@@ -2116,6 +2142,8 @@ class TradingEngine:
         # ("quote_expired_during_rescoring"). Same stop rule, checked earlier.
         early_stops, early_sold = (self._stop_sweep(prices)
                                    if self._trading_allowed(datetime.utcnow()) else ([], []))
+        # the owner's one-time order of 16 Dec (sell holdings up 5% or more)
+        self._owner_profit_exit(prices)
 
         now = datetime.utcnow()
         # 2y, not 1y: the momentum ruler needs 252 bars and one calendar
@@ -5527,6 +5555,64 @@ class TradingEngine:
             return "intraday_rebuy_after_stop"
         return None
 
+    @staticmethod
+    def _owner_order_price_today(prices, ticker, pos, clock, today) -> tuple:
+        """(price, basis) for the one-time order's eligibility, or (None, None):
+        this check's own price (tradeable or not), else a mark stored on the
+        IST day `today`. An older mark never decides (review of 16 Dec)."""
+        from . import corporate_actions as _ca
+
+        def _day(stamp):
+            try:
+                t = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+            except (TypeError, ValueError):
+                return None
+            return _ca._ist_date(t).isoformat()
+        px = pm.positive_price((prices or {}).get(ticker))
+        if px is not None:
+            if qe.executable(prices, ticker, clock):
+                return px, "tradeable price"
+            return px, f"this check's {qe.observation(prices, ticker, clock).get('source')} price"
+        mark = pm.last_mark(pos)
+        if mark and _day(mark.get("received_at")) == today:
+            return pm.positive_price(mark.get("price")), "mark stored today"
+        return None, None
+
+    def _owner_order_sold_by_category(self, day) -> dict:
+        rec = (getattr(self.portfolio, "owner_orders", None) or {}).get(OWNER_PROFIT_EXIT["id"]) or {}
+        iso = day.isoformat() if hasattr(day, "isoformat") else str(day)
+        out: dict = {}
+        for x in rec.get("sold") or []:
+            if str(x.get("at", ""))[:10] == iso:
+                c = x.get("category") or MOMENTUM_MODE
+                out[c] = out.get(c, 0) + 1
+        return out
+
+    def halt_book_counts(self, day) -> tuple:
+        """(holdings, holdings by category) the daily loss halt reads: open now
+        plus those the owner's one-time order sold on `day` - the scan's
+        decision, its journal line and the /risk card all use this one count."""
+        by = self._open_by_category()
+        sold = self._owner_order_sold_by_category(day)
+        for c, n in sold.items():
+            by[c] = by.get(c, 0) + n
+        return len(self.portfolio.positions) + sum(sold.values()), by
+
+    def _owner_order_sold_on(self, day, category: Optional[str] = None) -> int:
+        """Holdings the owner's one-time +5% order (16 Dec) sold on `day` (the
+        loss tracker's day), in `category` or in all. The daily loss halt's
+        limit is 10% of the book the day started with; the order's mass sale of
+        winners would shrink that book mid-day and tighten the halt (review of
+        16 Dec), so these sales are counted back as still part of it."""
+        rec = (getattr(self.portfolio, "owner_orders", None) or {}).get(OWNER_PROFIT_EXIT["id"]) or {}
+        iso = day.isoformat() if hasattr(day, "isoformat") else str(day)
+        return sum(1 for x in (rec.get("sold") or [])
+                   if str(x.get("at", ""))[:10] == iso
+                   and (category is None or x.get("category") == category))
+
+    def _halt_open_in_category(self, category: str, day) -> int:
+        return self._open_in_category(category) + self._owner_order_sold_on(day, category)
+
     def _open_in_category(self, category: str,
                           positions: Optional[dict] = None) -> int:
         from . import category_budget as cb
@@ -5573,7 +5659,10 @@ class TradingEngine:
             if cat in written:
                 continue
             t = self.loss_tracker
-            n_open = self._open_in_category(cat)
+            n_open = self._halt_open_in_category(cat, now.date())
+            n_sold = self._owner_order_sold_on(now.date(), cat if scope == "category" else None)
+            open_txt = (f"{n_open - n_sold} open + {n_sold} sold by your one-time order of 16 Dec"
+                        if n_sold else f"{n_open} open")
             lim = (t.category_limit(cat, n_open) if scope == "category"
                    else t.limit())
             lost = t.losses_in(cat) if scope == "category" else t.losses_today
@@ -5590,8 +5679,8 @@ class TradingEngine:
                        f"{label.lower()} pick(s) waited.")
             elif scope == "category":
                 why = (f"{label} lost {lost} strategy exit(s) today, at or "
-                       f"past its limit of {lim} (max(2, 10% of its {n_open} "
-                       f"open + {lost} lost)); {len(names)} {label.lower()} "
+                       f"past its limit of {lim} (max(2, 10% of its {open_txt} "
+                       f"+ {lost} lost)); {len(names)} {label.lower()} "
                        f"pick(s) waited. The other categories keep buying "
                        f"— owner order 2026-10-21 ('Halt only the category "
                        f"that lost').")
@@ -5602,7 +5691,8 @@ class TradingEngine:
             self.portfolio.decision_journal.append({
                 "ts": now.isoformat(), "action": "CONSECUTIVE_LOSS_HALT",
                 "category": cat, "scope": scope,
-                "losses": lost, "max_allowed": lim, "open_in_category": n_open,
+                "losses": lost, "max_allowed": lim, "open_in_category": n_open - n_sold,
+                "sold_by_owner_order": n_sold,
                 "by_category": dict(t.by_category),
                 "uncategorised": uncat,
                 "refused": names[:20], "refused_count": len(names),
@@ -6382,6 +6472,177 @@ class TradingEngine:
                     f"Kill switch re-armed at "
                     f"{self.cfg.daily_loss_halt_pct * 100:.1f}% of that."),
         })
+
+    def _owner_profit_exit(self, prices) -> list[str]:
+        """The owner's one-time order of 16 Dec 2026 (OWNER_PROFIT_EXIT): sell
+        every holding at least 5% above its buy price at the order - once, at a
+        tradeable price. Which holdings is settled at the first run by that
+        check's price or a mark stored that day (an older mark never decides;
+        the ones left out are listed in the record). Same sale path as every exit (_close: its booking
+        checks, split/bonus holds and evidence), in market hours only. The
+        record lives on the book (portfolio.owner_orders), so the sales and the
+        mark are saved together: a save that never lands leaves both undone and
+        the next process runs it again on the book it reloads. A holding held
+        back is retried while still up 5% or more; the order closes when
+        nothing waits, or lapses after its last day. Never raises."""
+        order = OWNER_PROFIT_EXIT
+        sold: list[str] = []
+        try:
+            from . import corporate_actions as _ca
+            orders = dict(getattr(self.portfolio, "owner_orders", None) or {})
+            rec = dict(orders.get(order["id"]) or {})
+            if rec.get("state") not in ("armed", "waiting"):
+                return sold                     # never armed on this book, or finished
+            clock = datetime.utcnow()
+            today = _ca._ist_date(clock).isoformat()
+            if today > order["valid_until"]:
+                rec.update(state="lapsed", lapsed_at=clock.isoformat())
+                orders[order["id"]] = rec
+                self.portfolio.owner_orders = orders
+                self.portfolio.decision_journal.append({
+                    "ts": clock.isoformat(), "action": "OWNER_PROFIT_EXIT", "order": order["id"],
+                    "state": "lapsed", "waiting": rec.get("waiting") or [],
+                    "never_ran": not rec.get("first_run_at"),
+                    "why": (f"Your one-time order of 16 Dec (sell every holding up "
+                            f"{order['min_gain']:.0%} or more) ended on {order['valid_until']}; "
+                            + (f"{len(rec.get('waiting') or [])} holding(s) it was still waiting for "
+                               f"were not sold by it." if rec.get("first_run_at") else
+                               "it NEVER RAN: no exit check reached it in market hours by the end "
+                               "of its last day (no live prices, or no holdings), so nothing was "
+                               "sold by it."))})
+                return sold
+            if not self._trading_allowed(clock):
+                return sold
+            first = rec.get("state") == "armed"
+            scope = list(self.portfolio.positions.keys()) if first else list(rec.get("waiting") or [])
+            done_list = list(rec.get("sold") or [])
+            failed = list(rec.get("failed") or [])
+            dropped = list(rec.get("dropped") or [])
+            # the holding the order was given for, by its buy time (review of
+            # 16 Dec: a holding sold meanwhile and bought back is another one)
+            held_at = dict(rec.get("held_at") or {})
+            waiting, below, dropped_now = [], 0, []
+            save_held = False                   # a checkpoint save was refused this check
+            left_out: list = []                 # below 5% at the order: [ticker, gain %, judged on]
+
+            def _ident(p):
+                return p.entry_date.isoformat() if getattr(p, "entry_date", None) else ""
+
+            for ticker in scope:
+                pos = self.portfolio.positions.get(ticker)
+                if pos is None:
+                    if not first:
+                        dropped_now.append({"ticker": ticker, "why": "sold by another check meanwhile"})
+                    continue
+                if not first and held_at.get(ticker) not in (None, _ident(pos)):
+                    dropped_now.append({"ticker": ticker, "why": "sold meanwhile; the holding now is a new buy"})
+                    continue
+                clock = datetime.utcnow()
+                price = prices.get(ticker)
+                entry = float(pos.entry_price or 0)
+                if first:
+                    # Which holdings the order covers is settled at the order
+                    # (reviews of 16 Dec): by a price observed TODAY - this
+                    # check's price, even one not usable for a sale, or a mark
+                    # stored today. A holding with neither waits with its gain
+                    # unknown and is judged by its first tradeable price; an
+                    # older mark never decides it.
+                    seen, basis = self._owner_order_price_today(prices, ticker, pos, clock, today)
+                    if seen is not None and entry > 0 and seen / entry - 1 < order["min_gain"]:
+                        below += 1
+                        left_out.append([ticker, round((seen / entry - 1) * 100, 2), basis])
+                        continue
+                if save_held:
+                    waiting.append(ticker)      # a save was refused: nothing more is sold this check
+                    held_at[ticker] = _ident(pos)
+                    continue
+                if not price or price <= 0 or not qe.executable(prices, ticker, clock):
+                    waiting.append(ticker)      # no tradeable price: looked at again next check
+                    held_at[ticker] = _ident(pos)
+                    continue
+                gain = price / entry - 1 if entry > 0 else None
+                if gain is None or gain < order["min_gain"]:
+                    below += 1
+                    if not first:
+                        dropped_now.append({"ticker": ticker, "why": (
+                            f"below {order['min_gain']:.0%} when it could be priced "
+                            f"({(gain or 0) * 100:+.2f}%)")})
+                    continue
+                if ir.is_due(pos, clock):
+                    continue                    # the Intraday square-off sells it this pass
+                if not self._trading_allowed(clock):
+                    waiting.append(ticker)
+                    held_at[ticker] = _ident(pos)
+                    continue
+                decision = de.exit_decision(pos, prices, clock, session=True)
+                de.put(decision, "owner", order["reason"], "explicit owner command",
+                       passed=True, role="exit_trigger")
+                decision["owner_order"] = order["id"]
+                try:
+                    with de.capture(decision):
+                        self._close(ticker, price, order["reason"], clock)
+                except ValueError as exc:
+                    if self._held_for_later(exc):
+                        waiting.append(ticker)  # a booking refusal or a split hold: retried
+                        held_at[ticker] = _ident(pos)
+                    else:
+                        failed.append(f"{ticker}: {str(exc)[:120]}")
+                    continue
+                except Exception as exc:        # noqa: BLE001 - one name never stops the order
+                    log.exception("owner one-time sale of %s failed", ticker)
+                    failed.append(f"{ticker}: {type(exc).__name__}")
+                    continue
+                sold.append(ticker)
+                from . import category_budget as _cbo
+                done_list.append({"ticker": ticker, "price": round(float(price), 4),
+                                  "entry": round(entry, 4), "gain_pct": round(gain * 100, 2),
+                                  "category": _cbo.category_of(pos), "at": clock.isoformat()})
+                if len(sold) % order["save_every"] == 0:
+                    # checkpoint: the sales so far and the order's record, saved
+                    # together; a restart after it reruns the order on the rest
+                    rec["sold"] = list(done_list)
+                    rec["waiting"] = [t for t in (rec.get("waiting") or []) if t not in sold]
+                    orders[order["id"]] = dict(rec)
+                    self.portfolio.owner_orders = orders
+                    if self.portfolio.save() is not True:
+                        save_held = True
+            dropped.extend(dropped_now)
+            rec.update(state="done" if not waiting else "waiting", sold=done_list,
+                       waiting=waiting, failed=failed, dropped=dropped,
+                       held_at={t: held_at[t] for t in waiting if t in held_at},
+                       min_gain=order["min_gain"],
+                       first_run_at=rec.get("first_run_at") or datetime.utcnow().isoformat(),
+                       last_run_at=datetime.utcnow().isoformat())
+            if first:
+                rec["below_threshold"] = below
+                rec["left_out"] = left_out
+            orders[order["id"]] = rec
+            self.portfolio.owner_orders = orders
+            if first or sold or dropped_now:
+                self.portfolio.decision_journal.append({
+                    "ts": datetime.utcnow().isoformat(), "action": "OWNER_PROFIT_EXIT",
+                    "order": order["id"], "state": rec["state"],
+                    "sold": [x for x in done_list if x["ticker"] in sold],
+                    "waiting": waiting, "failed": failed, "dropped": dropped_now,
+                    "below_threshold": below if first else None,
+                    "paused_for_save": save_held,
+                    "why": (f"Your one-time order of 16 Dec: sell every holding up "
+                            f"{order['min_gain']:.0%} or more from its buy price. Sold "
+                            f"{len(sold)} at their live prices"
+                            + (f"; {len(waiting)} waiting for a tradeable price or a "
+                               f"booking check, retried while still up {order['min_gain']:.0%}"
+                               if waiting else "")
+                            + (f"; {below} holding(s) were below {order['min_gain']:.0%}"
+                               if first else "")
+                            + (f"; {len(dropped_now)} no longer part of it (see 'dropped')"
+                               if dropped_now else "")
+                            + (f"; {len(failed)} could not be sold (see 'failed')" if failed else "")
+                            + ("; selling stopped for this check because the database refused a "
+                               "save - the rest wait for the next check" if save_held else "")
+                            + ". No rule changed.")})
+        except Exception:                               # noqa: BLE001
+            log.exception("owner one-time profit exit failed")
+        return sold
 
     def _stop_sweep(self, prices) -> tuple[list[str], list[dict]]:
         """Row X2 part 1: sell every position whose stop loss is hit on its
