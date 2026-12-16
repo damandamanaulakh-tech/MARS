@@ -143,13 +143,14 @@ def parse_subject(subject: str) -> dict:
 # "Re.0.75", "Rs 10/-"); a row naming several (final + special) is their sum.
 # A dividend with no rupee amount (an old "50%" row, "Nil") is not parsed -
 # never a guessed number.
-_DIV_AMOUNT = re.compile(r"dividend\s*(?:-|:)?\s*(?:of\s*)?(?:rs|re|inr)\.?\s*(\d+(?:\.\d+)?)")
+_DIV_AMOUNT = re.compile(r"(?:dividend|divdend|dividned|divident)\s*(?:-|:)?\s*(?:of\s*)?"
+                         r"(?:rs|re|inr)\.?\s*-?\s*(\d+(?:\.\d+)?)")
 
 
 def parse_dividend(subject: str) -> Optional[float]:
     """NSE subject text -> rupees per share of cash dividend, or None."""
     s = re.sub(r"\s+", " ", str(subject or "")).strip().lower()
-    if "dividend" not in s:
+    if not re.search(r"divid|divdend", s):
         return None
     total = 0.0
     for m in _DIV_AMOUNT.finditer(s):
@@ -166,8 +167,12 @@ def dividend_key(div: dict) -> str:
 
 def parse_dividends(rows) -> list:
     """Raw CA rows -> [{symbol, ex_date, amount, subject, source}], one per
-    symbol|ex_date. The same subject from two sources counts once; distinct
-    subjects on the same ex-date (an interim and a special row) are added."""
+    symbol|ex_date. Review 16 Dec: NSE lists one dividend under several rows
+    (a book-closure and a record-date row; a row reworded in place, which the
+    store keeps beside the old one), so the amount is the LARGEST single row,
+    never a sum of rows - a row naming a final and a special already sums them
+    itself. Two separate rows that really are two dividends on one day are
+    under-credited by the smaller one (stated in the release record)."""
     seen: dict = {}
     for r in rows or []:
         if not isinstance(r, dict):
@@ -181,9 +186,9 @@ def parse_dividends(rows) -> list:
         seen.setdefault((sym, ex), {})[subj.lower()] = (amt, subj, str(r.get("source") or ""))
     out = []
     for (sym, ex), subs in seen.items():
-        out.append({"symbol": sym, "ex_date": ex,
-                    "amount": round(sum(a for a, _, _ in subs.values()), 4),
-                    "subject": " + ".join(s for _, s, _ in subs.values()),
+        amt, subj, _ = max(subs.values(), key=lambda t: t[0])
+        out.append({"symbol": sym, "ex_date": ex, "amount": round(amt, 4), "subject": subj,
+                    "rows": len(subs),
                     "source": ",".join(sorted({src for _, _, src in subs.values() if src}))})
     return sorted(out, key=lambda d: (d["ex_date"], d["symbol"]))
 

@@ -5804,7 +5804,7 @@
     "source_severity": "MEDIUM",
     "source_status": "FOUND 2026-12-01 by the exit-rule audit (critic 2); kept by its refute pass. Not fixed.",
     "updated_state": "PARTIAL_LOCAL_TESTED",
-    "review_note": "Can happen: on a specific event (any held name with such an ex-date). Not seen on the live book from a session; /trades?check=1 (DISP-003) and the journal show whether a real trade carries its signs.",
+    "review_note": "Can happen: on a specific event (any held name with such an ex-date). Not seen on the live book from a session; /trades?check=1 (DISP-003) and the journal show whether a real trade carries its signs. Review 16 Dec (two lenses, a skeptic each, a critic): rows summed, same-day bonus basis, wording, the key in ca_applied (history basis, valuation re-mark, stop watch, owner SELL, trade check), revised dates, marks - all fixed; mutation 25 of 25.",
     "draft_state": "BUILT (part 1: cash dividends)",
     "proposed_fix": "Part 1 (row S27): cash dividends parsed from the stored NSE rows (corporate_actions.parse_dividend / parse_dividends / dividends_for_many); engine._apply_dividends credits qty x amount and lowers stop/target/peak by the amount once per dividend from 09:15 IST on the ex-date (DIVIDEND_CREDITED). Part 2 (open): demergers, capital reductions, rights.",
     "effort": "",
@@ -5818,7 +5818,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "",
+    "test_result": "trading/tests/test_dividends_ex_date_2026_12_16.py (34; all fail on the old code); mutation 25 of 25.",
     "deployment_revision": "",
     "source_sheet": "Exit-rule audit 2026-12-01",
     "source_row": "critic 2"

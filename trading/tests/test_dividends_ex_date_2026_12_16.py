@@ -40,6 +40,9 @@ def _run(eng, divs, now=AT_10, today=TODAY):
     ("Final Dividend Re.0.75 Per Share", 0.75),
     ("Final Dividend Rs.4/- Per Share", 4.0),
     ("Face Value Split From Rs 10 To Rs 5 And Dividend Rs 2 Per Share", 2.0),
+    ("Special Dividend Rs -10 Per Share/Interim Dividend Rs - 26 Per Share", 36.0),
+    ("Interim Divdend - Rs 7.60 Per Share", 7.6),
+    ("Interim Dividned - Rs 135 Per Share", 135.0),
 ])
 def test_the_rupees_per_share_are_read_from_the_announcement(subject, amount):
     assert ca.parse_dividend(subject) == pytest.approx(amount)
@@ -51,13 +54,20 @@ def test_no_rupee_amount_means_no_dividend(subject):
     assert ca.parse_dividend(subject) is None
 
 
-def test_rows_are_one_per_ex_date_and_a_second_copy_counts_once():
-    rows = [{"symbol": "BLSE", "exDate": "15-Dec-2026", "subject": "Interim Dividend - Rs 5 Per Share", "source": "nse_api"},
-            {"symbol": "BLSE", "exDate": "15-Dec-2026", "subject": "Interim Dividend - Rs 5 Per Share", "source": "store"},
-            {"symbol": "BLSE", "exDate": "15-Dec-2026", "subject": "Special Dividend - Rs 20 Per Share", "source": "nse_api"},
-            {"symbol": "BLSE", "exDate": "15-Dec-2026", "subject": "Bonus 1:1", "source": "nse_api"}]
+def test_rows_are_one_per_ex_date_and_a_repeated_or_reworded_row_counts_once():
+    """Review 16 Dec: NSE lists one dividend under several rows (PIONEEREMB
+    04-Jul-2022 'AGM/Dividend - Rs 0.3' and 'Dividend - Rs 0.30'); a row
+    reworded in place stays in the store beside the old one. The amount is
+    the largest single row, never a sum of rows."""
+    rows = [{"symbol": "BLSE", "exDate": "15-Dec-2026", "subject": "Annual General Meeting/Dividend - Rs 0.3 Per Share"},
+            {"symbol": "BLSE", "exDate": "15-Dec-2026", "subject": "Dividend - Rs 0.30 Per Share"},
+            {"symbol": "BLSE", "exDate": "15-Dec-2026", "subject": "Bonus 1:1"}]
     out = ca.parse_dividends(rows)
-    assert len(out) == 1 and out[0]["ex_date"] == EX and out[0]["amount"] == 25.0
+    assert len(out) == 1 and out[0]["ex_date"] == EX and out[0]["amount"] == 0.3
+    rows = [{"symbol": "BLSE", "exDate": "15-Dec-2026", "subject": "Interim Dividend - Rs 10 Per Share"},
+            {"symbol": "BLSE", "exDate": "15-Dec-2026",
+             "subject": "Interim Dividend - Rs 10 Per Share/ Special Dividend - Rs 30 Per Share"}]
+    assert ca.parse_dividends(rows)[0]["amount"] == 40.0
 
 
 def test_on_the_ex_date_the_cash_is_credited_and_the_levels_move_by_the_dividend(eng):
@@ -67,7 +77,8 @@ def test_on_the_ex_date_the_cash_is_credited_and_the_levels_move_by_the_dividend
     assert eng.portfolio.cash == pytest.approx(cash0 + 2000.0)
     assert (pos.stop_price, pos.target_price, pos.peak_price) == (284.0, 364.0, 310.0)
     assert pos.entry_price == 320.0 and pos.qty == 100       # the cost and the shares are unchanged
-    assert DIV_KEY in pos.ca_applied
+    assert [d["key"] for d in pos.dividends_applied] == [DIV_KEY]
+    assert DIV_KEY not in (pos.ca_applied or [])             # never read as a share action
     line = _journal(eng, "DIVIDEND_CREDITED")[-1]
     assert line["credited"] == 2000.0 and line["amount_per_share"] == 20.0
     assert not eng.portfolio.trades                          # nothing sold
@@ -142,3 +153,103 @@ def test_a_large_special_dividend_no_longer_fires_the_stop(eng):
     _run(eng, _div(20.0))
     after = check_exit(pos, 300.0, 70.0, eng._exit_cfg(pos, eng.cfg), now=AT_10)
     assert after is None or "STOP" not in str(after).upper()
+
+
+
+def test_the_dividend_never_looks_like_a_split_to_the_valuation_or_history_checks(eng):
+    """Review 16 Dec: a DIV key in ca_applied read as a split of unknown ratio
+    paused the score and danger checks for months and froze a valuation target."""
+    eng.portfolio.positions["BLSE.NS"] = pos = _pos(
+        val_target={"source": "valuation", "anchor_date": "2026-10-01", "t_entry": 380.0})
+    _run(eng, _div(20.0))
+    assert pos.ca_applied == []
+    assert ca.val_target_unrestated(pos) == [] and ca.absorbed_actions(pos) == []
+
+
+def _bonus(ratio=1.5, subject="Bonus 1:2"):
+    return {"symbol": "BLSE", "ex_date": EX, "kind": "bonus", "ratio": ratio,
+            "subject": subject, "isin": "", "source": "test"}
+
+
+def test_a_bonus_on_the_same_ex_date_is_settled_first_and_the_dividend_paid_on_the_old_shares(eng):
+    """100 shares at 320, a 1:2 bonus and a Rs 20 dividend on one ex-date: the
+    bonus makes 150 shares; the dividend belongs to the 100 held at the record
+    date (Rs 2,000) and moves the new-basis levels by 20 / 1.5."""
+    eng.portfolio.positions["BLSE.NS"] = pos = _pos()
+    cash0 = eng.portfolio.cash
+    eng.apply_corporate_actions(today=TODAY, actions_for=lambda s: [_bonus()], now=AT_10,
+                                dividends_for=lambda syms: {"BLSE": [_div(20.0)]})
+    assert pos.qty == 150
+    assert eng.portfolio.cash == pytest.approx(cash0 + 2000.0)
+    assert pos.stop_price == pytest.approx(round(304.0 / 1.5 - 20.0 / 1.5, 2), abs=0.02)
+    assert pos.target_price == pytest.approx(round(384.0 / 1.5 - 20.0 / 1.5, 2), abs=0.02)
+
+
+def test_while_a_same_day_share_action_waits_the_dividend_waits_too(eng):
+    eng.portfolio.positions["BLSE.NS"] = pos = _pos()
+    pos.ca_pending = {"BLSE|" + EX: {"state": "waiting", "ex_date": EX, "ratio": 2.0}}
+    cash0 = eng.portfolio.cash
+    eng._apply_dividends(TODAY, ca.recent_sessions(TODAY), AT_10,
+                         AT_10.replace(hour=10), lambda syms: {"BLSE": [_div(20.0)]},
+                         share_acts={"BLSE": [_bonus(2.0, "Bonus 1:1")]})
+    assert eng.portfolio.cash == cash0 and pos.dividends_applied == []
+
+
+def test_a_revised_ex_date_with_the_same_amount_is_not_credited_twice(eng):
+    eng.portfolio.positions["BLSE.NS"] = pos = _pos(entry_date=datetime(2026, 11, 2, 4, 0))
+    cash0 = eng.portfolio.cash
+    _run(eng, _div(20.0, ex="2026-12-11"))
+    _run(eng, _div(20.0, ex="2026-12-15"))
+    assert eng.portfolio.cash == pytest.approx(cash0 + 2000.0)
+    assert len(_journal(eng, "DIVIDEND_NOT_CREDITED_TWICE")) == 1
+    _run(eng, _div(20.0, ex="2026-12-15"))                   # and that line once only
+    assert len(_journal(eng, "DIVIDEND_NOT_CREDITED_TWICE")) == 1
+
+
+def test_a_mark_from_before_the_ex_date_moves_with_the_dividend(eng):
+    """Review 16 Dec: with the cash booked, a holding without a fresh quote
+    must not be marked at its cum-dividend price (equity and the saved
+    drawdown peak would read the dividend twice)."""
+    from trading import portfolio_marks as pm
+    eng.portfolio.positions["BLSE.NS"] = pos = _pos()
+    pm.remember(pos, 320.0, "upstox", datetime(2026, 12, 12, 9, 0), asof="2026-12-12")
+    _run(eng, _div(20.0))
+    assert pos.last_mark["price"] == 300.0
+    pos2 = _pos()
+    pm.remember(pos2, 301.0, "upstox", AT_10, asof=EX)        # already an ex-date price
+    eng.portfolio.positions = {"BLSE.NS": pos2}
+    _run(eng, _div(20.0))
+    assert pos2.last_mark["price"] == 301.0
+
+
+def test_a_stored_close_from_before_the_ex_date_is_not_used_as_the_mark(eng):
+    import pandas as pd
+    from trading import portfolio_marks as pm
+    eng.portfolio.positions["BLSE.NS"] = pos = _pos()
+    pm.remember(pos, 320.0, "stored_close", datetime(2026, 12, 12, 12, 0), asof="2026-12-12")
+    _run(eng, _div(20.0))
+    frame = pd.DataFrame({"Close": [320.0]}, index=pd.DatetimeIndex([pd.Timestamp("2026-12-14")]))
+    marks = pm.collect(eng.portfolio, {}, {"BLSE.NS": frame}, {}, AT_10)
+    assert marks.get("BLSE.NS") == 300.0                     # the adjusted mark, not the old close
+
+
+def test_a_close_under_the_stop_the_day_before_the_ex_date_is_still_sold(eng):
+    """Critic 16 Dec: Tue closes at 303 under the 304 stop and is not sold; Wed
+    is a Rs 2 ex-dividend date, so the stop is now 302. The overdue check
+    judges Tue's cum-dividend close against the stop on the same basis (304),
+    so the sale owed at the next pass still happens."""
+    import pandas as pd
+    from trading import stop_watch as sw
+    pos = _pos(entry_date=datetime(2026, 12, 1, 4, 0))
+    eng.portfolio.positions["BLSE.NS"] = pos
+    _run(eng, _div(2.0, ex="2026-12-16"), now=datetime(2026, 12, 16, 4, 30), today=date(2026, 12, 16))
+    assert pos.stop_price == 302.0
+    frame = pd.DataFrame({"Close": [310.0, 303.0]},
+                         index=pd.DatetimeIndex([pd.Timestamp("2026-12-14"), pd.Timestamp("2026-12-15")]))
+    cfg = eng._exit_cfg(pos, eng.cfg)
+    flag = sw.overdue(pos, frame, datetime(2026, 12, 16, 4, 30), cfg)
+    assert flag is not None and flag["close"] == 303.0 and flag["stop"] == 304.0
+    line = {"close_date": "2026-12-15", "close": 303.0, "stop": 304.0}
+    assert sw.still_due(pos, line, datetime(2026, 12, 16, 4, 30), cfg) is True
+    assert sw.dividend_drop_after(pos, date(2026, 12, 15)) == 2.0
+    assert sw.dividend_drop_after(pos, date(2026, 12, 16)) == 0.0

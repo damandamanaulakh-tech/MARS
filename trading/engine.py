@@ -6080,6 +6080,7 @@ class TradingEngine:
                 lookup = actions_for
             sessions = None
             window = _ca.recent_sessions(today)
+            acts_by_sym: dict = {}                  # row S27: the share actions, for dividends
             for ticker, pos in held:
                 quote = self._ca_quote(quotes, ticker, now)
                 try:
@@ -6087,6 +6088,7 @@ class TradingEngine:
                 except Exception as e:              # noqa: BLE001
                     log.warning("corporate actions unreadable for %s", ticker)
                     acts = None
+                acts_by_sym[_ca.bare(ticker)] = acts
                 try:
                     # every pending action in its window; the 09:15 ex-date wait
                     # is kept wherever the price does not decide (row S20) ...
@@ -6202,7 +6204,8 @@ class TradingEngine:
                     log.exception("corporate action apply failed for %s: %s", ticker, e)
             # Row S27 part 1: cash dividends on held names (credited, levels lowered)
             try:
-                div_lines = self._apply_dividends(today, window, now, now_ist, dividends_for)
+                div_lines = self._apply_dividends(today, window, now, now_ist, dividends_for,
+                                                  share_acts=acts_by_sym)
             except Exception as e:                  # noqa: BLE001
                 log.exception("dividend step failed: %s", e)
                 div_lines = []
@@ -6217,7 +6220,8 @@ class TradingEngine:
                     log.exception("save after corporate actions failed")
         return applied
 
-    def _apply_dividends(self, today, window, now, now_ist, dividends_for=None) -> list:
+    def _apply_dividends(self, today, window, now, now_ist, dividends_for=None,
+                         share_acts=None) -> list:
         """Row S27 part 1 (EXR-12, owner "OK"): a cash dividend on a held name.
         On its ex-date the price drops by about the dividend; the app neither
         credited the cash nor moved the levels, so the drop read as a loss and
@@ -6225,15 +6229,22 @@ class TradingEngine:
         whose owner lost nothing).
 
         For every held name whose dividend ex-date is after the buy, on or
-        before today, inside the last LOOKBACK_SESSIONS sessions and not yet in
-        pos.ca_applied (key DIV|SYMBOL|ex-date): the cash (qty x rupees per
-        share) is credited to the book, and the stop, target and trail peak are
-        lowered by the same rupees per share, so the rule's distance from the
-        price is what it was. The buy price is unchanged (it is the cost). On
-        the ex-date itself this waits for 09:15 IST, as a split does. NO sale,
-        ever. Journals DIVIDEND_CREDITED once per dividend. Runs under the
-        corporate-action lock, after the share actions. Never raises for one
-        name; returns the journal bodies."""
+        before today and inside the last LOOKBACK_SESSIONS sessions, not yet in
+        pos.dividends_applied: the cash (rupees per share x the shares held
+        before the ex-date) is credited, and the stop, target, trail peak and
+        the last mark from before the ex-date are lowered by the rupees per
+        share. The buy price is unchanged (it is the cost). On the ex-date
+        itself this waits for 09:15 IST, as a split does. NO sale, ever.
+
+        Review 16 Dec: kept in pos.dividends_applied, never in ca_applied (the
+        split machinery reads every ca_applied key as a share action); a split
+        or bonus on the SAME ex-date is settled first and the dividend is paid
+        on the old shares (cash = amount x qty / ratio, levels lowered by
+        amount / ratio) - while that share action still waits, so does the
+        dividend; the same amount credited within 10 days under another
+        ex-date (a revised date) is not credited again. Journals
+        DIVIDEND_CREDITED once per dividend (DIVIDEND_NOT_CREDITED_TWICE for a
+        revised date). Never raises for one name; returns the journal bodies."""
         from . import corporate_actions as _ca
         held = list(self.portfolio.positions.items())
         if not held:
@@ -6244,49 +6255,104 @@ class TradingEngine:
         except Exception as e:                      # noqa: BLE001
             log.warning("dividends unreadable: %s", e)
             return []
+        share_acts = share_acts or {}
         today_iso = today.isoformat()
         sessions = set(window)
         after_open = (now_ist.hour, now_ist.minute) >= _ca.OPEN_IST
         lines = []
         for ticker, pos in held:
             try:
+                sym = _ca.bare(ticker)
                 entry_day = _ca._ist_date(pos.entry_date).isoformat()
-                for div in batch.get(_ca.bare(ticker), []) or []:
+                for div in batch.get(sym, []) or []:
                     ex = div.get("ex_date") or ""
                     if not (entry_day < ex <= today_iso) or ex not in sessions:
                         continue
                     if ex == today_iso and not after_open:
                         continue                    # the open moves the price, not before
                     key = _ca.dividend_key(div)
-                    if key in (pos.ca_applied or []):
+                    done = [d for d in (getattr(pos, "dividends_applied", None) or [])
+                            if isinstance(d, dict)]
+                    if any(d.get("key") == key for d in done):
                         continue
                     amt = float(div.get("amount") or 0.0)
                     if not (math.isfinite(amt) and amt > 0):
                         continue
+                    # a revised ex-date: the same amount already credited close by
+                    twin = None
+                    for d in done:
+                        try:
+                            gap = abs((datetime.fromisoformat(str(d.get("ex_date"))) -
+                                       datetime.fromisoformat(ex)).days)
+                        except (TypeError, ValueError):
+                            continue
+                        if gap <= 10 and abs(float(d.get("amount") or 0) - amt) < 1e-6:
+                            twin = d
+                            break
+                    # a split / bonus on the same ex-date: settled first
+                    ratio, wait = 1.0, False
+                    for ca in share_acts.get(sym) or []:
+                        if ca.get("ex_date") != ex or not ca.get("ratio"):
+                            continue
+                        if not all(k in _ca.APPLIED_KINDS for k in str(ca.get("kind") or "").split("+")):
+                            continue
+                        ck = _ca.ca_key(ca)
+                        if ck in (pos.ca_applied or []):
+                            ratio *= float(ca["ratio"])
+                        else:
+                            rec = (getattr(pos, "ca_pending", None) or {}).get(ck) or {}
+                            if not rec or rec.get("state") in _ca.UNRESOLVED:
+                                wait = True
+                    if wait:
+                        continue                    # the share action decides the basis first
                     with self.portfolio._lock:
                         if self.portfolio.positions.get(ticker) is not pos:
                             break                   # sold meanwhile
+                        if twin is not None:
+                            pos.dividends_applied = done + [{"key": key, "ex_date": ex, "amount": amt,
+                                                             "credited": 0.0,
+                                                             "same_as": twin.get("key")}]
+                            body = {"ts": now.isoformat(), "action": "DIVIDEND_NOT_CREDITED_TWICE",
+                                    "ticker": ticker, "key": key, "same_as": twin.get("key"),
+                                    "why": (f"{ticker}: {div.get('subject', 'dividend')} (ex-date {ex}) "
+                                            f"has the amount already credited for {twin.get('ex_date')} "
+                                            "- read as the same dividend under a revised date; not "
+                                            "credited again (row S27).")}
+                            self.portfolio.decision_journal.append(body)
+                            continue
                         before = de.protection(pos)
-                        cash = round(amt * int(pos.qty), 2)
+                        old_qty = int(pos.qty) / ratio
+                        level = amt / ratio
+                        cash = round(amt * old_qty, 2)
                         self.portfolio.cash += cash
                         if (pos.stop_price or 0) > 0:
-                            pos.stop_price = round(max(0.01, pos.stop_price - amt), 2)
+                            pos.stop_price = round(max(0.01, pos.stop_price - level), 2)
                         if (pos.target_price or 0) > 0:
-                            pos.target_price = round(max(0.01, pos.target_price - amt), 2)
+                            pos.target_price = round(max(0.01, pos.target_price - level), 2)
                         if (pos.peak_price or 0) > 0:
-                            pos.peak_price = round(max(0.01, pos.peak_price - amt), 2)
-                        pos.ca_applied = list(pos.ca_applied or []) + [key]
+                            pos.peak_price = round(max(0.01, pos.peak_price - level), 2)
+                        mark = dict(getattr(pos, "last_mark", None) or {})
+                        mark_day = str(mark.get("asof") or mark.get("received_at") or "")[:10]
+                        if mark.get("price") and mark_day and mark_day < ex:
+                            mark["price"] = round(max(0.01, float(mark["price"]) - level), 4)
+                            mark["dividend_adjusted"] = key
+                            pos.last_mark = mark
+                        pos.dividends_applied = done + [{"key": key, "ex_date": ex, "amount": amt,
+                                                         "credited": cash, "ratio": ratio,
+                                                         "at": now.isoformat()}]
                     de.amendment(pos, before, "DIVIDEND_EX_DATE", now, portfolio=self.portfolio,
-                                 details={"key": key, "amount_per_share": amt, "credited": cash})
+                                 details={"key": key, "amount_per_share": amt, "credited": cash,
+                                          "same_day_share_ratio": ratio})
                     body = {
                         "ts": now.isoformat(), "action": "DIVIDEND_CREDITED", "ticker": ticker,
-                        "key": key, "ex_date": ex, "amount_per_share": amt, "qty": int(pos.qty),
-                        "credited": cash, "subject": div.get("subject", ""),
+                        "key": key, "ex_date": ex, "amount_per_share": amt,
+                        "shares_paid": round(old_qty, 4), "credited": cash, "subject": div.get("subject", ""),
+                        "same_day_share_ratio": ratio,
                         "stop": [before.get("stop"), pos.stop_price],
                         "target": [before.get("target"), pos.target_price],
                         "why": (f"{ticker}: {div.get('subject', 'dividend')} (ex-date {ex}) - "
-                                f"Rs {amt:,.2f} a share x {int(pos.qty)} = Rs {cash:,.2f} credited to "
-                                f"cash; stop, target and trail lowered by Rs {amt:,.2f} so the "
+                                f"Rs {amt:,.2f} a share x {old_qty:,.0f} = Rs {cash:,.2f} credited to "
+                                f"cash; stop, target and trail lowered by Rs {level:,.2f} so the "
                                 "ex-dividend drop is not read as a loss. Nothing was sold (row S27)."),
                     }
                     self.portfolio.decision_journal.append(body)
