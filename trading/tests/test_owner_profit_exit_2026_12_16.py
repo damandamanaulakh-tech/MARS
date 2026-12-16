@@ -224,7 +224,8 @@ def test_the_start_up_step_arms_it_once_on_the_live_book_only(monkeypatch, tmp_p
         def utcnow(cls):
             return datetime(2026, 12, 16, 4, 0)
     monkeypatch.setattr(st, "datetime", Clock)
-    assert state._arm_owner_orders(p) and p.owner_orders[ID]["state"] == "armed" and saves
+    assert state._arm_owner_orders(p) and p.owner_orders[ID]["state"] == "armed"
+    assert not saves     # saved by the start-up checkpoint, not by the arming step
     line = [e for e in p.decision_journal if e["action"] == "OWNER_ORDER_ARMED"]
     assert len(line) == 1
     # never twice, whatever state the order reached

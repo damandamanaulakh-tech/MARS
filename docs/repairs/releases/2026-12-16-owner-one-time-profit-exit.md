@@ -11,7 +11,7 @@ A session cannot reach the live book, so the order is a one-time step in the exi
 - **Which holdings:** every holding whose fresh, tradeable price (the same quote check every exit
   uses) is at least 5% above its buy price. "5%" is the price against the buy price, before the
   sale's charges.
-- **Armed once, on the live book only:** a start-up step (`state._arm_owner_orders`) arms the
+- **Armed once, on the live book only:** a start-up step (`state._arm_owner_orders`, saved by the start-up checkpoint, no save of its own) arms the
   order on a book loaded from the database (journal OWNER_ORDER_ARMED), once, and not after its
   last day. The exit pass acts only on an armed order, so a test book, a replay or a JSON-only run
   is never touched (the first full test run caught exactly this: 45 tests that price a holding 5%
@@ -44,7 +44,7 @@ order does not block that.
 
 ## Tests
 
-`trading/tests/test_owner_profit_exit_2026_12_16.py` (18), through the real exit pass: a book the
+`trading/tests/test_owner_profit_exit_2026_12_16.py` (18) and `web/tests/test_owner_profit_exit_startup_2026_12_16.py` (2: the real start-up arms it inside its one checkpoint save, and not after 17 Dec), through the real exit pass: a book the
 order was never armed on is never touched; the start-up step arms it once, on the live book only,
 and not after its last day; up 5% or more sold once and the rest kept; nothing outside market
 hours; a holding with no tradeable price waits and is sold while still up, dropped when it fell

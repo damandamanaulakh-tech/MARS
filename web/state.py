@@ -1086,7 +1086,10 @@ def _arm_owner_orders(p) -> bool:
         "why": (f"Your one-time order of 16 Dec is armed: at the next exit check in market hours "
                 f"every holding up {order['min_gain']:.0%} or more from its buy price is sold at "
                 f"its live price (until {order['valid_until']}). No rule changes.")})
-    p.save()
+    # No save here: the start-up checkpoint (_confirm_startup_portfolio_save)
+    # saves this durable book a few steps later, armed record included; a
+    # second save would break its one-save start-up order. If that save never
+    # lands, the next start-up reloads a book without the record and arms it again.
     return True
 
 
