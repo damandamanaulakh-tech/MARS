@@ -98,6 +98,7 @@ def test_a_pre_open_price_of_a_split_due_at_the_open_never_latches_the_kill_swit
     held, = _acts(eng, "CORPORATE_ACTION_PRICE_HELD")
     assert held["ticker"] == "BLSE.NS" and held["reason"] == "due_at_open" and "row S23" in held["why"]
     assert not _acts(eng, "EXIT_DUE_MARKET_CLOSED")          # no false "stop due" from the new-basis price
+    assert not _acts(eng, "EXIT_HELD_NO_QUOTE")               # a held price is not an outage (review)
     assert (p.positions["BLSE.NS"].last_mark or {}).get("price") in (None, 1000.0)
     assert all(v >= 3_499_000.0 for _, v in p.equity_history)  # no fake dip on the equity curve
     # 09:30: the bonus is applied on the open, nothing is sold
@@ -177,3 +178,98 @@ def test_only_a_share_count_change_with_a_real_ratio_holds_the_price(book, monke
         assert eng._ca_due_not_applied(["BLSE.NS", "OTH.NS"], EX) == set(), row
     monkeypatch.setattr(eng, "_ca_rows_cached", lambda syms: {"BLSE": [base]})
     assert eng._ca_due_not_applied(["BLSE.NS", "OTH.NS"], EX) == {"BLSE.NS"}
+
+
+def test_a_pre_open_hold_never_hides_a_later_hold_of_another_kind(book, monkeypatch):
+    """Review of 16 Dec: the pre-open due_at_open line no longer uses up the
+    day's PRICE_HELD line - a 1:2 bonus applied at the open on the company's
+    ratio whose quotes stay on the old basis is held as 'unproven' and says so."""
+    eng = book
+    _rows(1.5)
+    _pass(eng, monkeypatch, PRE_OPEN, {"BLSE.NS": 1000.0, "OTH.NS": 500.0})
+    _pass(eng, monkeypatch, OPEN, {"BLSE.NS": 1001.0, "OTH.NS": 500.0})
+    reasons = [e["reason"] for e in _acts(eng, "CORPORATE_ACTION_PRICE_HELD") if e["ticker"] == "BLSE.NS"]
+    assert reasons[0] == "due_at_open" and "unproven" in reasons
+
+
+def test_an_action_the_app_cannot_apply_is_explained_after_the_open(book, monkeypatch):
+    """Review of 16 Dec: a consolidation that would leave less than one share is
+    never applied, so its price stays held all day - after the open the line
+    says the app has NOT applied it, never that it applies it at the open."""
+    eng = book
+    eng.portfolio.positions["BLSE.NS"].qty = 5
+    ca.set_store_reader(lambda syms: [{"symbol": "BLSE", "exDate": "15-Dec-2026", "series": "EQ",
+                                       "subject": "Consolidation Of Shares From Rs 1/- Per Share To Rs 10/- Per Share"}]
+                        if "BLSE" in syms else [])
+    _pass(eng, monkeypatch, OPEN, {"BLSE.NS": 10000.0, "OTH.NS": 500.0})
+    held = [e for e in _acts(eng, "CORPORATE_ACTION_PRICE_HELD") if e["ticker"] == "BLSE.NS"]
+    assert held and held[-1]["reason"] == "due_at_open"
+    assert "has NOT applied it" in held[-1]["why"] and "applies it at the open" not in held[-1]["why"]
+    assert eng.portfolio.positions["BLSE.NS"].qty == 5
+    assert not [t for t in eng.portfolio.trades if t.ticker == "BLSE.NS"]
+
+
+def test_no_stop_overdue_from_an_adjusted_stored_close_before_the_action_is_applied(book, monkeypatch):
+    """Critic, 16 Dec: the store can already hold the stock's back-adjusted
+    bars (close 666.67) while the stop is on the old basis (800) - a pre-open
+    pass must not flag the stop as overdue (a phone alert and a Positions flag)."""
+    eng = book
+    _rows(1.5)
+    idx = pd.bdate_range(end="2026-12-14", periods=520)
+    adj = pd.DataFrame({"Open": 666.67, "High": 673.0, "Low": 660.0, "Close": 666.67, "Volume": 1.5e6}, index=idx)
+    oth = pd.DataFrame({"Open": 500.0, "High": 505.0, "Low": 495.0, "Close": 500.0, "Volume": 1e6}, index=idx)
+    monkeypatch.setattr(E, "fetch_daily", lambda tickers, period="6mo": {
+        t: (adj if t == "BLSE.NS" else oth) for t in ([tickers] if isinstance(tickers, str) else tickers)})
+    _pass(eng, monkeypatch, PRE_OPEN, {"BLSE.NS": 666.67, "OTH.NS": 500.0})
+    assert not [e for e in _acts(eng, "STOP_OVERDUE") if e.get("ticker") == "BLSE.NS"]
+    assert not eng.portfolio.risk_day_killed
+
+
+def test_a_pre_open_scan_never_latches_the_kill_switch(book, monkeypatch):
+    """Review of 16 Dec: the audit named the scan route too (a boot or login
+    catch-up scan before 09:15) - through the real scan()."""
+    import numpy as np
+    from trading.regime import RegimeReading
+    eng = book
+    _rows(1.5)
+    eng.cfg.custom_universe = ("UPP.NS",)
+    idx = pd.bdate_range(end="2026-12-14", periods=320)
+
+    def fr(start, drift):
+        c = start * np.cumprod(1 + drift / 320 + np.zeros(320))
+        return pd.DataFrame({"Open": c, "High": c * 1.01, "Low": c * 0.99, "Close": c, "Volume": 1e7}, index=idx)
+    frames = {"UPP.NS": fr(100, 0.6), eng.cfg.benchmark: fr(100, 0.05), "^INDIAVIX": fr(12, 0.0),
+              "BLSE.NS": fr(1000, 0.0), "OTH.NS": fr(500, 0.0)}
+    monkeypatch.setattr(E, "fetch_daily", lambda tickers, period="6mo": {
+        t: frames[t].copy() for t in ([tickers] if isinstance(tickers, str) else tickers) if t in frames})
+    monkeypatch.setattr("trading.regime.fetch_regime", lambda *a, **k: RegimeReading(
+        timestamp=PRE_OPEN, nifty_close=100.0, nifty_200dma=90.0, pct_below_52w_high=2.0, vix=12.0,
+        fii_5d_net=100.0, regime="bull_extension", everest_active=True, ocean_active=False,
+        sizing_multiplier_everest=1.0, sizing_multiplier_ocean=0.0, reasoning="fixture"))
+    monkeypatch.setattr("trading.calendars.is_system_event_within", lambda *a, **k: None)
+
+    class Clock(datetime):
+        @classmethod
+        def utcnow(cls):
+            return PRE_OPEN
+    monkeypatch.setattr(E, "datetime", Clock)
+    prices = {"BLSE.NS": 666.67, "OTH.NS": 500.0, "UPP.NS": 180.0}
+    monkeypatch.setattr(E, "routed_fetch_quotes", lambda tickers, upstox_client=None: qe.QuoteBatch(
+        {t: prices[t] for t in tickers if t in prices},
+        evidence={t: qe.make(prices[t], "upstox", PRE_OPEN) for t in tickers if t in prices}))
+    eng.scan()
+    assert not eng.portfolio.risk_day_killed and not _acts(eng, "KILL_SWITCH_SCAN")
+    held = [e for e in _acts(eng, "CORPORATE_ACTION_PRICE_HELD") if e["ticker"] == "BLSE.NS"]
+    assert held and held[0]["reason"] == "due_at_open" and held[0]["where"] == "scan_quotes"
+
+
+def test_the_screens_value_the_holding_at_its_last_mark_before_the_open():
+    """Review of 16 Dec: the dashboard and Positions price filter takes the
+    same 'due today, not applied' set, so they show no false loss either."""
+    cfg = Config()
+    p = Portfolio.fresh(cfg)
+    p.positions = {"BLSE.NS": _pos("BLSE.NS", 1000, 1000.0), "OTH.NS": _pos("OTH.NS", 1000, 500.0)}
+    q = {"BLSE.NS": 666.67, "OTH.NS": 500.0}
+    assert pm.book_prices(p, q, EX) == q                       # no set: unchanged
+    shown = pm.book_prices(p, q, EX, due={"BLSE.NS"})
+    assert shown == {"OTH.NS": 500.0} and q == {"BLSE.NS": 666.67, "OTH.NS": 500.0}
