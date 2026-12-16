@@ -21,10 +21,14 @@ A session cannot reach the live book, so the order is a one-time step in the exi
 - **How:** the same sale path as every exit (`_close`): the S13 booking check, the S20/S21
   split/bonus holds, the trade evidence. Reason `OWNER_EXIT_5PCT`; the decision records it as an
   explicit owner command.
-- **Held back:** a holding with no tradeable price at that check, or one the booking check or a
-  split/bonus hold refuses, is retried at the next checks while it is still up 5% or more. A holding
-  below 5% at the order is not part of it, even if it rises later. One holding's fault never stops
-  the rest (listed as failed).
+- **Which holdings, settled at the order:** at that first check a holding is judged by any price
+  the check has, even one not usable for a sale (an expired 1-minute candle, a closing price), else
+  its last stored mark. A holding below 5% then is not part of the order, even if it rises later.
+  Only a holding with no price and no mark waits with its gain unknown (judged by its first
+  tradeable price).
+- **Held back:** a holding up 5% or more with no tradeable price at that check, or one the booking
+  check or a split/bonus hold refuses, is retried at the next checks while it is still up 5% or
+  more. One holding's fault never stops the rest (listed as failed).
 - **Once:** the record lives on the book (`owner_orders`, saved to the file and to Mongo both ways),
   so the sales and the "done" mark are saved together; a save that never lands leaves both undone
   and the next process runs it on the book it reloads. The order closes when nothing waits, or
@@ -39,24 +43,37 @@ ATR, about +20% for a typical momentum stock), stops, the trail, scores, sizes a
 they are. The sale is the owner's, not a strategy verdict: measured Kelly and the loss halt leave it
 out (as with every owner sale), and the trade check on Closed Trades names it as your order.
 
+**The daily loss halt is not tightened by it.** The halt's limit is 10% of the book the day
+started with (open holdings plus today's losers). Selling many winners at once would shrink that
+book mid-day, so a category could stop buying on fewer than half the losers it needed that
+morning. The holdings the order sold that day are counted back as part of that book (each sale
+records its category); the halt is otherwise unchanged.
+
+**The forward-validation report counts these sales**, as it counts every owner sale: a sold
+scan-opened holding becomes a completed trade in the live strategy's cohort, and the report lists
+it among "owner exit legs". Its win rate and expectancy will rise by these sales; read them with
+that count beside them.
+
 A stock sold this way can be bought again by a later scan if it still clears every buy rule; the
 order does not block that.
 
 ## Tests
 
-`trading/tests/test_owner_profit_exit_2026_12_16.py` (18) and `web/tests/test_owner_profit_exit_startup_2026_12_16.py` (2: the real start-up arms it inside its one checkpoint save, and not after 17 Dec), through the real exit pass: a book the
+`trading/tests/test_owner_profit_exit_2026_12_16.py` (21) and `web/tests/test_owner_profit_exit_startup_2026_12_16.py` (2: the real start-up arms it inside its one checkpoint save, and not after 17 Dec), through the real exit pass: a book the
 order was never armed on is never touched; the start-up step arms it once, on the live book only,
 and not after its last day; up 5% or more sold once and the rest kept; nothing outside market
 hours; a holding with no tradeable price waits and is sold while still up, dropped when it fell
 below, and a holding that rose later is not sold; a price that exists but is not tradeable (a
 closing price) is never sold on; a booking refusal waits; one holding's fault never stops the order;
-the order lapses after 17 Dec; the record rides the book both ways, including the saved database
+the order lapses after 17 Dec; which holdings the order covers is settled at the order (by any price or the stored mark);
+the daily loss halt still counts the holdings the order sold (both halt settings); an order that
+never ran says so when it lapses; the record rides the book both ways, including the saved database
 document built by the real save; a waiting holding that falls below 5%, that another check sells,
 or that was sold and bought back meanwhile is named as no longer part of the order; the phone names
 the order and its sales; measured Kelly leaves it out and the trade check names it as your order,
 keeping its notes on the price the sale used.
 
-Mutation check: 25 guards switched off one at a time, each caught by a failing test.
+Mutation check: 31 guards switched off one at a time, each caught by a failing test.
 
 ## Independent review (16 Dec)
 
@@ -69,6 +86,13 @@ Two lenses (money path, records and screens), two skeptics per finding, a critic
   the trade check skipped its notes on the sale price for these sales (they are priced by the
   engine, not typed by you, so the notes stay); the database test did not build the real saved
   document (it does now); the tradeable-price check had no test (one added).
+- **Critic, upheld and fixed:** a holding whose price could not be used for a sale at the first
+  check waited with its gain unread, so one below 5% at the order could be sold later (now judged
+  by any price or its stored mark); selling many winners shrank the daily loss halt's book and
+  tightened it for the rest of the day (now counted back); an order that never ran lapsed with a
+  line that read as if it had finished (now "it NEVER RAN").
+- **Critic, disclosed, not changed:** the forward-validation report counts these sales in the
+  live cohort, as with every owner sale (see Money impact).
 - **Refuted:** a mass sale overflowing the saved book; a re-buy by a later scan (true, and stated
   above, not a fault).
 - **Open, the owner's decision:** measured Kelly leaves owner sales out, so this order takes every

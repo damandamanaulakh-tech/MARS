@@ -1417,15 +1417,16 @@ class TradingEngine:
                 # category's own losers and open count. cfg.loss_halt_scope
                 # "book" = the old book-wide rule.
                 halt_cat = self._loss_halt_category(pick, cfg)
+                halt_open = self._halt_open_in_category(halt_cat, now.date())
                 halted = self.loss_tracker.halted(
                         today=now.date(),
-                        open_positions=len(self.portfolio.positions),
+                        open_positions=len(self.portfolio.positions) + self._owner_order_sold_on(now.date()),
                         category=halt_cat,
-                        open_in_category=self._open_in_category(halt_cat),
+                        open_in_category=halt_open,
                         scope=self._loss_halt_scope(cfg))
                 de.put(d, "loss_halt", {"category": halt_cat, "losses": self.loss_tracker.by_category.get(halt_cat, 0),
-                    "book_losses": self.loss_tracker.losses_today, "count_day": str(self.loss_tracker.today), "evaluated_day": str(now.date()), "counts_current": self.loss_tracker.today == now.date(), "open_in_category": self._open_in_category(halt_cat)},
-                    {"scope": self._loss_halt_scope(cfg), "category_limit": self.loss_tracker.limit(self._open_in_category(halt_cat) + self.loss_tracker.losses_in(halt_cat)), "book_limit": self.loss_tracker.limit()}, passed=not halted)
+                    "book_losses": self.loss_tracker.losses_today, "count_day": str(self.loss_tracker.today), "evaluated_day": str(now.date()), "counts_current": self.loss_tracker.today == now.date(), "open_in_category": halt_open},
+                    {"scope": self._loss_halt_scope(cfg), "category_limit": self.loss_tracker.limit(halt_open + self.loss_tracker.losses_in(halt_cat)), "book_limit": self.loss_tracker.limit()}, passed=not halted)
                 if halted:
                     skipped.append({
                         "ticker": pick["ticker"],
@@ -5548,6 +5549,21 @@ class TradingEngine:
             return "intraday_rebuy_after_stop"
         return None
 
+    def _owner_order_sold_on(self, day, category: Optional[str] = None) -> int:
+        """Holdings the owner's one-time +5% order (16 Dec) sold on `day` (the
+        loss tracker's day), in `category` or in all. The daily loss halt's
+        limit is 10% of the book the day started with; the order's mass sale of
+        winners would shrink that book mid-day and tighten the halt (review of
+        16 Dec), so these sales are counted back as still part of it."""
+        rec = (getattr(self.portfolio, "owner_orders", None) or {}).get(OWNER_PROFIT_EXIT["id"]) or {}
+        iso = day.isoformat() if hasattr(day, "isoformat") else str(day)
+        return sum(1 for x in (rec.get("sold") or [])
+                   if str(x.get("at", ""))[:10] == iso
+                   and (category is None or x.get("category") == category))
+
+    def _halt_open_in_category(self, category: str, day) -> int:
+        return self._open_in_category(category) + self._owner_order_sold_on(day, category)
+
     def _open_in_category(self, category: str,
                           positions: Optional[dict] = None) -> int:
         from . import category_budget as cb
@@ -5594,7 +5610,7 @@ class TradingEngine:
             if cat in written:
                 continue
             t = self.loss_tracker
-            n_open = self._open_in_category(cat)
+            n_open = self._halt_open_in_category(cat, now.date())
             lim = (t.category_limit(cat, n_open) if scope == "category"
                    else t.limit())
             lost = t.losses_in(cat) if scope == "category" else t.losses_today
@@ -6431,10 +6447,13 @@ class TradingEngine:
                 self.portfolio.decision_journal.append({
                     "ts": clock.isoformat(), "action": "OWNER_PROFIT_EXIT", "order": order["id"],
                     "state": "lapsed", "waiting": rec.get("waiting") or [],
+                    "never_ran": not rec.get("first_run_at"),
                     "why": (f"Your one-time order of 16 Dec (sell every holding up "
                             f"{order['min_gain']:.0%} or more) ended on {order['valid_until']}; "
-                            f"{len(rec.get('waiting') or [])} holding(s) it was still waiting for "
-                            f"were not sold by it.")})
+                            + (f"{len(rec.get('waiting') or [])} holding(s) it was still waiting for "
+                               f"were not sold by it." if rec.get("first_run_at") else
+                               "it NEVER RAN: no exit check in market hours came before its last "
+                               "day, so nothing was sold by it."))})
                 return sold
             if not self._trading_allowed(clock):
                 return sold
@@ -6462,11 +6481,22 @@ class TradingEngine:
                     continue
                 clock = datetime.utcnow()
                 price = prices.get(ticker)
+                entry = float(pos.entry_price or 0)
+                if first:
+                    # Which holdings the order covers is settled at the order
+                    # (review of 16 Dec): by any price this check has, even one
+                    # not usable for a sale, else the last stored mark. Only a
+                    # holding with neither waits with its gain unknown.
+                    seen = pm.positive_price(price)
+                    if seen is None:
+                        seen = pm.positive_price(pm.last_mark(pos).get("price"))
+                    if seen is not None and entry > 0 and seen / entry - 1 < order["min_gain"]:
+                        below += 1
+                        continue
                 if not price or price <= 0 or not qe.executable(prices, ticker, clock):
-                    waiting.append(ticker)      # gain unknown: looked at again next check
+                    waiting.append(ticker)      # no tradeable price: looked at again next check
                     held_at[ticker] = _ident(pos)
                     continue
-                entry = float(pos.entry_price or 0)
                 gain = price / entry - 1 if entry > 0 else None
                 if gain is None or gain < order["min_gain"]:
                     below += 1
@@ -6500,9 +6530,10 @@ class TradingEngine:
                     failed.append(f"{ticker}: {type(exc).__name__}")
                     continue
                 sold.append(ticker)
+                from . import category_budget as _cbo
                 done_list.append({"ticker": ticker, "price": round(float(price), 4),
                                   "entry": round(entry, 4), "gain_pct": round(gain * 100, 2),
-                                  "at": clock.isoformat()})
+                                  "category": _cbo.category_of(pos), "at": clock.isoformat()})
             dropped.extend(dropped_now)
             rec.update(state="done" if not waiting else "waiting", sold=done_list,
                        waiting=waiting, failed=failed, dropped=dropped,
