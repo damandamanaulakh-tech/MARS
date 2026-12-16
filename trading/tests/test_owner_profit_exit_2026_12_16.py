@@ -139,16 +139,33 @@ def test_the_order_lapses_after_its_last_day(eng, monkeypatch):
 
 
 def test_the_order_record_rides_the_book_both_ways(eng, monkeypatch, tmp_path):
-    from web import state
     _book(eng, monkeypatch, {"UP6.NS": 0.06})
     eng.refresh()
     eng.portfolio.save()
     back = Portfolio.load_or_fresh(eng.cfg)
     assert back.owner_orders == eng.portfolio.owner_orders and back.owner_orders[ID]["state"] == "done"
-    doc = eng.portfolio.to_dict() if hasattr(eng.portfolio, "to_dict") else None
-    fresh = Portfolio.fresh(eng.cfg)
-    state._hydrate_portfolio_from_mongo(fresh, {**(doc or {}), "owner_orders": eng.portfolio.owner_orders})
-    assert fresh.owner_orders == eng.portfolio.owner_orders
+
+
+def test_the_order_record_is_in_the_saved_database_document(monkeypatch):
+    """Review of 16 Dec: the live book's only durable copy is the Mongo
+    document (the JSON lives in /tmp on Render) - the real save writes the
+    record and a restart reads it back."""
+    from web import db, state
+    p = state.portfolio()
+    saved = dict(getattr(p, "owner_orders", None) or {})
+    monkeypatch.setattr(db, "closed_history_policy", lambda: {})
+    monkeypatch.setattr(db, "is_connected", lambda: True)
+    docs = []
+    monkeypatch.setattr(db, "save_portfolio", lambda doc: docs.append(doc))
+    try:
+        p.owner_orders = {ID: {"state": "done", "sold": [{"ticker": "UP6.NS"}]}}
+        p.save()
+        assert docs and docs[-1]["owner_orders"] == p.owner_orders
+        back = Portfolio.fresh(state.cfg())
+        state._hydrate_portfolio_from_mongo(back, docs[-1])
+        assert back.owner_orders == p.owner_orders
+    finally:
+        p.owner_orders = saved
 
 
 def test_the_sale_is_the_owners_not_a_strategy_verdict():
@@ -204,3 +221,71 @@ def test_the_start_up_step_arms_it_once_on_the_live_book_only(monkeypatch, tmp_p
             return datetime(2026, 12, 18, 4, 0)
     monkeypatch.setattr(st, "datetime", Late)
     assert not state._arm_owner_orders(p) and not p.owner_orders
+
+
+def test_a_waiting_holding_that_drops_out_is_named(eng, monkeypatch):
+    """Review of 16 Dec: a holding held back that falls below 5% before it can
+    be sold is listed, with a journal line saying so."""
+    _book(eng, monkeypatch, {"UP6.NS": 0.06, "NOQ.NS": 0.08}, quoted={"UP6.NS"})
+    eng.refresh()
+    _wire(monkeypatch, eng, {"NOQ.NS": _clean()}, {"NOQ.NS": 103.0})
+    eng.refresh()
+    rec = _order(eng)
+    assert rec["state"] == "done" and rec["dropped"][0]["ticker"] == "NOQ.NS"
+    assert "below 5%" in rec["dropped"][0]["why"]
+    second = _acts(eng, "OWNER_PROFIT_EXIT")[-1]
+    assert second["dropped"][0]["ticker"] == "NOQ.NS" and "no longer part of it" in second["why"]
+
+
+def test_a_holding_bought_back_after_the_order_is_another_holding(eng, monkeypatch):
+    """Review of 16 Dec: a waiting holding sold meanwhile and bought again is
+    not the holding the order was given for."""
+    _book(eng, monkeypatch, {"NOQ.NS": 0.08, "OTH.NS": 0.01}, quoted={"OTH.NS"})
+    eng.refresh()
+    assert _order(eng)["waiting"] == ["NOQ.NS"]
+    new = _hold("NOQ.NS", 100.0)
+    new.entry_date = datetime(2026, 12, 15, 5, 0)          # a later buy
+    eng.portfolio.positions["NOQ.NS"] = new
+    _wire(monkeypatch, eng, {"NOQ.NS": _clean(), "OTH.NS": _clean()}, {"NOQ.NS": 110.0, "OTH.NS": 101.0})
+    eng.refresh()
+    assert "NOQ.NS" in eng.portfolio.positions
+    assert _order(eng)["dropped"][0]["why"].startswith("sold meanwhile")
+
+
+def test_the_phone_names_the_order(monkeypatch):
+    from unittest.mock import patch
+    from web import push_ntfy, state
+    from web.tests.test_push_ntfy import _FakeDB, _wire as _wire_push
+    fake = _FakeDB(); _wire_push(monkeypatch, fake)
+    push_ntfy.enable()
+    fake.doc.pop("last_push_ts", None)
+    p = state.portfolio()
+    saved = list(p.decision_journal)
+    p.decision_journal = [
+        {"ts": "2026-12-16T05:00:00", "action": "SELL", "ticker": "UP6.NS", "exit_reason": REASON},
+        {"ts": "2026-12-16T05:00:01", "action": "OWNER_PROFIT_EXIT", "why": "Your one-time order of 16 Dec"},
+    ]
+    try:
+        with patch("web.push_ntfy.httpx.post") as post:
+            post.return_value.status_code = 200
+            assert push_ntfy.push_journal_events() == 2
+            body = post.call_args[1]["content"].decode()
+            assert "SELL (your one-time +5% order) UP6.NS" in body and "Your one-time order" in body
+    finally:
+        p.decision_journal = saved
+
+
+def test_the_trade_check_still_reads_the_price_of_an_order_sale():
+    """Review of 16 Dec: the order's price is the engine's quote, not a typed
+    one, so the delayed-price and session notes still apply."""
+    from web.exit_rule_check import check_trade
+    from trading.paper import ClosedTrade
+    t = ClosedTrade(ticker="UP6.NS", qty=100, entry_date=datetime(2026, 11, 2, 4, 0),
+                    exit_date=datetime(2026, 12, 16, 5, 0), entry_price=100.0, exit_price=106.0,
+                    gross_pnl=600.0, costs=10.0, net_pnl=590.0, reason=REASON, sector="IT",
+                    entry_score=80.0, reasoning="fixture")
+    t.trade_evidence = {"trade_id": "t1", "exit": {"id": "x1", "gates": {"owner": {"passed": True}},
+                                                   "quote": {"source": "upstox_1min_delayed"}}}
+    out = check_trade(t)
+    assert out["verdict"] == "YOUR TAP" and "one-time order" in out["why"]
+    assert any("delayed public candle" in n for n in out["notes"])

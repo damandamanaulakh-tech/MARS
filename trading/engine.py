@@ -6442,25 +6442,44 @@ class TradingEngine:
             scope = list(self.portfolio.positions.keys()) if first else list(rec.get("waiting") or [])
             done_list = list(rec.get("sold") or [])
             failed = list(rec.get("failed") or [])
-            waiting, below = [], 0
+            dropped = list(rec.get("dropped") or [])
+            # the holding the order was given for, by its buy time (review of
+            # 16 Dec: a holding sold meanwhile and bought back is another one)
+            held_at = dict(rec.get("held_at") or {})
+            waiting, below, dropped_now = [], 0, []
+
+            def _ident(p):
+                return p.entry_date.isoformat() if getattr(p, "entry_date", None) else ""
+
             for ticker in scope:
                 pos = self.portfolio.positions.get(ticker)
                 if pos is None:
-                    continue                    # sold by another check meanwhile
+                    if not first:
+                        dropped_now.append({"ticker": ticker, "why": "sold by another check meanwhile"})
+                    continue
+                if not first and held_at.get(ticker) not in (None, _ident(pos)):
+                    dropped_now.append({"ticker": ticker, "why": "sold meanwhile; the holding now is a new buy"})
+                    continue
                 clock = datetime.utcnow()
                 price = prices.get(ticker)
                 if not price or price <= 0 or not qe.executable(prices, ticker, clock):
                     waiting.append(ticker)      # gain unknown: looked at again next check
+                    held_at[ticker] = _ident(pos)
                     continue
                 entry = float(pos.entry_price or 0)
                 gain = price / entry - 1 if entry > 0 else None
                 if gain is None or gain < order["min_gain"]:
                     below += 1
+                    if not first:
+                        dropped_now.append({"ticker": ticker, "why": (
+                            f"below {order['min_gain']:.0%} when it could be priced "
+                            f"({(gain or 0) * 100:+.2f}%)")})
                     continue
                 if ir.is_due(pos, clock):
                     continue                    # the Intraday square-off sells it this pass
                 if not self._trading_allowed(clock):
                     waiting.append(ticker)
+                    held_at[ticker] = _ident(pos)
                     continue
                 decision = de.exit_decision(pos, prices, clock, session=True)
                 de.put(decision, "owner", order["reason"], "explicit owner command",
@@ -6472,6 +6491,7 @@ class TradingEngine:
                 except ValueError as exc:
                     if self._held_for_later(exc):
                         waiting.append(ticker)  # a booking refusal or a split hold: retried
+                        held_at[ticker] = _ident(pos)
                     else:
                         failed.append(f"{ticker}: {str(exc)[:120]}")
                     continue
@@ -6483,20 +6503,24 @@ class TradingEngine:
                 done_list.append({"ticker": ticker, "price": round(float(price), 4),
                                   "entry": round(entry, 4), "gain_pct": round(gain * 100, 2),
                                   "at": clock.isoformat()})
+            dropped.extend(dropped_now)
             rec.update(state="done" if not waiting else "waiting", sold=done_list,
-                       waiting=waiting, failed=failed, min_gain=order["min_gain"],
+                       waiting=waiting, failed=failed, dropped=dropped,
+                       held_at={t: held_at[t] for t in waiting if t in held_at},
+                       min_gain=order["min_gain"],
                        first_run_at=rec.get("first_run_at") or datetime.utcnow().isoformat(),
                        last_run_at=datetime.utcnow().isoformat())
             if first:
                 rec["below_threshold"] = below
             orders[order["id"]] = rec
             self.portfolio.owner_orders = orders
-            if first or sold:
+            if first or sold or dropped_now:
                 self.portfolio.decision_journal.append({
                     "ts": datetime.utcnow().isoformat(), "action": "OWNER_PROFIT_EXIT",
                     "order": order["id"], "state": rec["state"],
                     "sold": [x for x in done_list if x["ticker"] in sold],
-                    "waiting": waiting, "failed": failed, "below_threshold": below if first else None,
+                    "waiting": waiting, "failed": failed, "dropped": dropped_now,
+                    "below_threshold": below if first else None,
                     "why": (f"Your one-time order of 16 Dec: sell every holding up "
                             f"{order['min_gain']:.0%} or more from its buy price. Sold "
                             f"{len(sold)} at their live prices"
@@ -6505,6 +6529,8 @@ class TradingEngine:
                                if waiting else "")
                             + (f"; {below} holding(s) were below {order['min_gain']:.0%}"
                                if first else "")
+                            + (f"; {len(dropped_now)} no longer part of it (see 'dropped')"
+                               if dropped_now else "")
                             + (f"; {len(failed)} could not be sold (see 'failed')" if failed else "")
                             + ". No rule changed.")})
         except Exception:                               # noqa: BLE001
