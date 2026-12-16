@@ -26,6 +26,22 @@ import pandas as pd
 
 log = logging.getLogger(__name__)
 
+# OWNER ORDER, 16 Dec 2026 (one time, run from the back end): "exit from all
+# trade which are at 5% plus margin on positive" - asked whether once or as a
+# rule, and whether a button: "Its one time no button, nothing is needed just
+# do it from back end". Every holding whose fresh, tradeable price is at least
+# 5% above its buy price is sold once, at the first exit check in market hours
+# after this build is live; a holding held back at that check (no tradeable
+# price, a split/bonus hold, a booking refusal) is retried at later checks while
+# it is still up 5% or more, until the order closes (nothing waiting) or 17 Dec
+# ends. No rule changes: targets, stops and every other exit stay as they are.
+OWNER_PROFIT_EXIT = {
+    "id": "exit_5pct_2026_12_16",
+    "min_gain": 0.05,
+    "valid_until": "2026-12-17",            # IST date; after it the order lapses
+    "reason": "OWNER_EXIT_5PCT",
+}
+
 # Owner order 2026-10-21 (the BLSE split): one ex-date adjustment at a time
 # (the scheduler thread and a web refresh must never both double a position),
 # and the names adjusted since the scheduler last re-fetched their history.
@@ -2116,6 +2132,8 @@ class TradingEngine:
         # ("quote_expired_during_rescoring"). Same stop rule, checked earlier.
         early_stops, early_sold = (self._stop_sweep(prices)
                                    if self._trading_allowed(datetime.utcnow()) else ([], []))
+        # the owner's one-time order of 16 Dec (sell holdings up 5% or more)
+        self._owner_profit_exit(prices)
 
         now = datetime.utcnow()
         # 2y, not 1y: the momentum ruler needs 252 bars and one calendar
@@ -6382,6 +6400,113 @@ class TradingEngine:
                     f"Kill switch re-armed at "
                     f"{self.cfg.daily_loss_halt_pct * 100:.1f}% of that."),
         })
+
+    def _owner_profit_exit(self, prices) -> list[str]:
+        """The owner's one-time order of 16 Dec 2026 (OWNER_PROFIT_EXIT): sell
+        every holding whose fresh, tradeable price is at least 5% above its
+        buy price - once. Same sale path as every exit (_close: its booking
+        checks, split/bonus holds and evidence), in market hours only. The
+        record lives on the book (portfolio.owner_orders), so the sales and the
+        mark are saved together: a save that never lands leaves both undone and
+        the next process runs it again on the book it reloads. A holding held
+        back is retried while still up 5% or more; the order closes when
+        nothing waits, or lapses after its last day. Never raises."""
+        order = OWNER_PROFIT_EXIT
+        sold: list[str] = []
+        try:
+            from . import corporate_actions as _ca
+            orders = dict(getattr(self.portfolio, "owner_orders", None) or {})
+            rec = dict(orders.get(order["id"]) or {})
+            if rec.get("state") in ("done", "lapsed"):
+                return sold
+            clock = datetime.utcnow()
+            today = _ca._ist_date(clock).isoformat()
+            if today > order["valid_until"]:
+                rec.update(state="lapsed", lapsed_at=clock.isoformat())
+                orders[order["id"]] = rec
+                self.portfolio.owner_orders = orders
+                self.portfolio.decision_journal.append({
+                    "ts": clock.isoformat(), "action": "OWNER_PROFIT_EXIT", "order": order["id"],
+                    "state": "lapsed", "waiting": rec.get("waiting") or [],
+                    "why": (f"Your one-time order of 16 Dec (sell every holding up "
+                            f"{order['min_gain']:.0%} or more) ended on {order['valid_until']}; "
+                            f"{len(rec.get('waiting') or [])} holding(s) it was still waiting for "
+                            f"were not sold by it.")})
+                return sold
+            if not self._trading_allowed(clock):
+                return sold
+            first = not rec.get("state")
+            scope = list(self.portfolio.positions.keys()) if first else list(rec.get("waiting") or [])
+            done_list = list(rec.get("sold") or [])
+            failed = list(rec.get("failed") or [])
+            waiting, below = [], 0
+            for ticker in scope:
+                pos = self.portfolio.positions.get(ticker)
+                if pos is None:
+                    continue                    # sold by another check meanwhile
+                clock = datetime.utcnow()
+                price = prices.get(ticker)
+                if not price or price <= 0 or not qe.executable(prices, ticker, clock):
+                    waiting.append(ticker)      # gain unknown: looked at again next check
+                    continue
+                entry = float(pos.entry_price or 0)
+                gain = price / entry - 1 if entry > 0 else None
+                if gain is None or gain < order["min_gain"]:
+                    below += 1
+                    continue
+                if ir.is_due(pos, clock):
+                    continue                    # the Intraday square-off sells it this pass
+                if not self._trading_allowed(clock):
+                    waiting.append(ticker)
+                    continue
+                decision = de.exit_decision(pos, prices, clock, session=True)
+                de.put(decision, "owner", order["reason"], "explicit owner command",
+                       passed=True, role="exit_trigger")
+                decision["owner_order"] = order["id"]
+                try:
+                    with de.capture(decision):
+                        self._close(ticker, price, order["reason"], clock)
+                except ValueError as exc:
+                    if self._held_for_later(exc):
+                        waiting.append(ticker)  # a booking refusal or a split hold: retried
+                    else:
+                        failed.append(f"{ticker}: {str(exc)[:120]}")
+                    continue
+                except Exception as exc:        # noqa: BLE001 - one name never stops the order
+                    log.exception("owner one-time sale of %s failed", ticker)
+                    failed.append(f"{ticker}: {type(exc).__name__}")
+                    continue
+                sold.append(ticker)
+                done_list.append({"ticker": ticker, "price": round(float(price), 4),
+                                  "entry": round(entry, 4), "gain_pct": round(gain * 100, 2),
+                                  "at": clock.isoformat()})
+            rec.update(state="done" if not waiting else "waiting", sold=done_list,
+                       waiting=waiting, failed=failed, min_gain=order["min_gain"],
+                       first_run_at=rec.get("first_run_at") or datetime.utcnow().isoformat(),
+                       last_run_at=datetime.utcnow().isoformat())
+            if first:
+                rec["below_threshold"] = below
+            orders[order["id"]] = rec
+            self.portfolio.owner_orders = orders
+            if first or sold:
+                self.portfolio.decision_journal.append({
+                    "ts": datetime.utcnow().isoformat(), "action": "OWNER_PROFIT_EXIT",
+                    "order": order["id"], "state": rec["state"],
+                    "sold": [x for x in done_list if x["ticker"] in sold],
+                    "waiting": waiting, "failed": failed, "below_threshold": below if first else None,
+                    "why": (f"Your one-time order of 16 Dec: sell every holding up "
+                            f"{order['min_gain']:.0%} or more from its buy price. Sold "
+                            f"{len(sold)} at their live prices"
+                            + (f"; {len(waiting)} waiting for a tradeable price or a "
+                               f"booking check, retried while still up {order['min_gain']:.0%}"
+                               if waiting else "")
+                            + (f"; {below} holding(s) were below {order['min_gain']:.0%}"
+                               if first else "")
+                            + (f"; {len(failed)} could not be sold (see 'failed')" if failed else "")
+                            + ". No rule changed.")})
+        except Exception:                               # noqa: BLE001
+            log.exception("owner one-time profit exit failed")
+        return sold
 
     def _stop_sweep(self, prices) -> tuple[list[str], list[dict]]:
         """Row X2 part 1: sell every position whose stop loss is hit on its

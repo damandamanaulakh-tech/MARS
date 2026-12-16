@@ -286,6 +286,10 @@ class Portfolio:
     # taken BEFORE a split/bonus ex-date ("copies", keyed SYMBOL|ex-date) and
     # the state of each holding's history basis ("state"). Persisted both ways.
     history_basis: dict = field(default_factory=dict)
+    # Owner one-time orders run from the back end (16 Dec 2026: sell every
+    # holding up 5% or more, once). Each order's record lives on the book so
+    # the sales and the "done" mark are saved together. Persisted both ways.
+    owner_orders: dict = field(default_factory=dict)
     # Owner order 2026-07-30: the starting_capital this book's cash has been
     # synced to. Changing Starting Capital in Settings now really adds/removes
     # cash (journaled CAPITAL_ADJUST) instead of doing nothing to a live book.
@@ -442,6 +446,7 @@ class Portfolio:
             "danger_alerts_start": self.danger_alerts_start,  # danger layer C->B clock
             "danger_acted": self.danger_acted,
             "history_basis": self.history_basis,   # row S22 pre-ex copies + state
+            "owner_orders": self.owner_orders,     # one-time owner orders (16 Dec)
             "capital_base": self.capital_base,   # capital the cash is synced to
             "dd_peak_equity": self.dd_peak_equity,  # drawdown-governor peak
             "dd_cut_level": self.dd_cut_level,      # ladder level already cut
@@ -532,6 +537,7 @@ class Portfolio:
             p.danger_alerts_start = data.get("danger_alerts_start")
             p.danger_acted = data.get("danger_acted") or {}
             p.history_basis = dict(data.get("history_basis") or {})
+            p.owner_orders = dict(data.get("owner_orders") or {})
             # Legacy books predate capital_base. Owner order 2026-08-30
             # ("remove the 25 Lacs thing from the entire history"): the
             # fallback is the CURRENT configured capital, so a file with no

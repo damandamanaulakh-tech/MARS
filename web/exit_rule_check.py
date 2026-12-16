@@ -56,6 +56,7 @@ OWNER_REASONS = {
     "OWNER_SELL": "your SELL tap",
     "OWNER_CLOSE_ALL": "your Close-all tap",
     "OWNER_SECTOR_EXIT": "your sector square-off tap",
+    "OWNER_EXIT_5PCT": "your one-time order of 16 Dec: sell every holding up 5% or more",
 }
 RULE_WORDS = {
     "stop": "stop-loss", "target": "target", "trailing": "trailing stop",

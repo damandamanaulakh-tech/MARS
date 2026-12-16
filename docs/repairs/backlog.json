@@ -6270,5 +6270,33 @@
     "deployment_revision": "475e1fe5244348d7936cbb22ff1a6d03724f44e8",
     "source_sheet": "",
     "source_row": ""
+  },
+  {
+    "id": "OWN-EXIT5-01",
+    "priority": "P1",
+    "area": "Owner control",
+    "finding": "Owner order 16 Dec 2026: sell every holding that is up 5% or more from its buy price, once, from the back end (no button). A session cannot reach the live book, so the order is a one-time step in the exit pass that runs when this build is live.",
+    "impact": "MONEY: every holding whose fresh, tradeable price is at least 5% above its buy price is sold once at its live price, through the same sale path as every exit (booking checks, split/bonus holds, evidence). No rule changes: targets, stops, trail, scores, sizes and entries stay as they are. The sale is the owner's: measured Kelly and the loss halt leave it out, as with every owner sale.",
+    "source_severity": "HIGH",
+    "source_status": "OWNER REQUEST 2026-12-16",
+    "updated_state": "LOCAL_TESTED",
+    "review_note": "Owner 16 Dec: 'Also exit from all trade which are at 5% plus margin on positive'; asked once or a rule, and whether a button: 'Its one time no button, nothing is needed just do it from back end' / 'No button its for now one time from back end'. Runs at the first exit check in market hours after the deploy; a holding held back (no tradeable price, a split/bonus hold, a booking refusal) is retried while still up 5% or more; lapses after 17 Dec. The record lives on the book (owner_orders), saved with the sales.",
+    "draft_state": "BUILT",
+    "proposed_fix": "engine.OWNER_PROFIT_EXIT + TradingEngine._owner_profit_exit, called after the early stop sweep in refresh; Portfolio.owner_orders persisted JSON + Mongo; reason OWNER_EXIT_5PCT in measured_kelly.EXCLUDED_REASONS and exit_rule_check.OWNER_REASONS; journal OWNER_PROFIT_EXIT.",
+    "effort": "S",
+    "source_evidence": "Owner messages of 16 Dec 2026 (this session).",
+    "source_origin": "Owner order 16 Dec 2026",
+    "owner_decision": "Owner 16 Dec: 'Its one time no button, nothing is needed just do it from back end'.",
+    "owner_note": "",
+    "current_evidence": "docs/repairs/releases/2026-12-16-owner-one-time-profit-exit.md",
+    "related_id": "OWN-BATCH-01",
+    "acceptance": "At the first in-session exit check after the deploy, every holding up 5% or more on a tradeable price is sold with reason OWNER_EXIT_5PCT and one OWNER_PROFIT_EXIT journal line lists them; nothing else is sold by it; it never runs again.",
+    "workflow": "LOCAL_TESTED",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": ""
   }
 ]
