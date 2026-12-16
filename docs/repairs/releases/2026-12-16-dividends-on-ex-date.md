@@ -18,8 +18,10 @@ STOP_LOSS on a holding whose owner lost nothing, with the dividend never credite
 - `corporate_actions.parse_dividend(subject)`: the rupees per share after each "dividend" word
   ("Rs 10", "Rs.4.50", "Re.0.75", "Rs 4/-", "Rs - 26", and the typos "Divdend" / "Dividned"); a
   final + special row is their sum; no rupee amount (an old "50%" row, "Nil") = None, never a guess.
-  `parse_dividends(rows)`: one per symbol|ex-date, the LARGEST single row (NSE lists one dividend
-  under several rows, and the store keeps a row reworded in place beside the old one).
+  `parse_dividends(rows)`: one per symbol|ex-date. Rows of different dividend types (a final and a
+  special listed apart) are added; rows of the same type or with no type word (a book-closure and a
+  record-date row, a row reworded in place that the store keeps beside the old one) count once - the
+  row marked "revised" (a rate revised down), else the largest.
   `dividends_for_many(symbols)`: the store (daily NSE fetch) + this process's own fetch.
 - `engine._apply_dividends`, run inside `apply_corporate_actions` (so at the top of every exit pass
   and scan, and in the scheduler's adjuster job), after the share actions: for every held name whose
@@ -29,9 +31,9 @@ STOP_LOSS on a holding whose owner lost nothing, with the dividend never credite
   and a last mark from before the ex-date lowered by the rupees per share; buy price and quantity
   unchanged. On the ex-date it waits for 09:15 IST. A split or bonus on the SAME ex-date is settled
   first and the dividend paid on the old shares (cash = amount x qty / ratio, levels lowered by
-  amount / ratio); while that share action still waits, so does the dividend. The same amount under
-  another ex-date within 10 days (a revised date) is not credited again
-  (`DIVIDEND_NOT_CREDITED_TWICE`). Journal `DIVIDEND_CREDITED` once per dividend; an amendment row
+  amount / ratio); while that share action still waits, so does the dividend. The same amount and
+  the same dividend type under another ex-date within 10 days (a revised date) is not credited again
+  (`DIVIDEND_NOT_CREDITED_TWICE`); an interim and a final of the same amount are two dividends. Journal `DIVIDEND_CREDITED` once per dividend; an amendment row
   `DIVIDEND_EX_DATE`. No sale, ever. Dividend lines do not trigger the split history re-fetch.
 - `portfolio_marks.collect`: a stored close from before a credited dividend's ex-date is not used as
   the mark (it is on the cum-dividend price while the cash is booked).
@@ -54,6 +56,13 @@ and the owner's typed SELL refuse, and mislabelled the trade check - now kept in
 a revised ex-date credited twice; a holding without a fresh quote was marked at the cum-dividend price;
 the overdue-stop check compared yesterday's close with the lowered stop.
 
+## Second review (16 Dec: a reviewer and a critic over the rework)
+
+Fixed, each with a test: an interim and a final of the same amount a few days apart were read as a
+revised date (now the type must match too); same-day rows of different types were under-credited and a
+rate revised down over-credited (now added by type, the revised row wins); a mark received before 09:15
+IST on the ex-date was not lowered (the receipt is read in IST). Mutation: 29 of 29.
+
 ## Known limits
 
 - A dividend whose ex-date passed while the app was down for more than 5 sessions is not credited
@@ -61,8 +70,10 @@ the overdue-stop check compared yesterday's close with the lowered stop.
 - The cash is credited to the book; the trade's own P&L (exit minus buy price) does not include it,
   so Closed Trades and the measured-Kelly sample read the price change only.
 - A valuation target re-marked monthly from its record may move the target back up by the dividend.
-- Two separate rows that really are two dividends on one ex-date (an interim and a special listed
-  apart) are credited as the larger one only.
+- A rollback to a build before this change drops `dividends_applied` from the saved book; redeploying
+  inside the 5-session window would credit the same dividend again.
+- A dividend that waits for a same-day split or bonus is not credited if that action settles after the
+  5-session window.
 - A holding whose stop or target is 0 (an owner import before its first restart) has the cash credited
   but no level moved; the exit fallback reads the unchanged buy price.
 - A holding with a blank or unknown mode has its stop and target rebuilt from the buy price at every
@@ -78,4 +89,4 @@ the overdue-stop check compared yesterday's close with the lowered stop.
 means no dividend; one row per ex-date; credited and levels moved once; waits before the open; no
 dividend for a buy on the ex-date; not credited late past 5 sessions; not credited before the
 ex-date; an unreadable lookup changes nothing; the daily fetch rows reach the step; a large special
-dividend no longer fires the stop. Also: never a share action to the valuation or history checks; a same-day bonus settled first; a waiting share action holds the dividend; a revised ex-date not credited twice; marks move with the dividend; a stored close from before the ex-date is not the mark; a close under the stop before the ex-date is still sold. Mutation: 25 of 25.
+dividend no longer fires the stop. Also: never a share action to the valuation or history checks; a same-day bonus settled first; a waiting share action holds the dividend; a revised ex-date not credited twice; marks move with the dividend; a stored close from before the ex-date is not the mark; a close under the stop before the ex-date is still sold. Mutation: 29 of 29 (with the second review's tests: 37 tests).

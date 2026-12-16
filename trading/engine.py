@@ -6245,6 +6245,7 @@ class TradingEngine:
         ex-date (a revised date) is not credited again. Journals
         DIVIDEND_CREDITED once per dividend (DIVIDEND_NOT_CREDITED_TWICE for a
         revised date). Never raises for one name; returns the journal bodies."""
+        from datetime import timezone
         from . import corporate_actions as _ca
         held = list(self.portfolio.positions.items())
         if not held:
@@ -6286,8 +6287,9 @@ class TradingEngine:
                                        datetime.fromisoformat(ex)).days)
                         except (TypeError, ValueError):
                             continue
-                        if gap <= 10 and abs(float(d.get("amount") or 0) - amt) < 1e-6:
-                            twin = d
+                        if (gap <= 10 and abs(float(d.get("amount") or 0) - amt) < 1e-6
+                                and str(d.get("kind") or "") == _ca._div_kind(div.get("subject", ""))):
+                            twin = d             # second review: an interim and a final are two dividends
                             break
                     # a split / bonus on the same ex-date: settled first
                     ratio, wait = 1.0, False
@@ -6311,6 +6313,7 @@ class TradingEngine:
                         if twin is not None:
                             pos.dividends_applied = done + [{"key": key, "ex_date": ex, "amount": amt,
                                                              "credited": 0.0,
+                                                             "kind": _ca._div_kind(div.get("subject", "")),
                                                              "same_as": twin.get("key")}]
                             body = {"ts": now.isoformat(), "action": "DIVIDEND_NOT_CREDITED_TWICE",
                                     "ticker": ticker, "key": key, "same_as": twin.get("key"),
@@ -6332,13 +6335,26 @@ class TradingEngine:
                         if (pos.peak_price or 0) > 0:
                             pos.peak_price = round(max(0.01, pos.peak_price - level), 2)
                         mark = dict(getattr(pos, "last_mark", None) or {})
-                        mark_day = str(mark.get("asof") or mark.get("received_at") or "")[:10]
-                        if mark.get("price") and mark_day and mark_day < ex:
+                        pre_ex = False                   # second review: read the receipt in IST
+                        if mark.get("asof"):
+                            pre_ex = str(mark["asof"])[:10] < ex
+                        elif mark.get("received_at"):
+                            try:
+                                got = datetime.fromisoformat(str(mark["received_at"]).replace("Z", "+00:00"))
+                                got_ist = (got.replace(tzinfo=None) if got.tzinfo is None else
+                                           got.astimezone(timezone.utc).replace(tzinfo=None)) + timedelta(hours=5, minutes=30)
+                                pre_ex = (got_ist.date().isoformat() < ex or
+                                          (got_ist.date().isoformat() == ex and
+                                           (got_ist.hour, got_ist.minute) < _ca.OPEN_IST))
+                            except (TypeError, ValueError):
+                                pre_ex = False
+                        if mark.get("price") and pre_ex:
                             mark["price"] = round(max(0.01, float(mark["price"]) - level), 4)
                             mark["dividend_adjusted"] = key
                             pos.last_mark = mark
                         pos.dividends_applied = done + [{"key": key, "ex_date": ex, "amount": amt,
                                                          "credited": cash, "ratio": ratio,
+                                                         "kind": _ca._div_kind(div.get("subject", "")),
                                                          "at": now.isoformat()}]
                     de.amendment(pos, before, "DIVIDEND_EX_DATE", now, portfolio=self.portfolio,
                                  details={"key": key, "amount_per_share": amt, "credited": cash,

@@ -253,3 +253,37 @@ def test_a_close_under_the_stop_the_day_before_the_ex_date_is_still_sold(eng):
     assert sw.still_due(pos, line, datetime(2026, 12, 16, 4, 30), cfg) is True
     assert sw.dividend_drop_after(pos, date(2026, 12, 15)) == 2.0
     assert sw.dividend_drop_after(pos, date(2026, 12, 16)) == 0.0
+
+
+
+def test_an_interim_and_a_final_of_the_same_amount_are_two_dividends(eng):
+    """Second review 16 Dec: GRANULES 2020 - Interim Rs 0.25 ex 28-Jul and
+    AGM/Dividend Rs 0.25 ex 05-Aug are two payouts, not a revised date."""
+    eng.portfolio.positions["BLSE.NS"] = pos = _pos(entry_date=datetime(2026, 11, 2, 4, 0))
+    cash0 = eng.portfolio.cash
+    _run(eng, _div(5.0, ex="2026-12-11", subject="Interim Dividend - Rs 5 Per Share"))
+    _run(eng, _div(5.0, ex="2026-12-15", subject="Annual General Meeting/Final Dividend - Rs 5 Per Share"))
+    assert eng.portfolio.cash == pytest.approx(cash0 + 1000.0)
+    assert not _journal(eng, "DIVIDEND_NOT_CREDITED_TWICE")
+
+
+def test_same_day_rows_of_different_types_are_added_and_a_revised_rate_wins():
+    rows = [{"symbol": "NESTLEIND", "exDate": "21-Apr-2023", "subject": "Final Dividend - Rs 75 Per Share"},
+            {"symbol": "NESTLEIND", "exDate": "21-Apr-2023", "subject": "Interim Dividend - Rs 27 Per Share"}]
+    assert ca.parse_dividends(rows)[0]["amount"] == 102.0
+    rows = [{"symbol": "X", "exDate": "15-Dec-2026", "subject": "Dividend - Rs 50 Per Share"},
+            {"symbol": "X", "exDate": "15-Dec-2026", "subject": "Dividend - Rs 5 Per Share (Rate Revised)"}]
+    assert ca.parse_dividends(rows)[0]["amount"] == 5.0
+    rows = [{"symbol": "X", "exDate": "15-Dec-2026", "subject": "Dividend - Rs 5 Per Share (Date Revised)"},
+            {"symbol": "X", "exDate": "15-Dec-2026", "subject": "Dividend - Rs 5.00 Per Share"}]
+    assert ca.parse_dividends(rows)[0]["amount"] == 5.0
+
+
+def test_a_mark_received_before_the_open_on_the_ex_date_moves_with_the_dividend(eng):
+    """Second review 16 Dec: a refresh at 08:40 IST on the ex-date stores
+    yesterday's cum-dividend price with a receipt date equal to the ex-date."""
+    from trading import portfolio_marks as pm
+    eng.portfolio.positions["BLSE.NS"] = pos = _pos()
+    pm.remember(pos, 320.0, "upstox", datetime(2026, 12, 15, 3, 10))       # 08:40 IST
+    _run(eng, _div(20.0))
+    assert pos.last_mark["price"] == 300.0

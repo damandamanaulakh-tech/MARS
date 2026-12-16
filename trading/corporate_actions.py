@@ -147,6 +147,16 @@ _DIV_AMOUNT = re.compile(r"(?:dividend|divdend|dividned|divident)\s*(?:-|:)?\s*(
                          r"(?:rs|re|inr)\.?\s*-?\s*(\d+(?:\.\d+)?)")
 
 
+_DIV_TYPES = re.compile(r"\b(interim|final|special)\b")
+
+
+def _div_kind(subject: str) -> str:
+    """A dividend's type words ("final", "interim+special", "" for none), with
+    revision notes and an AGM prefix ignored - used to tell a revised ex-date
+    of the SAME dividend from a second dividend of the same amount."""
+    return "+".join(sorted(set(_DIV_TYPES.findall(str(subject or "").lower()))))
+
+
 def parse_dividend(subject: str) -> Optional[float]:
     """NSE subject text -> rupees per share of cash dividend, or None."""
     s = re.sub(r"\s+", " ", str(subject or "")).strip().lower()
@@ -186,9 +196,30 @@ def parse_dividends(rows) -> list:
         seen.setdefault((sym, ex), {})[subj.lower()] = (amt, subj, str(r.get("source") or ""))
     out = []
     for (sym, ex), subs in seen.items():
-        amt, subj, _ = max(subs.values(), key=lambda t: t[0])
-        out.append({"symbol": sym, "ex_date": ex, "amount": round(amt, 4), "subject": subj,
-                    "rows": len(subs),
+        # Second review, 16 Dec: rows of DIFFERENT dividend types (a final and
+        # a special listed apart - NESTLEIND, LT) are two dividends and are
+        # added; rows of the same type, or with no type word, are one dividend
+        # listed again (a book-closure and a record-date row, a reworded row)
+        # and count once - the row marked "revised" if any (a rate revised
+        # down), else the largest.
+        groups: list = []                       # [[types, [(amt, subj, src), ...]], ...]
+        for amt, subj, src in subs.values():
+            types = set(_DIV_TYPES.findall(subj.lower()))
+            for g in groups:
+                if (not types and not g[0]) or (types & g[0]):
+                    g[0] |= types
+                    g[1].append((amt, subj, src))
+                    break
+            else:
+                groups.append([set(types), [(amt, subj, src)]])
+        total, subjects = 0.0, []
+        for _, rows in groups:
+            revised = [r for r in rows if "revised" in r[1].lower() and "date revised" not in r[1].lower()]
+            amt, subj, _ = max(revised or rows, key=lambda t: t[0])
+            total += amt
+            subjects.append(subj)
+        out.append({"symbol": sym, "ex_date": ex, "amount": round(total, 4),
+                    "subject": " + ".join(subjects), "rows": len(subs),
                     "source": ",".join(sorted({src for _, _, src in subs.values() if src}))})
     return sorted(out, key=lambda d: (d["ex_date"], d["symbol"]))
 
