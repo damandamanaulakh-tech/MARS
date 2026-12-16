@@ -427,14 +427,19 @@ def _settings_stored(overrides: dict, doc_id: str = "default") -> bool:
     holds for this run only."""
     if not overrides:
         return True
+
+    def _save():                                 # the default doc the old way (one argument)
+        if doc_id == "default":
+            return db.save_settings(dict(overrides))
+        return db.save_settings(dict(overrides), doc_id=doc_id)
     try:
         if not db.mongo_expected():
-            db.save_settings(dict(overrides), doc_id=doc_id)
+            _save()
             return True
         if not db.is_connected():
             return False
-        db.save_settings(dict(overrides), doc_id=doc_id)
-        stored = db.load_settings(doc_id=doc_id)
+        _save()
+        stored = db.load_settings() if doc_id == "default" else db.load_settings(doc_id=doc_id)
     except Exception as e:                       # noqa: BLE001
         log.warning("settings save not confirmed: %s", e)
         return False
