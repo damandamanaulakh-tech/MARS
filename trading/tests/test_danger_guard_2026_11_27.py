@@ -105,10 +105,16 @@ def test_the_record_survives_a_restart(tmp_path):
 
 
 def test_a_new_day_re_arms_the_layer(tmp_path):
+    """A new day with a NEW daily bar re-arms the layer. (Row S26, 16 Dec:
+    the same bar on a new day is not new evidence and acts no more - see
+    trading/tests/test_danger_entry_width_and_bar_2026_12_16.py.)"""
     eng, p, prices, hist = _book(tmp_path, n=4)
     eng._danger_pass(prices, hist, datetime.utcnow())
     assert len(p.trades) == 4
     p.danger_acted = {"day": "1999-01-01", "tickers": list(p.positions)}
-    eng._danger_pass(prices, hist, datetime.utcnow())
+    df = next(iter(hist.values()))
+    nxt = _frame(len(df) + 1)                 # the morning top-up added a bar
+    nxt.index = pd.bdate_range(df.index[0], periods=len(df) + 1)
+    eng._danger_pass(prices, {t: nxt for t in hist}, datetime.utcnow())
     assert len(p.trades) == 8, "yesterday's record must not guard today"
     assert p.danger_acted["day"] == datetime.utcnow().date().isoformat()

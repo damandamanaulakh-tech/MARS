@@ -128,6 +128,18 @@ class PaperPosition:
     # price check's record per pending action ({"SYMBOL|ex_date": {...}}).
     session_marks: dict = field(default_factory=dict)
     ca_pending: dict = field(default_factory=dict)
+    # Row S25 (EXR-08 / XR-060B, owner "OK"): the stop width accepted at entry
+    # as a fraction of the buy price ((entry - stop) / entry), kept on the
+    # holding so a danger tighten is never narrower than it - read from the
+    # moved stop it shrank to 5% after one tighten. 0.0 = not recorded (an
+    # older holding: engine._entry_stop_width reads it from the entry record,
+    # else from the stop) and the source says where the number came from.
+    entry_stop_width: float = 0.0
+    entry_stop_width_source: str = ""
+    # Row S26 (EXR-09, owner "OK"): the date of the daily bar the danger layer
+    # last acted on for this holding. The same bar never causes a second
+    # tighten or half sale; a new bar is new evidence.
+    danger_bar: str = ""
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -160,6 +172,13 @@ class PaperPosition:
                               if isinstance(d.get("session_marks"), dict) else {})
         d["ca_pending"] = ({str(k): dict(v) for k, v in d["ca_pending"].items() if isinstance(v, dict)}
                            if isinstance(d.get("ca_pending"), dict) else {})
+        try:
+            w = float(d.get("entry_stop_width") or 0.0)
+            d["entry_stop_width"] = w if 0.0 < w < 1.0 else 0.0
+        except (TypeError, ValueError):
+            d["entry_stop_width"] = 0.0
+        d["entry_stop_width_source"] = str(d.get("entry_stop_width_source") or "")
+        d["danger_bar"] = str(d.get("danger_bar") or "")
         # A field a NEWER build wrote (ca_applied, val_target, the next one) must
         # not stop an older build from loading the book after a rollback: keys
         # this version does not know are dropped, never fatal (2026-10-21).
