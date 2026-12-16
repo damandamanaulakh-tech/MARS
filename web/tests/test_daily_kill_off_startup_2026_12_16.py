@@ -44,6 +44,7 @@ def _boot_store(monkeypatch, **kw):
     monkeypatch.setattr(db, "is_connected", lambda: True)
     monkeypatch.setattr(db, "save_settings", st.save)
     monkeypatch.setattr(db, "load_settings", st.load)
+    monkeypatch.setattr(db, "load_settings_strict", st.load)
     return st
 
 
@@ -163,3 +164,54 @@ def test_health_den_and_risk_page_say_the_rule_is_off():
     risk = o.get("/risk").text
     j = risk.index("risk_kill_switch_marker")
     assert "OFF" not in risk[j:j + 200] and "-2.0%" in risk[j:j + 200]
+
+
+def test_a_failed_marker_read_holds_off_for_the_run_and_writes_nothing(monkeypatch):
+    """Review 16 Dec: the marker is read strictly. After the owner switched the
+    rule back on, one failed read must not store OFF over that choice."""
+    st = _boot_store(monkeypatch)
+    st.docs["migrations"] = {state.DAILY_KILL_OFF_MARKER: True}
+    st.docs["default"] = {"daily_kill_switch_enabled": True}     # the owner's later choice
+    def boom(doc_id="default"):
+        raise RuntimeError("settings read timed out")
+    monkeypatch.setattr(db, "load_settings_strict", boom)
+    cfg = Config()
+    book = Portfolio.fresh(cfg)
+    assert state._migrate_daily_kill_off(cfg, book) is False
+    assert cfg.daily_kill_switch_enabled is False                 # off for this run only
+    assert st.docs["default"] == {"daily_kill_switch_enabled": True}   # nothing stored over it
+    assert book.decision_journal == []
+
+
+def test_the_step_clears_a_latch_stored_earlier_today(monkeypatch):
+    _boot_store(monkeypatch)
+    cfg = Config()
+    book = Portfolio.fresh(cfg)
+    book.risk_day_killed = True
+    assert state._migrate_daily_kill_off(cfg, book) is True
+    assert book.risk_day_killed is False
+
+
+def test_reset_to_defaults_leaves_the_switch_as_it_is():
+    """Review 16 Dec: the code default is ON only for tests and replays; a
+    factory reset must not bring the retired rule back."""
+    from web.routes import settings_routes as sr
+    assert "daily_kill_switch_enabled" in sr.RESET_KEEPS
+    state.cfg().daily_kill_switch_enabled = False
+    o = _owner()
+    r = o.post("/settings/reset", follow_redirects=False)
+    assert r.status_code == 303
+    assert state.cfg().daily_kill_switch_enabled is False
+
+
+def test_why_no_buy_does_not_say_tripped_while_the_rule_is_off():
+    from web import why_no_buy
+    cfg = Config()
+    book = Portfolio.fresh(cfg)
+    book.risk_day_killed = True
+    today = "2026-12-16"
+    on = why_no_buy.card(book, cfg, today)
+    assert any("Kill switch tripped" in x for x in on.get("book", []))
+    cfg.daily_kill_switch_enabled = False
+    off = why_no_buy.card(book, cfg, today)
+    assert not any("Kill switch tripped" in x for x in off.get("book", []))

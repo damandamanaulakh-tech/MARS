@@ -24,6 +24,20 @@ from green holdings) waits for the owner's two answers on row S10.
   Risk page's filter list say OFF; the Settings row explains both states. Owner's manual and the
   live-set page carry a dated note.
 
+## Independent review (16 Dec: two lenses, a skeptic per lens, a critic)
+
+Upheld and fixed, each with a test:
+- **Reset to defaults** copied every editable field from a fresh Config, so it would have switched the
+  retired rule back ON (the code default) and, with the marker stored, no boot would switch it off
+  again. `settings_routes.RESET_KEEPS` leaves this switch as it is; only the Settings box changes it.
+- **The Dashboard's "why no buy" card** read the stored latch alone and could say "Kill switch tripped
+  today — no entries until tomorrow" while buys went through. It now names the latch only while the
+  rule is on, and the start-up step clears a latch stored earlier the same day.
+- **The marker is read strictly** (`db.load_settings_strict`): a failed read no longer looks like "no
+  marker" and cannot store OFF over a later choice of the owner's; the order holds for that run.
+- **A test that never reached the exit-pass guard** (the day-loss check releases the latch first when
+  every holding has a mark): a new test makes the marks incomplete so the latch reaches the sale block.
+
 ## Unchanged
 
 The -2% number, the drawdown ladder (-5/-8/-10/-15/-20 from the peak), stops, targets, trails,
@@ -31,15 +45,18 @@ sizes, every buy rule, the per-category loss halt and the owner's own buttons.
 
 ## Tests
 
-- `trading/tests/test_daily_kill_off_2026_12_16.py` (8): default stays on; off never latches and
+- `trading/tests/test_daily_kill_off_2026_12_16.py` (9): default stays on; off never latches and
   releases a held latch; can_open never refuses on a latch; a latched day sells nothing (on: sold
   as KILL_SWITCH, off: kept); a real losing day measured by the exit check latches only when on;
-  a latch stored earlier today is not restored after a restart; the day-roll line.
+  a latch stored earlier today is not restored after a restart; the day-roll line; a latch the
+  day-loss check never reaches still sells nothing.
+- Mutation: 23 of 23 guards caught.
 - `trading/tests/test_daily_kill_off_scan_2026_12_16.py` (2): a latched day blocks every entry when
   on and refuses no buy for the kill switch when off.
-- `web/tests/test_daily_kill_off_startup_2026_12_16.py` (7): once and never again; only that field
+- `web/tests/test_daily_kill_off_startup_2026_12_16.py` (11): once and never again; only that field
   changes; already off; no database; live app with the database down / not handing back; the real
-  start-up runs the step; /healthz, Den and Risk page.
+  start-up runs the step; /healthz, Den and Risk page; a failed marker read; the latch cleared; reset
+  leaves the switch; the why-no-buy card.
 - Against the old code 9 of the 10 engine tests fail (the one that pins today's behaviour with the
   rule on passes on both).
 

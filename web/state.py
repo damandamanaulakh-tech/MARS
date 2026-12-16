@@ -831,24 +831,31 @@ def _migrate_daily_kill_off(cfg, p) -> bool:
     tests, replays) is untouched. Returns True only when this call switched
     the rule off AND stored it."""
     from datetime import datetime as _dt
+
+    def _off_for_this_run(why: str) -> bool:
+        cfg.daily_kill_switch_enabled = False
+        p.risk_day_killed = False         # a latch from earlier today means nothing now
+        log.warning("daily kill switch OFF (owner order, row S10) holds for "
+                    "this run only - %s; retried at the next boot", why)
+        return False
     if not db.is_connected():
         if db.mongo_expected():
-            cfg.daily_kill_switch_enabled = False
-            log.warning("daily kill switch OFF (owner order, row S10) holds "
-                        "for this run only - the database is down; retried "
-                        "at the next boot")
+            return _off_for_this_run("the database is down")
         return False
-    if db.load_settings(doc_id="migrations").get(DAILY_KILL_OFF_MARKER):
+    # Strict read (review, 16 Dec): a failed read must not look like "no
+    # marker" and overwrite a later choice of the owner's.
+    try:
+        done = db.load_settings_strict(doc_id="migrations").get(DAILY_KILL_OFF_MARKER)
+    except Exception:
+        return _off_for_this_run("its marker could not be read")
+    if done:
         return False
     was = bool(getattr(cfg, "daily_kill_switch_enabled", True))
     db.save_settings({"daily_kill_switch_enabled": False})
     if db.load_settings().get("daily_kill_switch_enabled") is not False:
-        cfg.daily_kill_switch_enabled = False
-        log.warning("daily kill switch OFF (owner order, row S10) was not "
-                    "confirmed by the database - it holds for this run and "
-                    "is retried at the next boot")
-        return False
+        return _off_for_this_run("the database did not confirm the write")
     cfg.daily_kill_switch_enabled = False
+    p.risk_day_killed = False             # a latch from earlier today means nothing now
     db.save_settings({DAILY_KILL_OFF_MARKER: True}, doc_id="migrations")
     if not was:
         return False                      # already off

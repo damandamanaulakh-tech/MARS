@@ -492,6 +492,13 @@ async def settings_reset_to_defaults(request: Request):
     return _under_mode_lock(_reset_body, busy_url="/settings?saved=busy")
 
 
+# Row S10 part 1 (review, 16 Dec): the owner retired the daily -2% rule ("not
+# for whole book ever"). Its code default stays ON only so tests and replays do
+# not move, so a factory reset must not bring a retired rule back: the reset
+# leaves this switch exactly as it is (the Settings box still changes it).
+RESET_KEEPS = frozenset({"daily_kill_switch_enabled"})
+
+
 def _reset_body():
     # Build a fresh Config to read defaults; copy over editable fields.
     from trading.config import Config as _Config
@@ -499,6 +506,8 @@ def _reset_body():
     cfg = state.cfg()
     cleared: dict = {}
     for name, *_ in EDITABLE_FIELDS:
+        if name in RESET_KEEPS:
+            continue
         if hasattr(defaults, name):
             val = getattr(defaults, name)
             setattr(cfg, name, val)

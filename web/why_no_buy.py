@@ -210,7 +210,10 @@ def card(portfolio, cfg, today_iso: str) -> dict:
                     f"{bt.get('sample') or '?'} names) — "
                     + (f"INSIDE the {lo:.0f}-{hi:.0f}% band = every category blocked"
                        if inside else f"outside the {lo:.0f}-{hi:.0f}% band = buyable"))
-    if getattr(portfolio, "risk_day_killed", False):
+    # Row S10 part 1: a latch stored earlier today means nothing once the
+    # owner's order has switched the daily rule off - buys go through.
+    from trading.risk import kill_switch_enabled
+    if getattr(portfolio, "risk_day_killed", False) and kill_switch_enabled(cfg):
         book.append("Kill switch tripped today — no entries until tomorrow")
     lc = int(getattr(portfolio, "loss_count", 0) or 0)
     if lc:
