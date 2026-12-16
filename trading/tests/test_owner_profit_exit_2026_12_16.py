@@ -123,8 +123,12 @@ def test_which_holdings_the_order_covers_is_settled_at_the_order(eng, monkeypatc
     gain unknown."""
     from trading import portfolio_marks as pm
     from trading import quote_evidence as qe
-    _book(eng, monkeypatch, {"UNP.NS": 0.02, "LOW.NS": 0.02, "NOM.NS": 0.02, "UNK.NS": 0.02, "UP7.NS": 0.07})
+    _book(eng, monkeypatch, {"UNP.NS": 0.02, "LOW.NS": 0.02, "NOM.NS": 0.02, "UNK.NS": 0.02, "UP7.NS": 0.07,
+                             "OLD.NS": 0.09})
     pm.remember(eng.portfolio.positions["NOM.NS"], 102.0, "quote", NEXT_MORNING)
+    # a mark stored days before the order (+3%) never decides: OLD.NS is
+    # really up 9% and is judged by its first tradeable price
+    pm.remember(eng.portfolio.positions["OLD.NS"], 103.0, "quote", datetime(2026, 12, 11, 9, 0))
     px = {"UNP.NS": 102.0, "LOW.NS": 102.0, "UP7.NS": 107.0}
     src = {"UNP.NS": "nse_close", "LOW.NS": "upstox", "UP7.NS": "upstox"}
     monkeypatch.setattr("trading.engine.routed_fetch_quotes",
@@ -134,21 +138,29 @@ def test_which_holdings_the_order_covers_is_settled_at_the_order(eng, monkeypatc
                                       for t in tickers if t in px}))
     eng.refresh()
     rec = _order(eng)
-    assert rec["below_threshold"] == 3 and rec["waiting"] == ["UNK.NS"]
+    assert rec["below_threshold"] == 3 and set(rec["waiting"]) == {"UNK.NS", "OLD.NS"}
+    assert sorted(x[0] for x in rec["left_out"]) == ["LOW.NS", "NOM.NS", "UNP.NS"]
+    basis = {x[0]: x[2] for x in rec["left_out"]}
+    assert basis["LOW.NS"] == "tradeable price" and basis["NOM.NS"] == "mark stored today"
+    assert "nse_close" in basis["UNP.NS"]
     assert [t.ticker for t in eng.portfolio.trades if t.reason == REASON] == ["UP7.NS"]
     # next check: every holding is at +6% on a live price; only the one whose
     # gain was unknown at the order is sold by it
-    _wire(monkeypatch, eng, {t: _clean() for t in ("UNP.NS", "LOW.NS", "NOM.NS", "UNK.NS")},
-          {t: 106.0 for t in ("UNP.NS", "LOW.NS", "NOM.NS", "UNK.NS")})
+    _wire(monkeypatch, eng, {t: _clean() for t in ("UNP.NS", "LOW.NS", "NOM.NS", "UNK.NS", "OLD.NS")},
+          {"UNP.NS": 106.0, "LOW.NS": 106.0, "NOM.NS": 106.0, "UNK.NS": 106.0, "OLD.NS": 109.0})
     eng.refresh()
-    assert [t.ticker for t in eng.portfolio.trades if t.reason == REASON] == ["UP7.NS", "UNK.NS"]
+    assert sorted(t.ticker for t in eng.portfolio.trades if t.reason == REASON) == ["OLD.NS", "UNK.NS", "UP7.NS"]
     assert {"UNP.NS", "LOW.NS", "NOM.NS"} <= set(eng.portfolio.positions)
 
 
-def test_each_sale_records_its_category(eng, monkeypatch):
-    _book(eng, monkeypatch, {"UP6.NS": 0.06})
+def test_each_sale_records_its_holdings_own_category(eng, monkeypatch):
+    _book(eng, monkeypatch, {"UP6.NS": 0.06, "SW6.NS": 0.07})
+    eng.portfolio.positions["SW6.NS"].mode = "swing"
+    assert eng.cfg.mode == "nifty200_momentum"
     eng.refresh()
-    assert _order(eng)["sold"][0]["category"] == "nifty200_momentum"
+    cats = {x["ticker"]: x["category"] for x in _order(eng)["sold"]}
+    assert cats == {"UP6.NS": "nifty200_momentum", "SW6.NS": "swing"}
+    assert eng._owner_order_sold_by_category(NEXT_MORNING.date()) == {"nifty200_momentum": 1, "swing": 1}
 
 
 def _many(n):
@@ -230,7 +242,7 @@ def test_the_order_lapses_after_its_last_day(eng, monkeypatch):
     line, = _acts(eng, "OWNER_PROFIT_EXIT")
     assert line["state"] == "lapsed"
     # it never ran: the journal says so, never "nothing was outstanding"
-    assert line["never_ran"] is True and "NEVER RAN" in line["why"]
+    assert line["never_ran"] is True and "NEVER RAN" in line["why"] and "by the end of its last day" in line["why"]
     eng.refresh()
     assert len(_acts(eng, "OWNER_PROFIT_EXIT")) == 1
 
@@ -449,3 +461,25 @@ def test_the_loss_halt_still_counts_the_holdings_the_order_sold(tmp_path, monkey
     assert sk.get("UPP.NS") == "consecutive_loss_halt"
     e = run(True)
     assert "UPP.NS" in e.portfolio.positions
+
+
+def test_the_halt_line_names_the_order_sales_apart_from_the_open_holdings(tmp_path, monkeypatch):
+    """Review of 16 Dec: when the halt does bite, its journal line says how
+    many holdings are open and how many the order sold - it never calls a sold
+    holding open."""
+    from trading.tests.test_audit_s4_s9_2026_10_02 import _near_target, _scan_engine
+    from trading.tests.test_loss_halt_category_2026_10_21 import _two_losing_momentum_exits
+    from trading import portfolio_marks as pm
+    e = _scan_engine(tmp_path, monkeypatch, event=None)
+    now = datetime.utcnow()
+    _two_losing_momentum_exits(e, now)
+    e.portfolio.positions["F0.NS"] = _near_target("F0.NS")
+    pm.remember(e.portfolio.positions["F0.NS"], 110.0, "quote", now)
+    e.portfolio.owner_orders = {ID: {"state": "done", "sold": [
+        {"ticker": "S0.NS", "category": "nifty200_momentum", "at": now.isoformat()}]}}
+    # 1 open + 1 sold + 2 lost: limit 2, halted
+    n0 = len(e.portfolio.decision_journal)
+    e.scan()
+    line = [x for x in e.portfolio.decision_journal[n0:] if x.get("action") == "CONSECUTIVE_LOSS_HALT"][0]
+    assert line["open_in_category"] == 1 and line["sold_by_owner_order"] == 1
+    assert "1 open + 1 sold by your one-time order of 16 Dec" in line["why"]
