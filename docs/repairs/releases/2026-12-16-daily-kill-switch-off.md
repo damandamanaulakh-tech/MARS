@@ -1,0 +1,49 @@
+# OWN-DAYKILL-01 — row S10 part 1: the daily -2% rule is switched off
+
+Owner answers on row S10 (1-3 Dec 2026): "2% for book sell is not a rule anymore ... sure
+confirmed: not for whole book ever" and "New buy will not stop: remove this rule too, as well as
+the whole sell". On 16 Dec the owner asked for the critical S rows within the weekly quota; this
+part needs no further answer. Part 2 (the drawdown ladder measured from the day's high, selling
+from green holdings) waits for the owner's two answers on row S10.
+
+## Change
+
+- `Config.daily_kill_switch_enabled` (default **True**, so tests, the committed replays and every
+  study are unchanged). `risk.kill_switch_enabled(cfg)` reads it.
+- With it **False**: `RiskState.check_kill_switch` never latches and releases a latch it holds;
+  `risk.can_open` never refuses `kill_switch_active`; the exit pass never sells a holding as
+  `KILL_SWITCH`; `engine._roll_risk_day` never restores a latch stored earlier the same day; the
+  day-roll journal line says the rule is off.
+- **Live app:** a one-time start-up step `state._migrate_daily_kill_off` stores
+  `daily_kill_switch_enabled = False`, reads it back, then stores marker
+  `daily_kill_off_2026_12_16` and journals `DAILY_KILL_SWITCH_OFF`. With the database down or not
+  handing the value back the order holds for that run and is retried at the next boot; a run with
+  no database configured is untouched. After the marker the owner's own Settings edit ("Daily Kill
+  Switch On (1/0)") governs.
+- Screens: `/healthz` carries `daily_kill_switch` (true/false); the Den risk-governor line and the
+  Risk page's filter list say OFF; the Settings row explains both states. Owner's manual and the
+  live-set page carry a dated note.
+
+## Unchanged
+
+The -2% number, the drawdown ladder (-5/-8/-10/-15/-20 from the peak), stops, targets, trails,
+sizes, every buy rule, the per-category loss halt and the owner's own buttons.
+
+## Tests
+
+- `trading/tests/test_daily_kill_off_2026_12_16.py` (8): default stays on; off never latches and
+  releases a held latch; can_open never refuses on a latch; a latched day sells nothing (on: sold
+  as KILL_SWITCH, off: kept); a real losing day measured by the exit check latches only when on;
+  a latch stored earlier today is not restored after a restart; the day-roll line.
+- `trading/tests/test_daily_kill_off_scan_2026_12_16.py` (2): a latched day blocks every entry when
+  on and refuses no buy for the kill switch when off.
+- `web/tests/test_daily_kill_off_startup_2026_12_16.py` (7): once and never again; only that field
+  changes; already off; no database; live app with the database down / not handing back; the real
+  start-up runs the step; /healthz, Den and Risk page.
+- Against the old code 9 of the 10 engine tests fail (the one that pins today's behaviour with the
+  rule on passes on both).
+
+## Runtime proof owed
+
+`/healthz` `daily_kill_switch` reads **false** after the deploy (readable from a session). The
+journal line `DAILY_KILL_SWITCH_OFF` (owner's login).

@@ -74,7 +74,7 @@ from . import context_inputs as ci
 from . import stop_watch as sw
 from .calendars import is_market_open, market_state
 from .candles import candle_assessment
-from .risk import RiskState, can_open
+from .risk import RiskState, can_open, kill_switch_enabled
 from .scoring import (
     MOMENTUM_MODE, compute_hot_sectors, compute_score, reasoning_text,
     score_for_mode, set_scoring_context, weights_for,
@@ -2567,7 +2567,8 @@ class TradingEngine:
         # disabled (buy-and-hold). AUDIT FIX A2: only names with a REAL quote
         # are closed; an unpriced name stays open (visible above) instead of
         # being force-filled at its entry price.
-        if (self.risk.kill_switch and not getattr(cfg, "disable_exits", False)
+        if (self.risk.kill_switch and kill_switch_enabled(cfg)
+                and not getattr(cfg, "disable_exits", False)
                 and not marking_only):
             for ticker in list(self.portfolio.positions.keys()):
                 held = self.portfolio.positions.get(ticker)
@@ -6513,7 +6514,9 @@ class TradingEngine:
             # day would buy again at catch-up, re-trip at 15:35, and churn.
             if p.risk_day_equity > 0:
                 self.risk.day_start_equity = p.risk_day_equity
-            if getattr(p, "risk_day_killed", False):
+            if getattr(p, "risk_day_killed", False) and kill_switch_enabled(self.cfg):
+                # row S10 part 1: with the daily rule switched off a latch
+                # stored earlier today is never restored
                 self.risk.kill_switch = True
             return
 
@@ -6532,8 +6535,11 @@ class TradingEngine:
         p.decision_journal.append({
             "ts": now.isoformat(), "action": "RISK_DAY_ROLL",
             "why": (f"Daily loss baseline set to Rs {baseline:,.0f} for {today}. "
-                    f"Kill switch re-armed at "
-                    f"{self.cfg.daily_loss_halt_pct * 100:.1f}% of that."),
+                    + (f"Kill switch re-armed at "
+                       f"{self.cfg.daily_loss_halt_pct * 100:.1f}% of that."
+                       if kill_switch_enabled(self.cfg) else
+                       "The daily kill switch is OFF (your order): a loss "
+                       "today sells nothing and stops no buy.")),
         })
 
     def _owner_profit_exit(self, prices) -> list[str]:
