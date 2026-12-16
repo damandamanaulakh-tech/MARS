@@ -6015,7 +6015,7 @@ class TradingEngine:
                         failed[0] if failed else missing[0] if missing else "Ocean selection or per-scan work limit")
 
     def apply_corporate_actions(self, today=None, actions_for=None, now=None,
-                                quotes=None, asked=None) -> list:
+                                quotes=None, asked=None, dividends_for=None) -> list:
         """OWNER ORDER 2026-10-21 ("Yes — adjust held positions on the
         ex-date"), the BLSE lesson: a 10 → 5 split on a held name halved
         the quote, nothing adjusted the position, the −5% stop fired and a
@@ -6200,12 +6200,100 @@ class TradingEngine:
                         _ca.record_session_mark(pos, today_iso, quote["price"])
                 except Exception as e:              # noqa: BLE001
                     log.exception("corporate action apply failed for %s: %s", ticker, e)
+            # Row S27 part 1: cash dividends on held names (credited, levels lowered)
+            try:
+                div_lines = self._apply_dividends(today, window, now, now_ist, dividends_for)
+            except Exception as e:                  # noqa: BLE001
+                log.exception("dividend step failed: %s", e)
+                div_lines = []
+            if div_lines:
+                # not added to `applied`: that list drives the history re-fetch
+                # of a split name, which a dividend does not need
+                changed = True
             if applied or changed:
                 try:
                     self.portfolio.save()
                 except Exception:                   # noqa: BLE001
                     log.exception("save after corporate actions failed")
         return applied
+
+    def _apply_dividends(self, today, window, now, now_ist, dividends_for=None) -> list:
+        """Row S27 part 1 (EXR-12, owner "OK"): a cash dividend on a held name.
+        On its ex-date the price drops by about the dividend; the app neither
+        credited the cash nor moved the levels, so the drop read as a loss and
+        a large special dividend could fire the stop (a STOP_LOSS on a holding
+        whose owner lost nothing).
+
+        For every held name whose dividend ex-date is after the buy, on or
+        before today, inside the last LOOKBACK_SESSIONS sessions and not yet in
+        pos.ca_applied (key DIV|SYMBOL|ex-date): the cash (qty x rupees per
+        share) is credited to the book, and the stop, target and trail peak are
+        lowered by the same rupees per share, so the rule's distance from the
+        price is what it was. The buy price is unchanged (it is the cost). On
+        the ex-date itself this waits for 09:15 IST, as a split does. NO sale,
+        ever. Journals DIVIDEND_CREDITED once per dividend. Runs under the
+        corporate-action lock, after the share actions. Never raises for one
+        name; returns the journal bodies."""
+        from . import corporate_actions as _ca
+        held = list(self.portfolio.positions.items())
+        if not held:
+            return []
+        lookup = dividends_for or _ca.dividends_for_many
+        try:
+            batch = lookup([t for t, _ in held]) or {}
+        except Exception as e:                      # noqa: BLE001
+            log.warning("dividends unreadable: %s", e)
+            return []
+        today_iso = today.isoformat()
+        sessions = set(window)
+        after_open = (now_ist.hour, now_ist.minute) >= _ca.OPEN_IST
+        lines = []
+        for ticker, pos in held:
+            try:
+                entry_day = _ca._ist_date(pos.entry_date).isoformat()
+                for div in batch.get(_ca.bare(ticker), []) or []:
+                    ex = div.get("ex_date") or ""
+                    if not (entry_day < ex <= today_iso) or ex not in sessions:
+                        continue
+                    if ex == today_iso and not after_open:
+                        continue                    # the open moves the price, not before
+                    key = _ca.dividend_key(div)
+                    if key in (pos.ca_applied or []):
+                        continue
+                    amt = float(div.get("amount") or 0.0)
+                    if not (math.isfinite(amt) and amt > 0):
+                        continue
+                    with self.portfolio._lock:
+                        if self.portfolio.positions.get(ticker) is not pos:
+                            break                   # sold meanwhile
+                        before = de.protection(pos)
+                        cash = round(amt * int(pos.qty), 2)
+                        self.portfolio.cash += cash
+                        if (pos.stop_price or 0) > 0:
+                            pos.stop_price = round(max(0.01, pos.stop_price - amt), 2)
+                        if (pos.target_price or 0) > 0:
+                            pos.target_price = round(max(0.01, pos.target_price - amt), 2)
+                        if (pos.peak_price or 0) > 0:
+                            pos.peak_price = round(max(0.01, pos.peak_price - amt), 2)
+                        pos.ca_applied = list(pos.ca_applied or []) + [key]
+                    de.amendment(pos, before, "DIVIDEND_EX_DATE", now, portfolio=self.portfolio,
+                                 details={"key": key, "amount_per_share": amt, "credited": cash})
+                    body = {
+                        "ts": now.isoformat(), "action": "DIVIDEND_CREDITED", "ticker": ticker,
+                        "key": key, "ex_date": ex, "amount_per_share": amt, "qty": int(pos.qty),
+                        "credited": cash, "subject": div.get("subject", ""),
+                        "stop": [before.get("stop"), pos.stop_price],
+                        "target": [before.get("target"), pos.target_price],
+                        "why": (f"{ticker}: {div.get('subject', 'dividend')} (ex-date {ex}) - "
+                                f"Rs {amt:,.2f} a share x {int(pos.qty)} = Rs {cash:,.2f} credited to "
+                                f"cash; stop, target and trail lowered by Rs {amt:,.2f} so the "
+                                "ex-dividend drop is not read as a loss. Nothing was sold (row S27)."),
+                    }
+                    self.portfolio.decision_journal.append(body)
+                    lines.append(body)
+            except Exception as e:                  # noqa: BLE001
+                log.exception("dividend apply failed for %s: %s", ticker, e)
+        return lines
 
     @staticmethod
     def _ca_quote(quotes, ticker, now):

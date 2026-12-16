@@ -136,6 +136,73 @@ def parse_subject(subject: str) -> dict:
     return {"kind": "other", "ratio": None, "detail": detail}
 
 
+# Row S27 part 1 (EXR-12, owner "OK"; the owner's S7 rule: the company's own
+# announcement decides). A cash dividend is not a share action: holders get
+# cash, the price drops by about the dividend on the ex-date. The amount that
+# follows each "dividend" word, in rupees per share ("Rs 10", "Rs.4.50",
+# "Re.0.75", "Rs 10/-"); a row naming several (final + special) is their sum.
+# A dividend with no rupee amount (an old "50%" row, "Nil") is not parsed -
+# never a guessed number.
+_DIV_AMOUNT = re.compile(r"dividend\s*(?:-|:)?\s*(?:of\s*)?(?:rs|re|inr)\.?\s*(\d+(?:\.\d+)?)")
+
+
+def parse_dividend(subject: str) -> Optional[float]:
+    """NSE subject text -> rupees per share of cash dividend, or None."""
+    s = re.sub(r"\s+", " ", str(subject or "")).strip().lower()
+    if "dividend" not in s:
+        return None
+    total = 0.0
+    for m in _DIV_AMOUNT.finditer(s):
+        v = _f(m.group(1))
+        if v is None or not math.isfinite(v) or v <= 0:
+            continue
+        total += v
+    return round(total, 4) if total > 0 else None
+
+
+def dividend_key(div: dict) -> str:
+    return f"DIV|{div['symbol']}|{div['ex_date']}"
+
+
+def parse_dividends(rows) -> list:
+    """Raw CA rows -> [{symbol, ex_date, amount, subject, source}], one per
+    symbol|ex_date. The same subject from two sources counts once; distinct
+    subjects on the same ex-date (an interim and a special row) are added."""
+    seen: dict = {}
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        subj = re.sub(r"\s+", " ", str(r.get("subject") or "")).strip()
+        ex = iso_date(r.get("exDate") or r.get("ex_date"))
+        sym = str(r.get("symbol") or "").strip().upper()
+        amt = parse_dividend(subj)
+        if not subj or not ex or not sym or amt is None:
+            continue
+        seen.setdefault((sym, ex), {})[subj.lower()] = (amt, subj, str(r.get("source") or ""))
+    out = []
+    for (sym, ex), subs in seen.items():
+        out.append({"symbol": sym, "ex_date": ex,
+                    "amount": round(sum(a for a, _, _ in subs.values()), 4),
+                    "subject": " + ".join(s for _, s, _ in subs.values()),
+                    "source": ",".join(sorted({src for _, _, src in subs.values() if src}))})
+    return sorted(out, key=lambda d: (d["ex_date"], d["symbol"]))
+
+
+def dividends_for_many(symbols) -> dict:
+    """{SYMBOL: dividends} from the daily NSE fetch (the store) and this
+    process's own fetch; ONE store read. The committed file is not read: its
+    index keeps only share actions."""
+    syms = sorted({bare(s) for s in symbols or [] if s})
+    if not syms:
+        return {}
+    stored: dict = {}
+    for r in store_rows(syms):
+        if isinstance(r, dict):
+            stored.setdefault(str(r.get("symbol") or "").strip().upper(), []).append(r)
+    return {sym: [d for d in parse_dividends(stored.get(sym, []) + remembered_rows(sym))
+                  if d["symbol"] == sym] for sym in syms}
+
+
 def iso_date(s) -> Optional[str]:
     """'06-Oct-2026' / '2026-10-06' / '06-10-2026' → '2026-10-06'; None otherwise."""
     s = str(s or "").strip()
