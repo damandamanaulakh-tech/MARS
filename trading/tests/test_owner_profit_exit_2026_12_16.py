@@ -151,6 +151,47 @@ def test_each_sale_records_its_category(eng, monkeypatch):
     assert _order(eng)["sold"][0]["category"] == "nifty200_momentum"
 
 
+def _many(n):
+    return {f"W{i:02d}.NS": 0.06 for i in range(n)}
+
+
+def test_a_mass_sale_saves_the_book_every_ten_sales(eng, monkeypatch):
+    """S52 map critic (16 Dec): a sale of many holdings never rides on one save
+    that could cross the 16 MiB document limit - the book and the order's
+    record are saved after every 10 sales."""
+    _book(eng, monkeypatch, _many(23))
+    seen = []
+    real = eng.portfolio.save
+
+    def save():
+        seen.append((len([t for t in eng.portfolio.trades if t.reason == REASON]),
+                     len((_order(eng).get("sold") or []))))
+        return real()
+    monkeypatch.setattr(eng.portfolio, "save", save)
+    eng.refresh()
+    assert len([t for t in eng.portfolio.trades if t.reason == REASON]) == 23
+    assert (10, 10) in seen and (20, 20) in seen       # checkpoints carry the record
+    assert _order(eng)["state"] == "done"
+
+
+def test_a_refused_checkpoint_save_stops_the_selling_for_this_check(eng, monkeypatch):
+    _book(eng, monkeypatch, _many(23))
+    real = eng.portfolio.save
+    monkeypatch.setattr(eng.portfolio, "save", lambda: False)      # the database refuses
+    eng.refresh()
+    assert len([t for t in eng.portfolio.trades if t.reason == REASON]) == 10
+    rec = _order(eng)
+    assert rec["state"] == "waiting" and len(rec["waiting"]) == 13
+    line = _acts(eng, "OWNER_PROFIT_EXIT")[-1]
+    assert line["paused_for_save"] is True and "refused a save" in line["why"]
+    # the next check, with saves landing again, sells the rest
+    monkeypatch.setattr(eng.portfolio, "save", real)
+    _wire(monkeypatch, eng, {t: _clean() for t in rec["waiting"]}, {t: 106.0 for t in rec["waiting"]})
+    eng.refresh()
+    assert len([t for t in eng.portfolio.trades if t.reason == REASON]) == 23
+    assert _order(eng)["state"] == "done"
+
+
 def test_a_booking_refusal_waits_for_the_next_check(eng, monkeypatch):
     _book(eng, monkeypatch, {"UP6.NS": 0.06})
     real = eng._close

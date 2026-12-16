@@ -43,6 +43,11 @@ OWNER_PROFIT_EXIT = {
     "min_gain": 0.05,
     "valid_until": "2026-12-17",            # IST date; after it the order lapses
     "reason": "OWNER_EXIT_5PCT",
+    # The book is saved after every this many sales, and a save the database
+    # refuses stops the selling for that check (the rest wait for the next
+    # one): a mass sale never rides on one save that could cross the 16 MiB
+    # document limit (S52 map critic, 16 Dec).
+    "save_every": 10,
 }
 
 # Owner order 2026-10-21 (the BLSE split): one ex-date adjustment at a time
@@ -6466,6 +6471,7 @@ class TradingEngine:
             # 16 Dec: a holding sold meanwhile and bought back is another one)
             held_at = dict(rec.get("held_at") or {})
             waiting, below, dropped_now = [], 0, []
+            save_held = False                   # a checkpoint save was refused this check
 
             def _ident(p):
                 return p.entry_date.isoformat() if getattr(p, "entry_date", None) else ""
@@ -6493,6 +6499,10 @@ class TradingEngine:
                     if seen is not None and entry > 0 and seen / entry - 1 < order["min_gain"]:
                         below += 1
                         continue
+                if save_held:
+                    waiting.append(ticker)      # a save was refused: nothing more is sold this check
+                    held_at[ticker] = _ident(pos)
+                    continue
                 if not price or price <= 0 or not qe.executable(prices, ticker, clock):
                     waiting.append(ticker)      # no tradeable price: looked at again next check
                     held_at[ticker] = _ident(pos)
@@ -6534,6 +6544,15 @@ class TradingEngine:
                 done_list.append({"ticker": ticker, "price": round(float(price), 4),
                                   "entry": round(entry, 4), "gain_pct": round(gain * 100, 2),
                                   "category": _cbo.category_of(pos), "at": clock.isoformat()})
+                if len(sold) % order["save_every"] == 0:
+                    # checkpoint: the sales so far and the order's record, saved
+                    # together; a restart after it reruns the order on the rest
+                    rec["sold"] = list(done_list)
+                    rec["waiting"] = [t for t in (rec.get("waiting") or []) if t not in sold]
+                    orders[order["id"]] = dict(rec)
+                    self.portfolio.owner_orders = orders
+                    if self.portfolio.save() is not True:
+                        save_held = True
             dropped.extend(dropped_now)
             rec.update(state="done" if not waiting else "waiting", sold=done_list,
                        waiting=waiting, failed=failed, dropped=dropped,
@@ -6552,6 +6571,7 @@ class TradingEngine:
                     "sold": [x for x in done_list if x["ticker"] in sold],
                     "waiting": waiting, "failed": failed, "dropped": dropped_now,
                     "below_threshold": below if first else None,
+                    "paused_for_save": save_held,
                     "why": (f"Your one-time order of 16 Dec: sell every holding up "
                             f"{order['min_gain']:.0%} or more from its buy price. Sold "
                             f"{len(sold)} at their live prices"
@@ -6563,6 +6583,8 @@ class TradingEngine:
                             + (f"; {len(dropped_now)} no longer part of it (see 'dropped')"
                                if dropped_now else "")
                             + (f"; {len(failed)} could not be sold (see 'failed')" if failed else "")
+                            + ("; selling stopped for this check because the database refused a "
+                               "save - the rest wait for the next check" if save_held else "")
                             + ". No rule changed.")})
         except Exception:                               # noqa: BLE001
             log.exception("owner one-time profit exit failed")

@@ -26,6 +26,11 @@ A session cannot reach the live book, so the order is a one-time step in the exi
   its last stored mark. A holding below 5% then is not part of the order, even if it rises later.
   Only a holding with no price and no mark waits with its gain unknown (judged by its first
   tradeable price).
+- **Saved every 10 sales:** the book and the order's record are saved after every 10 sales, so a
+  mass sale never rides on one save that could cross the 16 MiB document limit (the S52 size map's
+  critic: each sale adds about 80 KB of closed-trade evidence until it is archived). If the database
+  refuses one of these saves, nothing more is sold at that check; the rest wait for the next check
+  (journal `paused_for_save`). A restart after a checkpoint reruns the order on the holdings left.
 - **Held back:** a holding up 5% or more with no tradeable price at that check, or one the booking
   check or a split/bonus hold refuses, is retried at the next checks while it is still up 5% or
   more. One holding's fault never stops the rest (listed as failed).
@@ -67,13 +72,14 @@ below, and a holding that rose later is not sold; a price that exists but is not
 closing price) is never sold on; a booking refusal waits; one holding's fault never stops the order;
 the order lapses after 17 Dec; which holdings the order covers is settled at the order (by any price or the stored mark);
 the daily loss halt still counts the holdings the order sold (both halt settings); an order that
-never ran says so when it lapses; the record rides the book both ways, including the saved database
+never ran says so when it lapses; a mass sale saves the book every 10 sales, and a refused save
+stops the selling for that check and the rest are sold at the next; the record rides the book both ways, including the saved database
 document built by the real save; a waiting holding that falls below 5%, that another check sells,
 or that was sold and bought back meanwhile is named as no longer part of the order; the phone names
 the order and its sales; measured Kelly leaves it out and the trade check names it as your order,
 keeping its notes on the price the sale used.
 
-Mutation check: 31 guards switched off one at a time, each caught by a failing test.
+Mutation check: 35 guards switched off one at a time, each caught by a failing test.
 
 ## Independent review (16 Dec)
 
