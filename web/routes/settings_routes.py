@@ -409,6 +409,38 @@ INTRADAY_SWITCH_STATES = ("on", "off", "already_on", "already_off",
                           "on_not_saved", "off_not_saved", "bad_request")
 
 
+def _norm_setting(v):
+    """A stored value as the database hands it back (tuples come back as lists)."""
+    if isinstance(v, (list, tuple)):
+        return [_norm_setting(x) for x in v]
+    if isinstance(v, dict):
+        return {str(k): _norm_setting(x) for k, x in v.items()}
+    return v
+
+
+def _settings_stored(overrides: dict, doc_id: str = "default") -> bool:
+    """Row S44 (owner "OK"): write the keys and report True only when the
+    database hands every one of them back. A run with no database configured
+    at all (dev, tests) has nothing to confirm and reports True, exactly as
+    before; on the live app a database that is down, refuses the write or
+    hands back a different value reports False, and the screen says the change
+    holds for this run only."""
+    if not overrides:
+        return True
+    try:
+        if not db.mongo_expected():
+            db.save_settings(dict(overrides), doc_id=doc_id)
+            return True
+        if not db.is_connected():
+            return False
+        db.save_settings(dict(overrides), doc_id=doc_id)
+        stored = db.load_settings(doc_id=doc_id)
+    except Exception as e:                       # noqa: BLE001
+        log.warning("settings save not confirmed: %s", e)
+        return False
+    return all(_norm_setting(stored.get(k)) == _norm_setting(v) for k, v in overrides.items())
+
+
 def _setting_confirmed(key: str, value) -> bool:
     """Write ONE settings key and report True only when the database hands
     the same value back. db.save_settings swallows its own failure (and does
@@ -520,13 +552,15 @@ def _reset_body():
     cleared["preset_overrides"] = {}
     # Re-apply mode preset (mode stays — only AM07 / risk params reset)
     cfg.apply_mode_preset()
-    # Push the new defaults into Mongo (so persistence reflects the reset)
-    db.save_settings({**cleared, "mode": getattr(cfg, "mode", "swing")})
+    # Push the new defaults into Mongo (so persistence reflects the reset);
+    # row S44: read back, and say so when it did not land
+    stored = _settings_stored({**cleared, "mode": getattr(cfg, "mode", "swing")})
     p = state.portfolio()
     if p.sync_capital(cfg):
         p.save()
     state.reload_config()
-    return RedirectResponse("/settings?saved=reset", status_code=303)
+    return RedirectResponse("/settings?saved=" + ("reset" if stored else "reset_unsaved"),
+                            status_code=303)
 
 
 @router.post("/settings")
@@ -718,8 +752,8 @@ def _settings_save_body(form):
     # Re-apply mode preset (overwrites stops/targets per the chosen mode)
     cfg.apply_mode_preset()
 
-    # Mirror to Mongo if connected; falls back to in-memory only when offline
-    db.save_settings(overrides)
+    # Mirror to Mongo; row S44: read back, and say so when it did not land
+    stored = _settings_stored(overrides)
 
     # Owner order 2026-07-30: a Starting Capital change really moves the
     # book's cash (delta, journaled CAPITAL_ADJUST) — no more silent no-op.
@@ -729,4 +763,4 @@ def _settings_save_body(form):
 
     # Rebuild engine with the new config
     state.reload_config()
-    return RedirectResponse("/settings?saved=ok", status_code=303)
+    return RedirectResponse("/settings?saved=" + ("ok" if stored else "unsaved"), status_code=303)

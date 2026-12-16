@@ -19,6 +19,10 @@
 
 {% if saved == 'ok' %}
 <div class="mb-6 px-4 py-3 border border-emerald-200 bg-emerald-50 text-emerald-800 text-sm">✓ Saved.{% if db_status.connected %} Persisted to MongoDB.{% else %} (In-memory only — set MONGO_URL to persist.){% endif %} <a href="/den#algo-settings" class="underline">Back to MARS Den</a></div>
+{% elif saved == 'unsaved' or saved == 'reset_unsaved' %}
+<div class="mb-6 px-4 py-3 border border-red-200 bg-red-50 text-red-800 text-sm"><!-- settings_unsaved_marker -->
+  ⚠ {% if saved == 'reset_unsaved' %}The reset to factory defaults{% else %}Your change{% endif %} is <strong>in use now but NOT stored</strong>: the database is down or did not hand the values back. It holds until the next restart, then the stored values come back. Save again once the database is back (the Dashboard's database line shows it). <a href="/den#algo-settings" class="underline">Back to MARS Den</a>
+</div>
 {% elif saved == 'busy' %}
 <div class="mb-6 px-4 py-3 border border-amber-200 bg-amber-50 text-amber-900 text-sm"><!-- settings_busy_marker -->
   ⏳ A scan is running right now, so <strong>nothing was saved</strong> — changing settings while the engine is mid-scan could leave it on the wrong stops or targets. Save again in a few minutes.

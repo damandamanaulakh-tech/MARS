@@ -98,15 +98,23 @@ def load_doc() -> dict:
     return _merge_doc(stored)
 
 
-def _store(doc: dict) -> None:
+def _store(doc: dict) -> bool:
+    """Row S44: returns True only when the database hands the targets back (a
+    dev run with no database configured has nothing to confirm)."""
     LAST["targets"] = dict(doc.get("targets") or {})
     LAST["assumptions"] = dict(doc.get("assumptions") or {})
     try:
         db.save_settings({"targets": LAST["targets"],
                           "assumptions": LAST["assumptions"],
                           "ts": datetime.utcnow().isoformat()}, doc_id=DOC_ID)
+        if not db.mongo_expected():
+            return True
+        if not db.is_connected():
+            return False
+        return db.load_settings(doc_id=DOC_ID).get("targets") == LAST["targets"]
     except Exception:
         log.exception("valuation doc save failed (in-memory copy kept)")
+        return False
 
 
 def normalise_symbol(raw: str) -> str:
@@ -165,7 +173,8 @@ def save_target(entry: dict, assumptions: dict) -> tuple[bool, str]:
     doc["targets"] = targets
     if assumptions:
         doc["assumptions"] = {**doc["assumptions"], **assumptions}
-    _store(doc)
+    if not _store(doc):
+        return True, "memory"                    # row S44: not stored
     return True, ""
 
 

@@ -1515,7 +1515,7 @@ def count_pre_mars(collection: str) -> int:
 
 # ---------- settings overrides ----------
 
-def save_settings(overrides: dict[str, Any], doc_id: str = "default") -> None:
+def save_settings(overrides: dict[str, Any], doc_id: str = "default") -> bool:
     """MERGE the given keys into the settings doc — never replace it.
 
     REVIEW FIX (PR #68): this was replace_one, so any PARTIAL writer
@@ -1526,16 +1526,21 @@ def save_settings(overrides: dict[str, Any], doc_id: str = "default") -> None:
     the owner's choices. Latent for every override since the beginning —
     the custom-universe list just made it visible. $set merges instead.
     """
+    # Row S44: returns whether the database acknowledged the write (False
+    # offline or on a refusal). A True is not a read-back - a screen that
+    # says "saved" reads the value back (settings_routes._settings_stored).
     if not _CONNECTED or _DB is None:
-        return
+        return False
     try:
-        _DB.settings.update_one(
+        r = _DB.settings.update_one(
             {"_id": doc_id},
             {"$set": dict(overrides)},
             upsert=True,
         )
+        return bool(getattr(r, "acknowledged", True))
     except Exception as e:
         log.warning("Mongo save_settings failed: %s", e)
+        return False
 
 
 def unset_settings_keys(keys: list, doc_id: str = "default") -> None:

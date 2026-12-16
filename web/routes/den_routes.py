@@ -1695,11 +1695,13 @@ async def den_valuation_save(request: Request):
     if not ok:
         return RedirectResponse(f"/den?val=invalid&val_err={quote(err)}#valuation",
                                 status_code=303)
+    stored = err != "memory"                      # row S44
     try:
         await run_in_threadpool(vv.ensure_sector_depth, entry["asof"])
     except Exception:
         log.exception("den: sector backfill after a valuation save failed")
-    return RedirectResponse("/den?val=saved#valuation", status_code=303)
+    return RedirectResponse("/den?val=" + ("saved" if stored else "memory") + "#valuation",
+                            status_code=303)
 
 
 VP_NOTES = {
@@ -1753,8 +1755,9 @@ async def den_assumptions_save(request: Request):
     if errors:
         return RedirectResponse(f"/den?fa=invalid&fa_err={quote('; '.join(errors)[:400])}#formulas",
                                 status_code=303)
-    cv.save_assumptions(values)
-    return RedirectResponse("/den?fa=saved#formulas", status_code=303)
+    stored = cv.save_assumptions(values)
+    return RedirectResponse("/den?fa=" + ("saved" if stored else "memory") + "#formulas",
+                            status_code=303)
 
 
 @router.post("/den/valuation/assumptions/clear")

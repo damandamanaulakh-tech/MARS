@@ -513,9 +513,16 @@ def save_assumptions(values: dict) -> bool:
     LAST_ASSUMPTIONS.clear()
     LAST_ASSUMPTIONS.update(clean)
     try:
+        # Row S44: True only when the database hands the draft back (a dev run
+        # with no database configured has nothing to confirm)
         db.save_settings({"values": clean, "ts": datetime.utcnow().isoformat(),
                           "version": ASM.VERSION}, doc_id=ASSUMPTIONS_DOC_ID)
-        return True
+        if not db.mongo_expected():
+            return True
+        if not db.is_connected():
+            return False
+        back = db.load_settings(doc_id=ASSUMPTIONS_DOC_ID).get("values")
+        return isinstance(back, dict) and back == clean
     except Exception:                                   # noqa: BLE001
         log.exception("valuation chain: assumption draft save failed (in-memory copy kept)")
         return False
