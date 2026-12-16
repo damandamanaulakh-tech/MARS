@@ -120,8 +120,10 @@ one-page record, every number checked against the code, is
    "i want to take risk on 200 DMA"):** a correction (Nifty below its
    200-day average) no longer blocks buying by itself. Still standing:
    panic blocks, the breadth gate, the score floor, the stop, the
-   kill switch, and the crash cash-reserve ladder (20% correction / 40%
-   panic). The Settings toggle restores the brake.
+   drawdown ladder, and the crash cash-reserve ladder (20% correction /
+   40% panic). The Settings toggle restores the brake. The daily -2% kill
+   switch is OFF at your order (row S10, 16 Dec 2026): a day's loss sells
+   nothing and stops no buy; Settings 'Daily Kill Switch On' restores it.
 4. **The green light inside corrections (new):** if the fear index (India
    VIX) falls back to 75% of its panic peak, the app starts buying again
    early — the only correction tactic that beat holding cash in 10 real

@@ -424,6 +424,15 @@ class Config:
 
     # --- Portfolio risk ---
     daily_loss_halt_pct: float = -0.02        # -2% of equity -> kill switch
+    # OWNER ORDER (row S10, part 1; answers of 1-3 Dec 2026): "2% for book
+    # sell is not a rule anymore ... not for whole book ever" and "New buy
+    # will not stop: remove this rule too, as well as the whole sell".
+    # False = the daily -2% rule never latches: it sells nothing and stops no
+    # buy. The default stays True because tests, the committed replays and
+    # every study read the default; the live app gets False once, at start-up,
+    # from web/state._migrate_daily_kill_off (a stored setting the owner can
+    # switch back). The drawdown ladder is a separate rule and is unchanged.
+    daily_kill_switch_enabled: bool = True
     # OWNER ORDER 2026-10-21 ("Halt only the category that lost"): the daily
     # consecutive-loss halt (max(2, ceil(10% of the day's book)) losing
     # strategy exits) is judged per CATEGORY — two losing momentum exits

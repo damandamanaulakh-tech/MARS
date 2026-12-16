@@ -92,7 +92,7 @@ so no slot is skipped (2026-10-04). 15:35 only marks prices.
 
 | Rail | V1.3 value |
 |---|---|
-| Daily loss stop (kill switch) | −2% of equity in one day: no new buys, and every holding with a live price is sold. It resets the next day |
+| Daily loss stop (kill switch) | −2% of equity in one day: no new buys, and every holding with a live price is sold. It resets the next day. **Switched OFF on the live app at the owner's order (row S10 part 1, 16 Dec 2026)** by a one-time stored setting; the number and the code default are unchanged |
 | Drawdown ladder (from peak) | −5% → new trades 75% size · −8% → no new trades · −10% → cut half · −15% → mostly cash · −20% → close everything. Each level cuts once |
 | Total risk at stop | At most 25% of equity, each held position counted at its own stop |
 | Danger layer | On. 12 calibration-verified tripwires watch held names: 1 fire tightens the stop (never tighter than the position's own stop width at entry — the category's stop, or its wider ATR stop), 2 or more sell half |

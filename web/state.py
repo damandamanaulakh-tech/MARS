@@ -806,6 +806,83 @@ def _migrate_ocean_reserve(cfg, p) -> bool:
     return True
 
 
+DAILY_KILL_OFF_MARKER = "daily_kill_off_2026_12_16"
+
+
+def _migrate_daily_kill_off(cfg, p) -> bool:
+    """OWNER ORDER, row S10 part 1 (answers of 1-3 Dec 2026, built 16 Dec):
+    "2% for book sell is not a rule anymore ... not for whole book ever" and
+    "New buy will not stop: remove this rule too, as well as the whole sell".
+
+    ONE TIME: the first boot of this build that has its database switches the
+    daily -2% rule off (cfg.daily_kill_switch_enabled = False): a day's loss
+    no longer sells the book and no longer stops new buys. After that the
+    marker is stored and the owner's own Settings edit governs; no later boot
+    touches it.
+
+    Nothing else changes: the -2% number, the drawdown ladder, stops,
+    targets, sizes and every buy rule stay as they are, and the Config default
+    stays True (tests, the committed replays and every study read it).
+
+    Written and READ BACK before the marker is stored. With the live
+    database down, or not handing the value back, the order still holds for
+    THIS RUN (off in memory) but nothing is stored and no marker is written,
+    so the next boot tries again. A run with no database configured (dev,
+    tests, replays) is untouched. Returns True only when this call switched
+    the rule off AND stored it."""
+    from datetime import datetime as _dt
+
+    def _off_for_this_run(why: str) -> bool:
+        cfg.daily_kill_switch_enabled = False
+        p.risk_day_killed = False         # a latch from earlier today means nothing now
+        log.warning("daily kill switch OFF (owner order, row S10) holds for "
+                    "this run only - %s; retried at the next boot", why)
+        return False
+    if not db.is_connected():
+        if db.mongo_expected():
+            return _off_for_this_run("the database is down")
+        return False
+    # Strict read (review, 16 Dec): a failed read must not look like "no
+    # marker" and overwrite a later choice of the owner's.
+    try:
+        done = db.load_settings_strict(doc_id="migrations").get(DAILY_KILL_OFF_MARKER)
+    except Exception:
+        return _off_for_this_run("its marker could not be read")
+    if done:
+        # Review 16 Dec (critic): after the marker the STORED value governs,
+        # read strictly. A failed start-up settings read leaves the code
+        # default (ON) in the config, so the rule stays on only when the store
+        # says True outright; a failed read or a missing key keeps it off.
+        try:
+            stored = db.load_settings_strict().get("daily_kill_switch_enabled")
+        except Exception:
+            stored = None
+        if stored is not True:
+            cfg.daily_kill_switch_enabled = False
+        return False
+    was = bool(getattr(cfg, "daily_kill_switch_enabled", True))
+    db.save_settings({"daily_kill_switch_enabled": False})
+    if db.load_settings().get("daily_kill_switch_enabled") is not False:
+        return _off_for_this_run("the database did not confirm the write")
+    cfg.daily_kill_switch_enabled = False
+    p.risk_day_killed = False             # a latch from earlier today means nothing now
+    db.save_settings({DAILY_KILL_OFF_MARKER: True}, doc_id="migrations")
+    if not was:
+        return False                      # already off
+    p.decision_journal.append({
+        "ts": _dt.utcnow().isoformat(),
+        "action": "DAILY_KILL_SWITCH_OFF",
+        "from": True, "to": False, "settings_saved": True,
+        "source": "owner order (row S10, part 1), applied once at start-up",
+        "why": ("Your order: the -2% daily rule is no longer a rule. A day's "
+                "loss no longer sells the whole book and no longer stops new "
+                "buys. The drawdown ladder, stops, targets and sizes are "
+                "unchanged. The setting 'Daily Kill Switch On' in Settings "
+                "can switch it back; this start-up step does not run again."),
+    })
+    return True
+
+
 BOOK_TRUE_UP_MARKER = "book_true_up_2026_12_01"
 BOOK_TRUE_UP_SELECTION = "book_true_up_2026_12_01_selection"
 BOOK_TRUE_UP_REFUSED = "book_true_up_2026_12_01_refused"
@@ -1427,6 +1504,14 @@ def _bootstrap() -> None:
             _PORTFOLIO.save()
     except Exception:
         log.exception("Ocean reserve order not applied")
+
+    # OWNER ORDER (row S10 part 1): the daily -2% rule is switched off once, on
+    # the first boot with the database - no whole-book sale, no buy stop.
+    try:
+        if _migrate_daily_kill_off(_CFG, _PORTFOLIO):
+            _PORTFOLIO.save()
+    except Exception:
+        log.exception("daily kill switch order not applied")
 
     # Owner order 2026-07-30: cash follows starting_capital (delta, journaled).
     if _PORTFOLIO.sync_capital(_CFG):
