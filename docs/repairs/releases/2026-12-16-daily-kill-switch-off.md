@@ -38,6 +38,19 @@ Upheld and fixed, each with a test:
 - **A test that never reached the exit-pass guard** (the day-loss check releases the latch first when
   every holding has a mark): a new test makes the marks incomplete so the latch reaches the sale block.
 
+Critic (fixed): after the marker the stored value is read strictly, so a restart whose first settings
+read fails no longer runs with the code default (ON); the rule stays on only when the store says True.
+The daily journal line, the Den and the Risk page now say it is the -2% rule that sells nothing, and that
+the drawdown ladder still applies.
+
+## Known limit, put to the owner
+
+The OLD drawdown ladder is unchanged by part 1: from the saved peak, -10% cuts half the book, -15% cuts
+80% and -20% sells every quoted holding (DRAWDOWN_LADDER). The owner's S10 answers replace it with
+10% / 20% sells from the day's high taken from green holdings (part 2, waiting on two answers). Until
+then a deep fall from the peak can still sell most or all of the book. The owner is asked whether to
+hold the -15% and -20% rungs off now.
+
 ## Unchanged
 
 The -2% number, the drawdown ladder (-5/-8/-10/-15/-20 from the peak), stops, targets, trails,
@@ -50,7 +63,7 @@ sizes, every buy rule, the per-category loss halt and the owner's own buttons.
   as KILL_SWITCH, off: kept); a real losing day measured by the exit check latches only when on;
   a latch stored earlier today is not restored after a restart; the day-roll line; a latch the
   day-loss check never reaches still sells nothing.
-- Mutation: 23 of 23 guards caught.
+- Mutation: 25 of 25 guards caught.
 - `trading/tests/test_daily_kill_off_scan_2026_12_16.py` (2): a latched day blocks every entry when
   on and refuses no buy for the kill switch when off.
 - `web/tests/test_daily_kill_off_startup_2026_12_16.py` (11): once and never again; only that field

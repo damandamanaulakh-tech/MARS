@@ -215,3 +215,33 @@ def test_why_no_buy_does_not_say_tripped_while_the_rule_is_off():
     cfg.daily_kill_switch_enabled = False
     off = why_no_buy.card(book, cfg, today)
     assert not any("Kill switch tripped" in x for x in off.get("book", []))
+
+
+def test_after_the_marker_a_failed_settings_read_keeps_the_rule_off(monkeypatch):
+    """Critic, 16 Dec: a restart whose first settings read fails keeps the code
+    default (ON) in the config; the step must not leave it there. Only a store
+    that says True outright (the owner switched it back) keeps the rule on."""
+    st = _boot_store(monkeypatch)
+    st.docs["migrations"] = {state.DAILY_KILL_OFF_MARKER: True}
+    cfg = Config()                                   # default ON, as after a failed read
+    book = Portfolio.fresh(cfg)
+    st.docs["default"] = {"daily_kill_switch_enabled": False}
+    assert state._migrate_daily_kill_off(cfg, book) is False
+    assert cfg.daily_kill_switch_enabled is False
+    cfg.daily_kill_switch_enabled = True
+    st.docs["default"] = {}                          # key missing
+    state._migrate_daily_kill_off(cfg, book)
+    assert cfg.daily_kill_switch_enabled is False
+    cfg.daily_kill_switch_enabled = True
+    st.docs["default"] = {"daily_kill_switch_enabled": True}   # the owner switched it back
+    state._migrate_daily_kill_off(cfg, book)
+    assert cfg.daily_kill_switch_enabled is True
+    real_strict = db.load_settings_strict
+    def strict(doc_id="default"):
+        if doc_id == "default":
+            raise RuntimeError("settings read timed out")
+        return real_strict(doc_id)
+    monkeypatch.setattr(db, "load_settings_strict", strict)
+    state._migrate_daily_kill_off(cfg, book)         # a failed read: off for the run
+    assert cfg.daily_kill_switch_enabled is False
+    assert book.decision_journal == []

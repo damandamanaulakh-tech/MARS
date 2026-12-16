@@ -849,6 +849,16 @@ def _migrate_daily_kill_off(cfg, p) -> bool:
     except Exception:
         return _off_for_this_run("its marker could not be read")
     if done:
+        # Review 16 Dec (critic): after the marker the STORED value governs,
+        # read strictly. A failed start-up settings read leaves the code
+        # default (ON) in the config, so the rule stays on only when the store
+        # says True outright; a failed read or a missing key keeps it off.
+        try:
+            stored = db.load_settings_strict().get("daily_kill_switch_enabled")
+        except Exception:
+            stored = None
+        if stored is not True:
+            cfg.daily_kill_switch_enabled = False
         return False
     was = bool(getattr(cfg, "daily_kill_switch_enabled", True))
     db.save_settings({"daily_kill_switch_enabled": False})

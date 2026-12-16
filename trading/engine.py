@@ -6538,8 +6538,9 @@ class TradingEngine:
                     + (f"Kill switch re-armed at "
                        f"{self.cfg.daily_loss_halt_pct * 100:.1f}% of that."
                        if kill_switch_enabled(self.cfg) else
-                       "The daily kill switch is OFF (your order): a loss "
-                       "today sells nothing and stops no buy.")),
+                       "The daily -2% kill switch is OFF (your order): it "
+                       "sells nothing and stops no buy today. The drawdown "
+                       "ladder and the per-category loss halt still apply.")),
         })
 
     def _owner_profit_exit(self, prices) -> list[str]:

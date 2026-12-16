@@ -6308,7 +6308,7 @@
     "source_severity": "HIGH",
     "source_status": "OWNER DECISION on row S10 (1-3 Dec 2026)",
     "updated_state": "LOCAL_TESTED",
-    "review_note": "Part 1 of row S10. Part 2 (ladder from the day's high, selling from green holdings) waits for the owner's two answers. Review 16 Dec (two lenses, a skeptic each, a critic): reset-to-defaults would switch the rule back on (RESET_KEEPS); the why-no-buy card named a dead latch (gated, latch cleared at start-up); marker read made strict; a test reached the exit-pass guard. Mutation 23 of 23.",
+    "review_note": "Part 1 of row S10. Part 2 (ladder from the day's high, selling from green holdings) waits for the owner's two answers. Review 16 Dec (two lenses, a skeptic each, a critic): reset-to-defaults would switch the rule back on (RESET_KEEPS); the why-no-buy card named a dead latch (gated, latch cleared at start-up); marker read made strict; a test reached the exit-pass guard. Critic: post-marker strict read of the stored value; wording names the -2% rule. Mutation 25 of 25. Known limit put to the owner: the old drawdown ladder (-15% cuts 80%, -20% sells all) is unchanged until part 2.",
     "draft_state": "BUILT",
     "proposed_fix": "Config.daily_kill_switch_enabled (default True) + risk.kill_switch_enabled gates check_kill_switch, can_open, the exit-pass KILL_SWITCH sale and the same-day restore; one-time start-up step state._migrate_daily_kill_off stores False with read-back, marker daily_kill_off_2026_12_16, journal DAILY_KILL_SWITCH_OFF; /healthz daily_kill_switch; Den, Risk page and Settings row say the state.",
     "effort": "S",
@@ -6322,7 +6322,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "Full local suite 5,098 passed before the review fixes; 21 new tests; 9 of 10 engine tests fail on the old code; mutation 23 of 23.",
+    "test_result": "Full local suite 5,098 passed before the review fixes; 21 new tests; 9 of 10 engine tests fail on the old code; mutation 25 of 25.",
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""
