@@ -112,6 +112,13 @@
   the price you sold at already shows it while the holding does not. Nothing was sold. The app applies it as
   soon as a live price shows it (that needs your Upstox login); then sell again.
 </div>
+{% elif error == 'split_due_today' %}
+<div class="bg-amber-50 border border-amber-300 text-amber-900 p-3 mb-4 text-sm" data-split-due-today="1">
+  Today is the split or bonus ex-date of <strong>{{ request.query_params.get('t') }}</strong>, and the app has
+  not applied it to the holding yet (before 09:15 it applies it at the open; if the journal shows
+  CORPORATE_ACTION_UNAPPLIED it could not). A quoted price may already be on the new share basis while the
+  holding is not, so nothing was sold. Sell again once it is applied, or type your own price.
+</div>
 {% elif error == 'split_old_price' %}
 <div class="bg-amber-50 border border-amber-300 text-amber-900 p-3 mb-4 text-sm" data-split-old-price="1">
   The split or bonus on <strong>{{ request.query_params.get('t') }}</strong> is applied, and the price you

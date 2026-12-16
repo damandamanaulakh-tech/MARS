@@ -131,7 +131,12 @@ def dashboard(request: Request):
     # already shows the action (that read as a false loss)
     from zoneinfo import ZoneInfo
     from trading.portfolio_marks import book_prices as _book_prices, valuation_price as _vp
-    shown = _book_prices(p, live_prices, datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat())
+    _today = datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()
+    try:        # row S23 (review): a split/bonus due today and not applied yet
+        _due = state.engine()._ca_due_not_applied(list(live_prices or {}), _today)
+    except Exception:                                   # noqa: BLE001
+        _due = set()
+    shown = _book_prices(p, live_prices, _today, due=_due)
     held_out = {t for t in tickers if t in live_prices and t not in shown}
     live_prices = shown
     prices = {pos.ticker: (_vp(pos) if pos.ticker in held_out

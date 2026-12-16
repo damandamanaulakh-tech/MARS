@@ -116,3 +116,19 @@ Two lenses (money path, records and screens), two skeptics per finding, a critic
   counted when they close later. Momentum's size cap reads that sample, so it can stay at the
   minimum ticket longer than the strategy's record alone would say. Left as every owner sale until
   the owner decides.
+
+## Deployment
+
+PR #262 was squash-merged on 16 Dec 2026 at 11:33 IST, between two exit checks, on the owner's
+"No button its for now one time from back end" (the order is for today).
+- Before the merge, at 11:33 IST: all twelve CI checks were green on 180aba7; the 11:30 exit check
+  had saved at 11:31:57 IST, `write_error` None, pending exports 0; the 09:20 rotation had finished
+  5 of 5 segments.
+- Main and deployed revision: 60ccd3558180157e61a7d91a9f6fe00b2b008495.
+- `/healthz` at 11:34:53 IST: `build_commit` 60ccd35, book save confirmed 11:34:40 IST (the start-up
+  checkpoint, which carries the armed order), `write_error` None, pending exports 0, saved book
+  13.42 MiB of 16.
+- Runtime proof still owed (a session cannot read the live journal): OWNER_ORDER_ARMED at start-up,
+  then OWNER_PROFIT_EXIT and the SELL lines (reason OWNER_EXIT_5PCT) at the 12:00 IST exit check, on
+  the owner's Closed Trades and journal.
+

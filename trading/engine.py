@@ -2097,10 +2097,11 @@ class TradingEngine:
         prices = routed_fetch_quotes(tickers, upstox_client=self.broker)
         prices = qe.select(prices, lambda t, value: t in self.portfolio.positions and pm.positive_price(value) is not None)
         ca_emptied = False
+        ca_held: dict = {}
         if prices:
             # row S20: the price check sees these exact quotes before the stop
             # sweep, the marks and the kill switch read them
-            self._absorb_corporate_actions("refresh_quotes", prices, asked=tickers)
+            ca_held = self._absorb_corporate_actions("refresh_quotes", prices, asked=tickers) or {}
             # every quote was on the other basis than its holding: not an outage
             ca_emptied = not prices
         if not prices:
@@ -2294,6 +2295,13 @@ class TradingEngine:
                 # >= ~17.7% above entry "showed" a -15% trail breach and was
                 # closed at entry, erasing the recorded gain. No quote = no
                 # exit decision for that name, journaled once per day.
+                if ticker in ca_held:
+                    # S23 review: a quote that arrived and was held out on
+                    # purpose (split/bonus basis, CORPORATE_ACTION_PRICE_HELD)
+                    # is not an outage - no "reconnect Upstox" line or alert
+                    de.journal_exit(self.portfolio, de.exit_decision(pos, prices, now, session=not marking_only),
+                                    "held", f"corporate_action_price_held:{ca_held[ticker]}")
+                    continue
                 no_quote_held.append(ticker)
                 de.journal_exit(self.portfolio, de.exit_decision(pos, prices, now, session=not marking_only), "held", "quote_unavailable_or_non_executable")
                 today_key = now.date().isoformat()
@@ -6356,14 +6364,20 @@ class TradingEngine:
         if not quotes:
             return dropped
         today = _ca._ist_date(now).isoformat()
+        due = self._ca_due_not_applied(list(quotes.keys()), today)
         for ticker in list(quotes.keys()):
             pos = self.portfolio.positions.get(ticker)
-            if pos is None or not getattr(pos, "ca_pending", None):
+            if pos is None:
                 continue
             px = pm.positive_price(quotes.get(ticker))
             if px is None:
                 continue
-            why = _ca.price_conflict(pos, px, today)
+            if ticker in due:
+                why = "due_at_open"
+            elif not getattr(pos, "ca_pending", None):
+                continue
+            else:
+                why = _ca.price_conflict(pos, px, today)
             if not why:
                 continue
             quotes.pop(ticker, None)
@@ -6371,7 +6385,10 @@ class TradingEngine:
             if isinstance(ev, dict):
                 ev.pop(ticker, None)
             dropped[ticker] = why
+            # once a day per name AND reason (S23 review): a pre-open
+            # due_at_open line must not hide a different hold later that day
             if not any(e.get("action") == "CORPORATE_ACTION_PRICE_HELD" and e.get("ticker") == ticker
+                       and e.get("reason") == why
                        and str(e.get("ts", "")).startswith(now.date().isoformat())
                        for e in self.portfolio.decision_journal[-300:]):
                 self.portfolio.decision_journal.append({
@@ -6384,9 +6401,55 @@ class TradingEngine:
                              f"split/bonus applied on the company's ratio (no trade on the new basis seen "
                              f"yet) - not used for any exit, mark or check until one is (row S21).")
                             if why == "unproven" else
+                            ((f"{ticker}: today is its split/bonus ex-date and the app applies it at the "
+                              f"open - until then the price {px:,.2f} may already be on the new share "
+                              f"basis while the holding is not, so it is not used for any exit, mark, "
+                              f"kill switch or equity point (row S23).")
+                             if self._market_state(now) == "pre_open" else
+                             (f"{ticker}: today is its split/bonus ex-date and the app has NOT applied it "
+                              f"to the holding (see CORPORATE_ACTION_UNAPPLIED or an error line) - the "
+                              f"price {px:,.2f} may already be on the new share basis while the holding is "
+                              f"not, so it is not used for any exit, mark, kill switch or equity point "
+                              f"today (row S23); settle the action by hand, or sell at a price you type."))
+                            if why == "due_at_open" else
                             (f"{ticker}: the price {px:,.2f} is from before today's split/bonus "
                              f"restatement - not used for any exit, mark or check (row S20)."))})
         return dropped
+
+    def _ca_due_not_applied(self, tickers, today: str) -> set:
+        """Row S23 (EXR-06, owner "OK": do not judge a holding on a price taken
+        while its split/bonus is due but not applied). Held names with a
+        split/bonus/consolidation whose ex-date is TODAY that the holding has
+        not absorbed (not applied, no open record): before 09:15 the adjuster
+        waits for the open, and a ratio the price cannot decide (a 1:2 or 1:3
+        bonus) has no record yet - the pre-open price may already be on the
+        new basis while the quantity is not. Reproduced on eaa8f37: a 1:2
+        bonus marked at its pre-open price at 09:10 latched the kill switch
+        and the 09:30 check sold the whole book as KILL_SWITCH. Never raises
+        (no rows = nothing held)."""
+        from . import corporate_actions as _ca
+        held = [(t, self.portfolio.positions.get(t)) for t in tickers or []]
+        held = [(t, p) for t, p in held if p is not None]
+        if not held:
+            return set()
+        try:
+            rows = self._ca_rows_cached([t for t, _ in held])
+        except Exception:                           # noqa: BLE001
+            return set()
+        due = set()
+        for t, pos in held:
+            entry = _ca._ist_date(pos.entry_date).isoformat() if getattr(pos, "entry_date", None) else ""
+            seen = set(str(k) for k in (getattr(pos, "ca_applied", None) or [])) | set(
+                (getattr(pos, "ca_pending", None) or {}).keys())
+            for ca in rows.get(_ca.bare(t), []) or []:
+                kind = str(ca.get("kind", "")).split("+")[0]
+                ratio = ca.get("ratio")
+                if (kind in _ca.APPLIED_KINDS and ratio and float(ratio) != 1.0
+                        and str(ca.get("ex_date") or "") == today and entry < today
+                        and _ca.ca_key(ca) not in seen):
+                    due.add(t)
+                    break
+        return due
 
     def _sticky_regime_brake(self, how: str) -> bool:
         """AUDIT FIX C7, extended by XR-050: the last KNOWN regime is sticky.
@@ -6818,7 +6881,14 @@ class TradingEngine:
                     if len(missing) > len(asked):
                         log.warning("stop watch: %d held name(s) lack the judged session's bar; "
                                     "fetched %d this pass", len(missing), len(asked))
+            # S23 review (critic): on a held stock's split/bonus ex-date, before
+            # the action is applied, the stored close may already be adjusted
+            # while the stop is not - no "stop overdue" flag from it
+            from . import corporate_actions as _ca
+            due = self._ca_due_not_applied([t for t, _, _ in judged], _ca._ist_date(utc_now).isoformat())
             for ticker, pos, xcfg in judged:
+                if ticker in due:
+                    continue
                 try:
                     late = sw.overdue(pos, frames.get(ticker), utc_now, xcfg)
                 except Exception:

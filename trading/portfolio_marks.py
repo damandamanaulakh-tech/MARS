@@ -143,7 +143,7 @@ def collect(portfolio, quotes, history, fallback, now):
     return result
 
 
-def book_prices(portfolio, prices, today_iso: str):
+def book_prices(portfolio, prices, today_iso: str, due=None):
     """A copy of `prices` without any held name's price on the other basis than
     its holding (price_conflict) - for the screens that value the book (review
     of 15 Dec, round 2: the dashboard and Positions showed a split that is
@@ -156,6 +156,10 @@ def book_prices(portfolio, prices, today_iso: str):
     drop = set()
     for t, pos in list(getattr(portfolio, "positions", {}).items()):
         if t in prices and getattr(pos, "ca_pending", None) and price_conflict(pos, prices.get(t), today_iso):
+            drop.add(t)
+        elif t in prices and due and t in due:
+            # row S23 (review): its split/bonus is due today and not applied to
+            # the holding yet - a quote may already be on the new basis
             drop.add(t)
     if not drop:
         return prices

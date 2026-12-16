@@ -268,7 +268,12 @@ def positions_view(
     # already shows the action (a false loss, a false 'stop met')
     from trading import corporate_actions as _ca
     from trading.portfolio_marks import book_prices as _book_prices
-    prices = _book_prices(p, prices, _ca._ist_date(datetime.utcnow()).isoformat())
+    _today = _ca._ist_date(datetime.utcnow()).isoformat()
+    try:        # row S23 (review): a split/bonus due today and not applied yet
+        _due = state.engine()._ca_due_not_applied(list(prices or {}), _today)
+    except Exception:                                   # noqa: BLE001
+        _due = set()
+    prices = _book_prices(p, prices, _today, due=_due)
 
     # F4: latest journaled current_score per ticker (from HOLD entries) so we
     # can flag positions decaying toward the score-decay exit floor — each
@@ -1075,7 +1080,9 @@ def _sell_one(ticker: str, typed: str, shown: str = ""):
                 # which side the price is on decides the message (review of
                 # 15 Dec): it shows an action not applied yet, or it is still
                 # on the old basis of one already applied
-                err = "split_waiting" if held_out.get(ticker, "pending") == "pending" else "split_old_price"
+                held_why = held_out.get(ticker, "pending")
+                err = ("split_due_today" if held_why == "due_at_open"          # row S23
+                       else "split_waiting" if held_why == "pending" else "split_old_price")
                 return RedirectResponse(f"/positions?error={err}&t={quote(ticker)}", status_code=303)
         px = prices.get(ticker)
         if px and px > 0 and live and (not isinstance(prices, qe.QuoteBatch) or qe.executable(prices, ticker, live_only=True)):
@@ -1119,7 +1126,7 @@ def _sell_one(ticker: str, typed: str, shown: str = ""):
         return RedirectResponse(f"/positions?error=already_sold&t={quote(ticker)}", status_code=303)
     if outcome == "no_fresh_price":
         return RedirectResponse(f"/positions?error=price_too_old&t={quote(ticker)}", status_code=303)
-    if outcome in ("split_waiting", "split_old_price"):
+    if outcome in ("split_waiting", "split_old_price", "split_due_today"):
         return RedirectResponse(f"/positions?error={outcome}&t={quote(ticker)}", status_code=303)
     if outcome == "left_open":
         return RedirectResponse(f"/positions?error=not_sold&t={quote(ticker)}&why={why[:60]}", status_code=303)
@@ -1171,7 +1178,10 @@ def _owner_sell_many(p, eng, tickers, reason, put_owner_gate):
             left_open.append(f"{t}: market closed before it was reached")
             continue
         if t in held_for_split:
-            if held_out.get(t, "pending") == "pending":
+            if held_out.get(t) == "due_at_open":        # row S23
+                left_open.append(f"{t}: split/bonus due today is not applied to the holding yet - a quoted "
+                                 f"price may already be on the new share basis; left open")
+            elif held_out.get(t, "pending") == "pending":
                 left_open.append(f"{t}: split/bonus not settled yet - the price shows it, the holding does not; left open")
             else:
                 left_open.append(f"{t}: split/bonus applied - the price is still on the old share basis; left open")
