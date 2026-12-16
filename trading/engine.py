@@ -5966,10 +5966,28 @@ class TradingEngine:
             picks: List[dict] = []
             blocked: list[str] = []
             from . import danger
-            for c in candidates[:free * 2]:      # bounded work per scan
-                df = hist_map.get(c.ticker)
+            work = candidates[:free * 2]         # bounded work per scan
+            # Row S41 (XR-057, owner "Block with label"): the sector-contagion
+            # and index-overlay tripwires the held book gets, from the same
+            # builder over the scan's own history; a candidate whose readings
+            # cannot be built is blocked and named.
+            ext_map = None
+            if danger.PANEL_FED:
                 try:
-                    fired = danger.evaluate_stock(df)
+                    ext_map = danger.externals_for([c.ticker for c in work], history, now)
+                except Exception:               # noqa: BLE001
+                    ext_map = None
+            for c in work:
+                df = hist_map.get(c.ticker)
+                ext = (ext_map or {}).get(c.ticker) if danger.PANEL_FED else None
+                if danger.PANEL_FED and ext is None:
+                    de.put(catalog[c.ticker], "ocean_danger_panels", None,
+                           "sector and index readings for the panel-fed tripwires", passed=False)
+                    blocked.append(f"{c.ticker}:danger panels unavailable (the sector and index "
+                                   "readings could not be built - blocked, not assumed safe)")
+                    continue
+                try:
+                    fired = danger.evaluate_stock(df, ext=ext)
                 except Exception:
                     fired = ["danger_unverifiable"]
                 with de.capture(catalog[c.ticker]):
