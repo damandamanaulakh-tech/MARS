@@ -5986,8 +5986,16 @@ class TradingEngine:
                     blocked.append(f"{c.ticker}:danger panels unavailable (the sector and index "
                                    "readings could not be built - blocked, not assumed safe)")
                     continue
+                # Review of S41: the candidate's record carries the panel
+                # readings' own context and every tripwire's verdict, the way
+                # the held book's danger record does, so an accepted pick whose
+                # sector or index check abstained says so instead of reading
+                # as a plain "passed".
+                if ext is not None:
+                    catalog[c.ticker]["external_context"] = de.clean(getattr(ext, "context", {}))
                 try:
-                    fired = danger.evaluate_stock(df, ext=ext)
+                    with de.capture(catalog[c.ticker]):
+                        fired = danger.evaluate_stock(df, ext=ext)
                 except Exception:
                     fired = ["danger_unverifiable"]
                 with de.capture(catalog[c.ticker]):

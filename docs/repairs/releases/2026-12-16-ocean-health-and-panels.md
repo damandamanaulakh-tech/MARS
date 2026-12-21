@@ -29,12 +29,41 @@ rail, the ticket and the slots.
 
 ## Expected effect
 
-Fewer Ocean buys: a dip candidate now also needs the sector and index readings to be clean and
-buildable, and fundamentals from one year with no missing number.
+- S40: fewer Ocean buys of companies whose health numbers are missing or come from different years.
+- S41, as the independent review measured it on 21 Dec (each point reproduced): it changes **no live
+  buy decision today**.
+  - The panel builder hands back a reading for every candidate, even when nothing could be built, so
+    the "danger panels unavailable" block fires only if the builder itself crashes. A candidate whose
+    sector or index check cannot run is still bought, now with each check's reason in its record.
+  - The sector-contagion tripwire (T12W_0094) can judge a stock only when its industry peers are
+    verified; with the committed identity seed that is 0 of the 191 panel names, and it is never true
+    for a name outside the sector map, which is most of the 1,205-name scan list.
+  - The index-overlay tripwire (T12W_0095) needs the stock's own support broken (close at or below
+    its prior 20-session low), and the reclaim rail R3 refuses exactly those candidates, so it can
+    never block a candidate R3 would pass: on the committed 12-year panel, 0 of 1,316 Ocean-depth
+    stock-days that pass R3 have support broken.
+  - From 1 Jan 2027 both readings abstain for every candidate until NSE's 2027 holiday list is in the
+    app (`intraday_bars.VERIFIED_CALENDAR_YEARS`).
+  - Where a peer reading does exist, T12W_0094 fired on 51 of 1,310 such stock-days (3.9%).
+- Whether a candidate with no buildable reading should be **blocked** (the owner's "Block with label",
+  which in practice would stop nearly every Ocean buy) or **bought with the abstention recorded** is put
+  to the owner; this record is updated with the answer.
 
 ## Tests
 
-`trading/tests/test_ocean_health_and_panels_2026_12_16.py` (9; 7 fail on the old code): a healthy
-company passes; a missing number fails (debt, equity, cash flow); the same year is used both ways; no
-common year fails; the newest common year is judged; a candidate without readings is blocked and
-named; the panel-fed tripwires see the candidate's readings and a fire blocks the buy. Mutation: 7 of 7.
+`trading/tests/test_ocean_health_and_panels_2026_12_16.py` (10): a healthy company passes; a missing
+number fails (debt, equity, cash flow); the same year is used both ways; no common year fails; the
+newest common year is judged; a candidate without readings is blocked and named; the panel-fed
+tripwires see the candidate's readings and a fire blocks the buy; and (review fix) with the real panel
+builder and the real tripwire check, an accepted pick's record carries all twelve tripwire verdicts
+and the readings' context, so an abstaining sector or index check is recorded as abstaining. The last
+test fails on the pre-review code. Mutation: 7 of 7 before the review fix.
+
+## Review (21 Dec)
+
+One independent reviewer, three findings, each reproduced by the reviewer and confirmed in the code:
+(1) the block on unbuildable readings is unreachable in production (above; owner decision);
+(2) T12W_0095 cannot veto a candidate R3 passes (above; text corrected, no code change);
+(3) the accepted pick's record called the danger veto "passed" without the two abstentions: fixed,
+`evaluate_stock` now runs inside the candidate's record and the readings' context is attached, the
+way the held book's danger record does.

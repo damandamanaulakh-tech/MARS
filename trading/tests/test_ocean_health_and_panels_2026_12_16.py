@@ -113,3 +113,24 @@ def test_the_newest_common_year_is_the_one_judged(monkeypatch):
           {"2025-03-31": 100.0, "2026-03-31": 100.0}, {"2025-03-31": 5.0, "2026-03-31": 5.0})
     ok, why = ocean.survival_check("ABC.NS")
     assert ok and "2026-03-31" in why[-1]
+
+
+def test_an_accepted_picks_record_names_each_tripwire_and_why_a_panel_abstained(tmp_path, monkeypatch):
+    """Review of S41 (finding 3): the real panel builder and the real tripwire
+    check run on a dip candidate. The accepted pick's decision record must
+    carry each panel-fed tripwire's own verdict and the readings' context, so
+    a sector or index check that abstained is recorded as abstaining, never
+    as a plain "passed" danger veto."""
+    e = _ocean_engine(tmp_path, monkeypatch)
+    picks = e._ocean_picks(None, {"UPP.NS": _frame()}, ["UPP.NS"], NOW)
+    assert [p["ticker"] for p in picks] == ["UPP.NS"]
+    gates = picks[0]["decision"]["gates"]
+    for tid in danger.VERIFIED:                       # all twelve, each with its own state
+        assert "danger:" + tid in gates, tid
+    for tid in ("T12W_0094", "T12W_0095"):
+        g = gates["danger:" + tid]
+        assert g["state"] in ("passed", "failed", "unavailable")
+        if g["state"] == "unavailable":               # an abstention names its reason
+            assert g["reason"]
+    ctx = picks[0]["decision"].get("external_context")
+    assert isinstance(ctx, dict) and "peer_reason" in ctx and "index_reason" in ctx
