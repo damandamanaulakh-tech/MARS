@@ -77,3 +77,13 @@ sizes, every buy rule, the per-category loss halt and the owner's own buttons.
 
 `/healthz` `daily_kill_switch` reads **false** after the deploy (readable from a session). The
 journal line `DAILY_KILL_SWITCH_OFF` (owner's login).
+
+## Deployment
+
+Merged as PR #264 (squash `baf05a91fc05a200db5a2c39116e857e5ceb0bf7`) on 21 Dec 2026 at 15:42 IST, after all 12 CI checks passed and with live
+health clean (last save 15:37 IST, write_error None, pending exports 0, no rotation running, after the 15:35
+marks job). Live at 15:43 IST: `/healthz` `build_commit` `baf05a91fc05a200db5a2c39116e857e5ceb0bf7`, `daily_kill_switch` false, book save
+confirmed 15:43:30 IST, write_error None, pending exports 0, saved book 11.07 MiB of 16.
+
+Runtime proof still owed: the start-up journal line `DAILY_KILL_SWITCH_OFF` (owner's Journal CSV) and, on the
+next day the book closes 2% or more down, no `KILL_SWITCH` sale and no `kill_switch_active` refusal.
