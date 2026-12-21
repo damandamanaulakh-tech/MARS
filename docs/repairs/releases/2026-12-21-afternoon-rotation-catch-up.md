@@ -57,4 +57,7 @@ apart; an unfinished morning still comes first; the slot keeps and resumes its o
 morning's alone); the slot stamps itself owed even on a busy lock; a catch-up does not stamp and a complete
 afternoon never re-runs; the catch-up re-runs only the unfinished segments (real rotation); `/healthz` shows
 the afternoon rotation. Existing tests: the 14:30 source pin now reads the slot label (stricter: it pins the
-default "14:30"); two tests that run the 14:30 job start from an empty rotation record.
+default "14:30"); two tests that run the 14:30 job start from an empty rotation record; the bounded
+rotation-history test makes its distinct rotations with a non-slot label (same-day 14:30 runs now resume one
+record) and pins that three same-day 14:30 runs leave one entry. Mutation check: 17 of 17 guards caught (one
+duplicate guard removed first).
