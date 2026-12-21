@@ -1,4 +1,4 @@
-"""Rows S40 (XR-056) and S41 (XR-057), owner "OK" / "Block with label".
+"""Rows S40 (XR-056) and S41 (XR-057), owner "OK" / "Buy and record why" (21 Dec).
 
 S40: Ocean's company-health check divided one year's debt by another year's
 equity (each series took its own newest date), and a missing number (NaN)
@@ -7,8 +7,9 @@ come from one common year and a missing number fails, named.
 
 S41: Ocean's danger veto on a dip candidate ran only the price tripwires; the
 sector-contagion and index-overlay tripwires the held book gets were skipped.
-Now they run from the same builder over the scan's history; a candidate whose
-readings cannot be built is blocked and named, never assumed safe.
+Now they run from the same builder over the scan's history and a fire blocks
+the buy. Owner 21 Dec, "Buy and record why": when a check cannot run, the
+candidate is judged on the checks that did run and the buy reason names it.
 """
 from __future__ import annotations
 
@@ -83,13 +84,32 @@ def _ocean_engine(tmp_path, monkeypatch):
     return e
 
 
-def test_a_candidate_whose_panels_cannot_be_built_is_blocked_and_named(tmp_path, monkeypatch):
+@pytest.mark.parametrize("builder", ["returns_none", "raises"])
+def test_a_candidate_whose_panels_cannot_be_built_is_bought_and_the_reason_named(tmp_path, monkeypatch, builder):
+    """Owner 21 Dec, "Buy and record why" (replaces "Block with label", which
+    the review showed would stop nearly every Ocean buy): with no readings the
+    candidate is judged on the price tripwires that did run, bought, and its
+    buy reason names both panel checks as not run."""
+    e = _ocean_engine(tmp_path, monkeypatch)
+    if builder == "raises":
+        def boom(*a, **k):
+            raise RuntimeError("builder down")
+        monkeypatch.setattr(danger, "externals_for", boom)
+    else:
+        monkeypatch.setattr(danger, "externals_for", lambda *a, **k: None)
+    picks = e._ocean_picks(None, {"UPP.NS": _frame()}, ["UPP.NS"], NOW)
+    assert [p["ticker"] for p in picks] == ["UPP.NS"]
+    why = picks[0]["reasoning"]
+    assert "sector check not run (External panel unavailable)" in why
+    assert "index check not run (External panel unavailable)" in why
+    assert not [j for j in e.portfolio.decision_journal if j.get("action") == "OCEAN_STOCK_BLOCKED"]
+
+
+def test_a_price_tripwire_still_blocks_when_the_panels_are_missing(tmp_path, monkeypatch):
     e = _ocean_engine(tmp_path, monkeypatch)
     monkeypatch.setattr(danger, "externals_for", lambda *a, **k: None)
-    picks = e._ocean_picks(None, {"UPP.NS": _frame()}, ["UPP.NS"], NOW)
-    assert picks == []
-    line = [j for j in e.portfolio.decision_journal if j.get("action") == "OCEAN_STOCK_BLOCKED"][-1]
-    assert "danger panels unavailable" in line["why"]
+    monkeypatch.setattr(danger, "evaluate_stock", lambda df, ext=None: ["T12W_0091"])
+    assert e._ocean_picks(None, {"UPP.NS": _frame()}, ["UPP.NS"], NOW) == []
 
 
 def test_the_panel_fed_tripwires_see_the_candidates_readings(tmp_path, monkeypatch):
@@ -134,3 +154,30 @@ def test_an_accepted_picks_record_names_each_tripwire_and_why_a_panel_abstained(
             assert g["reason"]
     ctx = picks[0]["decision"].get("external_context")
     assert isinstance(ctx, dict) and "peer_reason" in ctx and "index_reason" in ctx
+    # "Buy and record why": an abstaining check is named in the buy reason,
+    # with the builder's own reason; a check that ran is not.
+    why = picks[0]["reasoning"]
+    for tid, what in (("T12W_0094", "sector check"), ("T12W_0095", "index check")):
+        g = gates["danger:" + tid]
+        if g["state"] == "unavailable":
+            assert f"{what} not run ({g['reason']})" in why
+        else:
+            assert f"{what} not run" not in why
+
+
+def test_a_check_that_ran_and_stayed_quiet_is_not_reported_as_not_run(tmp_path, monkeypatch):
+    """The sector check ran and did not fire; the index check had no reading.
+    Only the index check is named as not run."""
+    from trading import decision_evidence as de
+    e = _ocean_engine(tmp_path, monkeypatch)
+    monkeypatch.setattr(danger, "externals_for", lambda tickers, history, now: {"UPP.NS": object()})
+
+    def evaluate(df, ext=None):
+        de.record("danger:T12W_0094", False, True, state="failed", reason="peers judged")
+        de.record("danger:T12W_0095", None, True, state="unavailable", reason="missing_exact_index_window")
+        return []
+    monkeypatch.setattr(danger, "evaluate_stock", evaluate)
+    picks = e._ocean_picks(None, {"UPP.NS": _frame()}, ["UPP.NS"], NOW)
+    why = picks[0]["reasoning"]
+    assert "index check not run (missing_exact_index_window)" in why
+    assert "sector check not run" not in why

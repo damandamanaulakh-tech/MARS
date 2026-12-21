@@ -1,7 +1,8 @@
 # XR-056 + XR-057 — rows S40 + S41: Ocean's company-health check and danger veto
 
-Owner on the MARS Upgrade Table: S40 "OK"; S41 "Block with label". On 16 Dec the owner asked for the
-critical S rows within the weekly quota. Ocean holds a 5% pool (Rs 25 L) and up to 14 slots.
+Owner on the MARS Upgrade Table: S40 "OK"; S41 "Block with label", replaced on 21 Dec by "Buy and
+record why" after the review below. On 16 Dec the owner asked for the critical S rows within the weekly
+quota. Ocean holds a 5% pool (Rs 25 L) and up to 14 slots.
 
 ## Faults
 
@@ -18,9 +19,14 @@ critical S rows within the weekly quota. Ocean holds a 5% pool (Rs 25 L) and up 
 - S40: the newest year for which all three series exist is judged; no common year, or a missing
   number in that year, fails and is named.
 - S41: `engine._ocean_picks` builds the readings with `danger.externals_for` over the scan's own
-  history (the builder the held book uses) and passes each candidate's to `evaluate_stock`. A
-  candidate whose readings cannot be built is blocked and named in `OCEAN_STOCK_BLOCKED` ("danger
-  panels unavailable"), never assumed safe.
+  history (the builder the held book uses) and passes each candidate's to `evaluate_stock`, inside the
+  candidate's decision record, with the readings' context attached. A sector or index fire blocks the
+  dip buy like any other tripwire.
+- Owner, 21 Dec, "Buy and record why": when the sector check (T12W_0094) or the index check (T12W_0095)
+  cannot run - no verified peers, no exact index window, or the builder failing - the candidate is
+  judged on the checks that did run. If bought, its buy reason (the BUY journal line and the position)
+  ends with, for example, "; sector check not run (unverified_identity_or_no_calibrated_peers); index
+  check not run (missing_exact_index_window)". A check that ran and stayed quiet is not named.
 
 ## Unchanged
 
@@ -45,24 +51,26 @@ rail, the ticket and the slots.
   - From 1 Jan 2027 both readings abstain for every candidate until NSE's 2027 holiday list is in the
     app (`intraday_bars.VERIFIED_CALENDAR_YEARS`).
   - Where a peer reading does exist, T12W_0094 fired on 51 of 1,310 such stock-days (3.9%).
-- Whether a candidate with no buildable reading should be **blocked** (the owner's "Block with label",
-  which in practice would stop nearly every Ocean buy) or **bought with the abstention recorded** is put
-  to the owner; this record is updated with the answer.
+- The owner chose "Buy and record why" on 21 Dec over blocking, which in practice would have stopped
+  nearly every Ocean buy. So S41's live effect is: a sector or index fire blocks the buy where the
+  reading exists, and every Ocean buy says which of the two checks did not run and why.
 
 ## Tests
 
-`trading/tests/test_ocean_health_and_panels_2026_12_16.py` (10): a healthy company passes; a missing
+`trading/tests/test_ocean_health_and_panels_2026_12_16.py` (13): a healthy company passes; a missing
 number fails (debt, equity, cash flow); the same year is used both ways; no common year fails; the
-newest common year is judged; a candidate without readings is blocked and named; the panel-fed
-tripwires see the candidate's readings and a fire blocks the buy; and (review fix) with the real panel
-builder and the real tripwire check, an accepted pick's record carries all twelve tripwire verdicts
-and the readings' context, so an abstaining sector or index check is recorded as abstaining. The last
-test fails on the pre-review code. Mutation: 7 of 7 before the review fix.
+newest common year is judged; the panel-fed tripwires see the candidate's readings and a fire blocks
+the buy; with no readings (builder returning nothing, or raising) the candidate is bought and both
+checks are named as not run, and a price tripwire still blocks; with the real panel builder and the
+real tripwire check, an accepted pick's record carries all twelve tripwire verdicts and the readings'
+context, and its buy reason names each abstaining check with the builder's reason; a check that ran
+and stayed quiet is not named. The record test fails on the pre-review code. Mutation: 12 of 12.
 
 ## Review (21 Dec)
 
 One independent reviewer, three findings, each reproduced by the reviewer and confirmed in the code:
-(1) the block on unbuildable readings is unreachable in production (above; owner decision);
+(1) the block on unbuildable readings was unreachable in production, and following it literally
+would block nearly every Ocean buy: put to the owner, who chose "Buy and record why" (above);
 (2) T12W_0095 cannot veto a candidate R3 passes (above; text corrected, no code change);
 (3) the accepted pick's record called the danger veto "passed" without the two abstentions: fixed,
 `evaluate_stock` now runs inside the candidate's record and the readings' context is attached, the

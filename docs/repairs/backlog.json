@@ -918,7 +918,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "trading/tests/test_ocean_health_and_panels_2026_12_16.py (9; 7 fail on the old code); mutation 7 of 7.",
+    "test_result": "trading/tests/test_ocean_health_and_panels_2026_12_16.py (13); the record test fails on the pre-review code; mutation 12 of 12 (S40 health check 4, S41 panel checks and the owner's 21 Dec rule 8).",
     "deployment_revision": "",
     "source_sheet": "Flaws",
     "source_row": 37
@@ -938,7 +938,7 @@
     "effort": "S",
     "source_evidence": "trading/engine.py:2473 (danger.evaluate_stock(df) with no externals); trading/danger.py:137-147 (context error -> empty list = no fire; a rule error is skipped).",
     "source_origin": "Outside review, money path — re-checked 10-20",
-    "owner_decision": "Owner on the MARS Upgrade Table, row S41: \"Block with label\". 16 Dec: critical S rows within the weekly quota.",
+    "owner_decision": "Owner on the MARS Upgrade Table, row S41: \"Block with label\". 16 Dec: critical S rows within the weekly quota. 21 Dec, after the review measured that blocking would stop nearly every Ocean buy (the sector check could judge 0 of the 191 panel names live; the index check can never refuse a candidate the reclaim rail passes): \"Buy and record why\" - a candidate whose sector or index check cannot run is judged on the checks that did run, and its buy reason and record name the check and its reason.",
     "owner_note": null,
     "current_evidence": "docs/repairs/releases/2026-12-16-ocean-health-and-panels.md",
     "related_id": "XR-060",
@@ -946,7 +946,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "trading/tests/test_ocean_health_and_panels_2026_12_16.py (9; 7 fail on the old code); mutation 7 of 7.",
+    "test_result": "trading/tests/test_ocean_health_and_panels_2026_12_16.py (13); the record test fails on the pre-review code; mutation 12 of 12 (S40 health check 4, S41 panel checks and the owner's 21 Dec rule 8).",
     "deployment_revision": "",
     "source_sheet": "Flaws",
     "source_row": 38

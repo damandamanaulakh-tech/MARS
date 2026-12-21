@@ -5967,10 +5967,16 @@ class TradingEngine:
             blocked: list[str] = []
             from . import danger
             work = candidates[:free * 2]         # bounded work per scan
-            # Row S41 (XR-057, owner "Block with label"): the sector-contagion
-            # and index-overlay tripwires the held book gets, from the same
-            # builder over the scan's own history; a candidate whose readings
-            # cannot be built is blocked and named.
+            # Row S41 (XR-057): the sector-contagion and index-overlay
+            # tripwires the held book gets, from the same builder over the
+            # scan's own history; a fire blocks the dip buy like any other
+            # tripwire. Owner 21 Dec, "Buy and record why": when either check
+            # cannot run (no verified peers, no exact index window, a builder
+            # failure), the candidate is judged on the checks that did run and
+            # the abstention is written into its buy reason and its record.
+            # The review measured why blocking was not chosen: the sector
+            # check could judge 0 of the 191 panel names live, and the index
+            # check can never refuse a candidate the reclaim rail R3 passes.
             ext_map = None
             if danger.PANEL_FED:
                 try:
@@ -5980,12 +5986,6 @@ class TradingEngine:
             for c in work:
                 df = hist_map.get(c.ticker)
                 ext = (ext_map or {}).get(c.ticker) if danger.PANEL_FED else None
-                if danger.PANEL_FED and ext is None:
-                    de.put(catalog[c.ticker], "ocean_danger_panels", None,
-                           "sector and index readings for the panel-fed tripwires", passed=False)
-                    blocked.append(f"{c.ticker}:danger panels unavailable (the sector and index "
-                                   "readings could not be built - blocked, not assumed safe)")
-                    continue
                 # Review of S41: the candidate's record carries the panel
                 # readings' own context and every tripwire's verdict, the way
                 # the held book's danger record does, so an accepted pick whose
@@ -6005,6 +6005,12 @@ class TradingEngine:
                     blocked.append(f"{c.ticker}:{why_stk}")
                     continue
                 accepted.add(c.ticker)
+                not_run = []
+                if danger.PANEL_FED:
+                    for tid, what in (("T12W_0094", "sector check"), ("T12W_0095", "index check")):
+                        g = (catalog[c.ticker].get("gates") or {}).get("danger:" + tid) or {}
+                        if g.get("state") != "passed" and g.get("state") != "failed":
+                            not_run.append(f"{what} not run ({g.get('reason') or 'no reading'})")
                 picks.append({
                     "decision": catalog[c.ticker],
                     "ticker": c.ticker,
@@ -6017,6 +6023,7 @@ class TradingEngine:
                         f"weekly RSI {c.weekly_rsi:.1f}, "
                         f"climax vol {c.climax_volume_ratio:.1f}x; rails ok "
                         f"({why_mkt})"
+                        + ("; " + "; ".join(not_run) if not_run else "")
                     ),
                     "last_close": c.price,
                     "ocean": True,
