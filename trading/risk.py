@@ -29,10 +29,23 @@ class RiskState:
         return (current_equity - self.day_start_equity) / self.day_start_equity
 
     def check_kill_switch(self, current_equity: float) -> bool:
-        """Trip the kill switch if today's loss breaches threshold."""
+        """Trip the kill switch if today's loss breaches threshold.
+
+        With cfg.daily_kill_switch_enabled False (owner order, row S10 part 1)
+        the switch never latches and a latch already held is released, so it
+        neither sells the book nor stops a buy."""
+        if not kill_switch_enabled(self.cfg):
+            self.kill_switch = False
+            return False
         if self.daily_pnl_pct(current_equity) <= self.cfg.daily_loss_halt_pct:
             self.kill_switch = True
         return self.kill_switch
+
+
+def kill_switch_enabled(cfg) -> bool:
+    """Is the daily -2% rule switched on? (row S10 part 1). A config with no
+    such field keeps the old behaviour (on)."""
+    return bool(getattr(cfg, "daily_kill_switch_enabled", True))
 
 
 def min_trade_value(cfg: Config, target: float | None = None) -> float:
@@ -90,8 +103,9 @@ def can_open(
                   passed=valid_stop, role="sizing")
         if not valid_stop:
             return False, "invalid_proposed_stop", 0
-    de.record("kill_switch", risk.kill_switch, False, passed=not risk.kill_switch)
-    if risk.kill_switch:
+    _killed = bool(risk.kill_switch) and kill_switch_enabled(cfg)
+    de.record("kill_switch", _killed, False, passed=not _killed)
+    if _killed:
         return False, "kill_switch_active", 0
 
     # OWNER ORDER 2026-12-02 (row Z14): no open-positions ceiling any more;

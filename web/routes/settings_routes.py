@@ -103,7 +103,8 @@ EDITABLE_FIELDS = [
     ("trailing_stop_pct",       "Trailing Stop %",         "Risk",    "number", 0.5,  "From peak price (negative %)", True),
     ("score_decay_exit",        "Score Decay Exit",        "Risk",    "number", 1,    "Exit if score drops below this", False),
     ("max_hold_days",           "Max Hold (days)",         "Risk",    "number", 1,    "Safety cap on holding period", False),
-    ("daily_loss_halt_pct",     "Daily Loss Kill Switch %","Risk",    "number", 0.5,  "Negative %. If the book falls this much in one day, the engine (1) blocks new entries for the rest of the day AND (2) sells every open position that has a live quote at the next exit check in market hours; a name with no quote stays open", True),
+    ("daily_loss_halt_pct",     "Daily Loss Kill Switch %","Risk",    "number", 0.5,  "Negative %. If the book falls this much in one day, the engine (1) blocks new entries for the rest of the day AND (2) sells every open position that has a live quote at the next exit check in market hours; a name with no quote stays open. Applies only while 'Daily Kill Switch On' is 1", True),
+    ("daily_kill_switch_enabled", "Daily Kill Switch On (1/0)", "Risk", "number", 1, "YOUR ORDER (row S10): 0 = the daily loss rule is OFF - a day's loss sells nothing and stops no buy (the live setting since your order; the drawdown ladder, stops and targets are separate and unchanged). 1 = the old rule: at the % above the engine blocks new buys for the day and sells every holding with a live quote.", False),
     ("min_score_to_enter",      "Min Score to Enter",      "Strategy","number", 1,    "Entry floor for the category selected above. Momentum: applies to the momentum + quality blend. Intraday, short, swing, positional: applies to the AM07 composite on that category's own weights", False),
     ("ocean_enabled",           "Ocean Engine On (1/0)",   "Strategy","number", 1,    "1 = ON (default): Ocean dip buys run in every market regime, beside momentum, but only when all four safety rails pass (VIX knife, damage cluster, stock reclaim, danger veto). 0 = parked. Ocean picks skip the score floor, the momentum gate and the breadth gate", False),
     ("ocean_reserve_pct",       "Ocean Reserve %",         "Strategy","number", 0.5,  "OWNER ORDER 2026-12-02 ('Kept for Ocean dips', '25 lac yes'): this % of the book is held back for Ocean's dip buys only. No other segment may spend it; Ocean may use all of it in any market state (it replaces Ocean's 2% share). The market-state reserve (correction 20%, panic 40%) still binds every other segment. 0 = no Ocean reserve. Capped at 50%", True),
@@ -491,6 +492,13 @@ async def settings_reset_to_defaults(request: Request):
     return _under_mode_lock(_reset_body, busy_url="/settings?saved=busy")
 
 
+# Row S10 part 1 (review, 16 Dec): the owner retired the daily -2% rule ("not
+# for whole book ever"). Its code default stays ON only so tests and replays do
+# not move, so a factory reset must not bring a retired rule back: the reset
+# leaves this switch exactly as it is (the Settings box still changes it).
+RESET_KEEPS = frozenset({"daily_kill_switch_enabled"})
+
+
 def _reset_body():
     # Build a fresh Config to read defaults; copy over editable fields.
     from trading.config import Config as _Config
@@ -498,6 +506,8 @@ def _reset_body():
     cfg = state.cfg()
     cleared: dict = {}
     for name, *_ in EDITABLE_FIELDS:
+        if name in RESET_KEEPS:
+            continue
         if hasattr(defaults, name):
             val = getattr(defaults, name)
             setattr(cfg, name, val)

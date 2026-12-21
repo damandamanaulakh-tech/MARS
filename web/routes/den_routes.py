@@ -769,6 +769,7 @@ def _risk_block(cfg) -> dict:
         "danger_blind": blind["blind"], "danger_countable": blind["countable"],
         "danger_panel_fed": list(danger.PANEL_FED),
         "kill_switch_pct": _pct(getattr(cfg, "daily_loss_halt_pct", 0.0)),
+        "kill_switch_on": bool(getattr(cfg, "daily_kill_switch_enabled", True)),
         "ladder": [{"threshold_pct": _pct(t), "level": n, "mult": mult,
                     "action": a} for t, n, mult, a in risk_v2.DRAWDOWN_LEVELS],
         "reserve": [{"regime": k, "pct": _pct(v, 0)}

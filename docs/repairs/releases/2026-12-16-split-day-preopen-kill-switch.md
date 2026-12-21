@@ -97,3 +97,14 @@ sale messages; the known-limits text was backwards about unreadable rows; the re
 the scan route and no test ran scan(); the test count was wrong; a held price produced a false "no
 live quote, reconnect Upstox" phone alert (critic); the stop watch still flagged a false "stop
 overdue" from an adjusted stored close (critic). None moved money.
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#263 squash-merged 15:38 IST 16 Dec 2026 on the owner's order ("Move for s23"),
+after all 12 CI checks passed on 536651f and with live health clean (save confirmed 15:37:17 IST,
+write_error None, pending exports 0, after the close). Main = `94cc9f58b38db7cbd2645bf55659c19d2b845ae5`.
+Live 15:40 IST: `/healthz` `build_commit` = `94cc9f58b38db7cbd2645bf55659c19d2b845ae5`, book save confirmed 15:39:40 IST, write_error None,
+pending exports 0, saved book 12.13 MiB of 16.
+
+Runtime proof owed: the next held stock's split/bonus ex-date (a pre-open pass journals PRICE_HELD with
+reason `due_at_open`; no KILL_SWITCH latch from a pre-open price).

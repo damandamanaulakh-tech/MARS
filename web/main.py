@@ -289,6 +289,14 @@ def healthz() -> dict:
                                        True))
     except Exception:
         pass
+    # Row S10 part 1: is the daily -2% rule switched off? One boolean read
+    # from memory, own guard (probe path).
+    daily_kill_switch = None
+    try:
+        daily_kill_switch = bool(getattr(state.cfg(), "daily_kill_switch_enabled",
+                                         True))
+    except Exception:
+        pass
     # OWNER'S PENDING LIST 2026-12-01 (row P13): which build is live, readable
     # without a login. Render's own build variable; a value that is not a git
     # commit id prints null, never a guess. Own guard: this is the probe path.
@@ -303,6 +311,7 @@ def healthz() -> dict:
             "universe": universe, "scan_universe": scan_universe,
             "rotation": rotation,
             "intraday_buying": intraday_buying,
+            "daily_kill_switch": daily_kill_switch,
             "build_commit": build_commit,
             "memory": memory, "mongo": mongo,
             # audit M-3: structure only (key names / types / list lengths)
