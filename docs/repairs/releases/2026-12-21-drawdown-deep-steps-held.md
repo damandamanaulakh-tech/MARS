@@ -1,7 +1,8 @@
 # OWN-DDHOLD-01 — row S10 part 1b: the drawdown ladder's -15% and -20% sell steps held off
 
 Owner, 21 Dec 2026, answering "Also hold off the old ladder's -15% and -20% sell steps until S10 part 2?":
-**"Hold both steps off"**. Asked because the S10 part 1 review named the old ladder as the whole-book sale
+**"Hold both steps off"**; then "Keep the -10% step"; then "ship S10 part 1b after S10 once all 12 checks
+pass". Asked because the S10 part 1 review named the old ladder as the whole-book sale
 that remains once the daily -2% rule is off.
 
 ## The ladder before
@@ -45,8 +46,8 @@ New buys stay stopped from -8%, as before.
 
 ## Known limits
 
-- The -10% step still sells half the holdings. My question to the owner named only the -15% and -20% steps; the
-  -10% step is put to the owner separately.
+- The -10% step still sells half the holdings, once. My question to the owner named only the -15% and -20%
+  steps; asked separately, the owner answered "Keep the -10% step" (21 Dec).
 - If an unfinished -15% cut had taken over an unfinished -10% cut, the rest of the -10% cut is not sold either
   (it counts as done).
 
@@ -61,3 +62,5 @@ deep cut; a completed deep cut reads back as cut_half.
 changes; already off; no database configured; database down / not confirming; failed marker read; after the
 marker only a stored True brings the steps back; the real start-up runs it; reset keeps it; the Den row; /healthz,
 Den and Risk page.
+
+Full local suite: 5,130 passed, 0 failed (on top of S10 part 1). Mutation: 22 of 22.
