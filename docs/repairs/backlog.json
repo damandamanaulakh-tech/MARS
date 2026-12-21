@@ -1058,7 +1058,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "",
     "fix_commit": "",
-    "test_result": "web/tests/test_daily_topup_limit_2026_12_21.py (11); mutation 30 of 30 (with NEW-25); review 1 done; full suite and review 2 pending.",
+    "test_result": "web/tests/test_daily_topup_limit_2026_12_21.py (10); mutation 30 of 30 (with NEW-25); review 1 done; full suite and review 2 pending.",
     "deployment_revision": "",
     "source_sheet": "Flaws",
     "source_row": 42
