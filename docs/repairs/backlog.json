@@ -2514,7 +2514,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "",
     "fix_commit": "",
-    "test_result": "trading/tests/test_damage_future_date_2026_12_21.py; full suite and review pending.",
+    "test_result": "trading/tests/test_damage_future_date_2026_12_21.py (11, all fail on the old code); mutation 7 of 7; full suite and review pending.",
     "deployment_revision": "",
     "source_sheet": "Flaws",
     "source_row": 94

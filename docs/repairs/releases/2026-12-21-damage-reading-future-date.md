@@ -43,3 +43,4 @@ freshness case (fresh, the 5-day edge, stale, future, unreadable, empty); no rea
 reading is not refused while the UTC date is a day behind; Ocean R2 refuses a future reading with its own
 reason and the decision says why, while a calm reading of today passes and a stale one keeps its reason; the
 register ignores a future reading, says so with the date, and keeps the stale wording.
+All 11 fail on the code before this change. Mutation check: 7 of 7 guards caught.
