@@ -7043,6 +7043,13 @@ class TradingEngine:
                 if pos is None or pos.entry_date.isoformat() != entry:
                     pending["eligible"].pop(ticker)
                     pending["remaining_count"] = max(0, pending["remaining_count"] - 1)
+        if (pending and pending.get("level") in DEEP_SELL_STEPS and real_level is not None
+                and order.index(real_level) < order.index("cut_half")):
+            # Row S10 part 1b (review round 5): the book recovered above -10%
+            # while this -15%/-20% plan was open, so the -10% step has re-armed;
+            # its half for a later fall is owed afresh. Only read when the
+            # steps are held; with the steps on this key changes nothing.
+            pending["half_rearmed"] = True
 
         if deep_held and pending and pending.get("level") in DEEP_SELL_STEPS:
             # An unfinished -15%/-20% cut sells nothing beyond what the -10%
@@ -7060,7 +7067,11 @@ class TradingEngine:
             # that never finishes, so it is not kept.
             remaining = int(pending.get("remaining_count") or 0)
             half_owed, planned = pending.get("half_owed"), pending.get("planned_count")
-            if isinstance(half_owed, int) and isinstance(planned, int):
+            rearmed = bool(pending.get("half_rearmed"))
+            if remaining == 0:
+                owed = 0
+                basis = "the deeper cut's own count was already met"
+            elif isinstance(half_owed, int) and isinstance(planned, int):
                 owed = max(0, half_owed - max(0, planned - remaining))
                 basis = "stored with the plan"
             else:
@@ -7079,7 +7090,11 @@ class TradingEngine:
                         + (f"up to {owed} of the {len(still)} holding(s) it still covered "
                            "are sold (worst first) to finish the -10% step's half."
                            if owed else
-                           ("the -10% step's half is done." if basis == "stored with the plan"
+                           ("the -10% step's half is done"
+                            + ("; the book recovered above -10% while it was open, so a new fall "
+                               "is judged afresh." if rearmed else ".")
+                            if basis == "stored with the plan"
+                            else f"{basis}; nothing more is sold." if remaining == 0
                             else "this older cut stores no count of what the -10% step owed, "
                                  "so nothing more is sold and the -10% step counts as done."))
                         + " If the -15%/-20% steps are switched back on later, they start "
@@ -7094,9 +7109,21 @@ class TradingEngine:
                            "converted_from": pending.get("level")}
                 p.dd_cut_pending = pending
             else:
+                old_level = pending.get("level")
                 pending = {}
                 p.dd_cut_pending = {}
-                if order.index(done) < order.index("cut_half"):
+                if remaining == 0:
+                    # Its whole count already met (stops, the owner, its own
+                    # sales): it completes as it would with the steps on, so a
+                    # later switch-back does not cut that level again.
+                    done = p.dd_cut_level = old_level
+                elif rearmed:
+                    # Its -10% half is done, but the book recovered above -10%
+                    # while it was open: the -10% step stays re-armed and judges
+                    # a new fall afresh (as it does with the steps held from the
+                    # start).
+                    pass
+                elif order.index(done) < order.index("cut_half"):
                     done = p.dd_cut_level = "cut_half"
 
         cut = gov.forced_cut

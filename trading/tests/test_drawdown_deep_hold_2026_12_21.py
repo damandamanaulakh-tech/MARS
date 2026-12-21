@@ -235,3 +235,70 @@ def test_the_held_line_says_how_the_minus_10_half_was_counted(tmp_path):
     why = _held_lines(e2)[-1]["why"]
     assert "counts as done" in why and "half is done" not in why
     assert "start afresh on the holdings then" in why
+
+
+def test_a_deep_cut_whose_count_was_met_while_held_completes_at_its_own_level(tmp_path):
+    """Review round 5: stops met the -15% plan's whole count before a held
+    pass; it completes as mostly_cash, so switching back on does not cut that
+    level again."""
+    e = book(tmp_path, count=10, drawdown=.17, held=False)
+    assert run(e, quoted=[]) == []                       # plan of 8 begins, nothing sold
+    for t in [f"H{i}.NS" for i in range(8)]:
+        e.portfolio.positions.pop(t)                     # eight leave on their stops
+    set_dd(e.portfolio, .17)
+    e.cfg.drawdown_deep_steps_enabled = False
+    assert run(e) == [] and e.portfolio.dd_cut_level == "mostly_cash"
+    assert _held_lines(e)[-1]["basis"] == "the deeper cut's own count was already met"
+    e.cfg.drawdown_deep_steps_enabled = True
+    assert run(e) == [] and len(e.portfolio.positions) == 2
+
+
+def test_after_the_half_and_a_recovery_a_new_fall_gets_its_own_half_when_held(tmp_path):
+    """Review round 5: the -10% half was done, the book recovered above -10%
+    while a -15% plan was open, then fell again; held, the re-armed -10% step
+    cuts half of what is held (as with the steps held from the start)."""
+    e = book(tmp_path, count=10, drawdown=.11, held=False)
+    assert len(run(e)) == 5
+    set_dd(e.portfolio, .16)
+    assert run(e, quoted=[]) == []                       # -15% plan, half_owed 0
+    set_dd(e.portfolio, .09)
+    assert run(e, quoted=[]) == []                       # recovery above -10%
+    assert e.portfolio.dd_cut_pending.get("half_rearmed") is True
+    set_dd(e.portfolio, .12)
+    e.cfg.drawdown_deep_steps_enabled = False
+    assert len(run(e)) == 2 and len(e.portfolio.positions) == 3
+
+
+def test_a_gapped_cut_that_sold_its_half_then_recovered_leaves_the_minus_10_step_armed(tmp_path):
+    e = book(tmp_path, count=10, drawdown=.16, held=False)
+    assert len(run(e, quoted=list(e.portfolio.positions)[:5])) == 5     # 5 of a plan of 8
+    set_dd(e.portfolio, .09)
+    e.cfg.drawdown_deep_steps_enabled = False
+    assert run(e, quoted=[]) == []                       # converted at -9%: half done, re-armed
+    assert e.portfolio.dd_cut_level != "cut_half" and not e.portfolio.dd_cut_pending
+    set_dd(e.portfolio, .12)
+    assert len(run(e)) == 2 and len(e.portfolio.positions) == 3
+
+
+def test_held_at_a_recovery_the_conversion_does_not_undo_the_re_arm(tmp_path):
+    e = book(tmp_path, count=10, drawdown=.12, held=False)
+    assert len(run(e)) == 5
+    set_dd(e.portfolio, .16)
+    assert run(e, quoted=[]) == []
+    set_dd(e.portfolio, .03)
+    e.cfg.drawdown_deep_steps_enabled = False
+    assert run(e) == [] and e.portfolio.dd_cut_level == "normal"
+    set_dd(e.portfolio, .12)
+    assert len(run(e)) == 2
+
+
+def test_an_unfinished_half_still_finishes_after_a_recovery(tmp_path):
+    """An unfinished reduction is never weakened by a recovery: the -10% half
+    still owed (5 - 2 = 3) is sold even when converted at -9%."""
+    e = book(tmp_path, count=10, drawdown=.16, held=False)
+    assert len(run(e, quoted=list(e.portfolio.positions)[:2])) == 2
+    set_dd(e.portfolio, .09)
+    e.cfg.drawdown_deep_steps_enabled = False
+    assert len(run(e)) == 3 and len(e.portfolio.positions) == 5
+    set_dd(e.portfolio, .12)
+    assert run(e) == []
