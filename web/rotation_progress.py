@@ -17,10 +17,17 @@ def done(rot, mode, *, live):
                 and (not live or rec.get("live")))
 
 
+# Row S31 (owner 21 Dec 2026): the 14:30 rotation keeps its own record, so a
+# 14:30 rotation cut short (restart, sleep, a busy lock) can be resumed before
+# the owner's 15:00 cut-off, re-running only the segments that did not finish.
+SLOT_KEYS = {"09:20": "daily", "14:30": "afternoon"}
+
+
 def begin(portfolio, where, date, modes, live):
-    previous = (getattr(portfolio, "rotation_report", None) or {}).get("daily") or {}
+    key = SLOT_KEYS.get(where)
+    previous = ((getattr(portfolio, "rotation_report", None) or {}).get(key) or {}) if key else {}
     phase = "live" if live else "look_only"
-    if where == "09:20" and previous.get("date") == date and previous.get("phase") == phase:
+    if key and previous.get("date") == date and previous.get("phase") == phase:
         rot = deepcopy(previous)
     else:
         rot = {"run_id": uuid4().hex, "date": date, "where": where,
@@ -44,8 +51,9 @@ def checkpoint(portfolio, rot):
     momentum = rot["passes"].get("nifty200_momentum") or {}
     if momentum.get("completed") and momentum.get("live") and not momentum.get("error"):
         report["momentum_completed"] = {**deepcopy(momentum), "date": rot["date"]}
-    if rot["where"] == "09:20":
-        report["daily"] = deepcopy(rot)
+    key = SLOT_KEYS.get(rot["where"])
+    if key:
+        report[key] = deepcopy(rot)
     portfolio.rotation_report = report
     try:
         acknowledged = portfolio.save() is True
@@ -54,6 +62,6 @@ def checkpoint(portfolio, rot):
     if not acknowledged:
         rot["status"] = "save_failed"
         report["active"] = deepcopy(rot)
-        if rot["where"] == "09:20":
-            report["daily"] = deepcopy(rot)
+        if key:
+            report[key] = deepcopy(rot)
     return acknowledged

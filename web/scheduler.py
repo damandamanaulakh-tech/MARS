@@ -1320,9 +1320,15 @@ def _square_off_pass() -> None:
 _DAILY_MODE_ORDER = ["nifty200_momentum", "intraday", "short", "swing",
                      "positional"]
 
-def _deployment_topup_scan() -> None:
+def _deployment_topup_scan(lock_wait=None, where: str = "14:30") -> None:
     """14:30 IST: a second pass of ALL FIVE categories (owner order
     2026-10-04, "14:30 scan as well").
+
+    Row S31 (owner 2026-12-21, "Until 15:00"): the slot stamps
+    `afternoon_owed` before anything can stop it and keeps its own progress
+    record (rotation_report["afternoon"]); a 14:30 rotation lost to a restart,
+    a sleep or a busy lock is resumed by the 5-minute tick before 15:00 IST
+    (`_afternoon_catchup_tick`), which calls this with a bounded lock wait.
 
     Before this it scanned ONE category — whatever `cfg.mode` held after the
     09:20 rotation restored it, normally momentum — and skipped entirely
@@ -1337,24 +1343,41 @@ def _deployment_topup_scan() -> None:
     if not is_trading_day():
         return
     from . import state
-    if _degraded_halt("14:30"):
+    if where == "14:30":
+        try:
+            from .clock import ist_today_iso as _today
+            p = state.portfolio()
+            report = getattr(p, "rotation_report", None)
+            if not isinstance(report, dict):
+                report = {}
+                p.rotation_report = report
+            report["afternoon_owed"] = {"date": _today(), "slot": "14:30"}
+        except Exception:
+            log.exception("[14:30] could not stamp the afternoon rotation as owed")
+    if _degraded_halt(where):
         return
     if not _ROTATION_LOCK.acquire(blocking=False):
-        log.warning("[14:30] a category rotation is still running — skipped")
+        log.warning("[%s] a category rotation is still running — skipped", where)
         _check_pending_orders("top-up-skip")
         return
     try:
+        from .clock import ist_today_iso
+        from .rotation_progress import complete
+        if complete((getattr(state.portfolio(), "rotation_report", None) or {}).get("afternoon"),
+                    _DAILY_MODE_ORDER, ist_today_iso()):
+            return
         # Owner order 2026-10-21 (BLSE): a process woken after the morning
         # (free plan) meets the ex-date here first — absorb the split and
         # replace the history before the rotation's exit pass reads either.
-        apply_corporate_actions_job("14:30")
-        summary = _run_category_rotation(state.engine(), state.cfg(), "14:30")
+        apply_corporate_actions_job(where)
+        summary = _run_category_rotation(state.engine(), state.cfg(), "14:30",
+                                         lock_wait=lock_wait)
         if (state.portfolio().rotation_report.get("active") or {}).get("status") == "save_failed":
             return
-        log.info("[14:30] Top-up rotation complete: %s", " · ".join(summary))
+        log.info("[%s] Top-up rotation complete: %s", where, " · ".join(summary))
     finally:
         _ROTATION_LOCK.release()
-    _push_phone_alerts("14:30")
+    _push_phone_alerts(where)
     _check_pending_orders("top-up")
 
 
@@ -3765,6 +3788,7 @@ def _rotation_resume_tick() -> None:
     report = getattr(p, "rotation_report", None) or {}
     daily_rec = report.get("daily")
     if complete(daily_rec, _DAILY_MODE_ORDER, today):
+        _afternoon_catchup_tick(p, report, now_ist, today)
         return
     # Is a rotation actually owed today? Either one started and left a record,
     # or the 09:20 slot fired and stopped before its first checkpoint — which
@@ -3815,6 +3839,115 @@ def _rotation_resume_tick() -> None:
     # it, standing down and trying again in five minutes is a recovery; waiting
     # indefinitely is a new way to hang.
     catchup_scan_if_missed("resume", lock_wait=MODE_LOCK_WAIT_S)
+
+
+# Row S31 (owner 2026-12-21, "Until 15:00"): a 14:30 rotation lost to a restart,
+# a sleep or a busy lock is run (or resumed) by the 5-minute tick from 14:35 -
+# the scheduled slot itself has 14:30 - and never starts at or after 15:00 IST,
+# so no catch-up buys in the last half hour. Past the cut-off an owed afternoon
+# rotation is journaled once as skipped for the day. A rotation already running
+# at 15:00 is not cut; the cut-off is for starting one.
+AFTERNOON_CATCHUP_FROM = (14, 35)
+AFTERNOON_CUTOFF = (15, 0)
+
+
+def _ist_hhmm(iso_utc) -> tuple | None:
+    """(hour, minute) in IST of a stored UTC/aware ISO time, else None."""
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+    try:
+        t = _dt.fromisoformat(str(iso_utc).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=_tz.utc)
+    t = t.astimezone(_tz(_td(hours=5, minutes=30)))
+    return (t.hour, t.minute)
+
+
+def _afternoon_catchup_tick(p, report: dict, now_ist, today: str) -> None:
+    """The 14:30 half of the resume tick (called once the morning rotation
+    is complete). All guards; the run itself is `_deployment_topup_scan`."""
+    import threading
+    from datetime import datetime as _dt
+
+    from .rotation_progress import complete
+    aft = report.get("afternoon")
+    if complete(aft, _DAILY_MODE_ORDER, today):
+        return
+    hm = (now_ist.hour, now_ist.minute)
+    if hm < AFTERNOON_CATCHUP_FROM:
+        return
+    started = bool(aft) and aft.get("date") == today
+    stamped = (report.get("afternoon_owed") or {}).get("date") == today
+    daily = report.get("daily") or {}
+    late = _ist_hhmm(daily.get("finished"))
+    if late is not None and daily.get("date") == today and late >= (14, 30) and not started:
+        # The morning rotation itself ran after 14:30 (a late catch-up): it
+        # already scanned at afternoon prices, so the 14:30 pass is not added.
+        return
+    if _ROTATION_LOCK.locked():
+        return                           # a rotation is running (the 14:30 slot itself, or a resume)
+    res = _resume_state(p)
+    if res.get("date") != today:
+        res.clear()
+        res["date"] = today
+    ares = res.get("afternoon")
+    if not isinstance(ares, dict):
+        ares = {}
+        res["afternoon"] = ares
+    if hm >= AFTERNOON_CUTOFF:
+        if not ares.get("skipped_journaled"):
+            ares["skipped_journaled"] = True
+            p.decision_journal.append({
+                "ts": _dt.utcnow().isoformat(), "action": "ROTATION_AFTERNOON_SKIPPED",
+                "started": started, "slot_fired": stamped,
+                "why": ("The 14:30 category rotation "
+                        + ("did not finish" if started else "did not run")
+                        + " and it is past 15:00 IST, your cut-off for a catch-up, so it is "
+                          "skipped for today. Exit checks run as usual; the morning "
+                          "rotation tomorrow scans every category again."),
+            })
+            try:
+                p.save()
+            except Exception:
+                log.info("[resume] book not saved yet; the save retry will heal it")
+        return
+    attempts = int(ares.get("attempts") or 0)
+    if attempts >= RESUME_MAX_ATTEMPTS_PER_DAY:
+        return
+    last = ares.get("last")
+    if last:
+        try:
+            if (_dt.utcnow() - _dt.fromisoformat(last)).total_seconds() < RESUME_TICK_COOLDOWN_S:
+                return
+        except (TypeError, ValueError):
+            pass
+    ares["attempts"] = attempts + 1
+    ares["last"] = _dt.utcnow().isoformat()
+    log.info("[resume] today's 14:30 rotation %s — attempt %d of %d",
+             "is incomplete" if started else "did not run",
+             ares["attempts"], RESUME_MAX_ATTEMPTS_PER_DAY)
+    p.decision_journal.append({
+        "ts": _dt.utcnow().isoformat(), "action": "ROTATION_RESUME",
+        "slot": "14:30", "attempt": ares["attempts"],
+        "why": ("Today's 14:30 category rotation "
+                + ("did not finish" if started else "did not run")
+                + f" and it is before 15:00 IST, your cut-off, so it runs now (attempt "
+                  f"{ares['attempts']} of {RESUME_MAX_ATTEMPTS_PER_DAY}). Segments that "
+                  "already finished are left alone; a name the book already holds is skipped."),
+    })
+    try:
+        p.save()
+    except Exception:
+        log.info("[resume] book not saved yet; the save retry will heal it")
+    from trading.modes import MODE_LOCK_WAIT_S
+
+    def _run():
+        try:
+            _deployment_topup_scan(lock_wait=MODE_LOCK_WAIT_S, where="14:30 catch-up")
+        except Exception:
+            log.exception("[14:30 catch-up] failed")
+    threading.Thread(target=_run, daemon=True, name="afternoon-catchup").start()
 
 
 def _run_weekly_step(label: str, fn, journal) -> bool:

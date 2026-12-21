@@ -268,6 +268,21 @@ def healthz() -> dict:
             "resume_attempts": (report.get("resume") or {}).get("attempts"),
             "resume_last": (report.get("resume") or {}).get("last"),
         }
+        # Row S31: the 14:30 rotation's own record and its catch-up state.
+        aft = report.get("afternoon") or {}
+        apasses = aft.get("passes") or {}
+        aresume = (report.get("resume") or {}).get("afternoon") or {}
+        rotation["afternoon"] = {
+            "date": aft.get("date"),
+            "status": aft.get("status"),
+            "segments_done": sum(1 for m in _DAILY_MODE_ORDER
+                                 if (apasses.get(m) or {}).get("completed")
+                                 and not (apasses.get(m) or {}).get("error")),
+            "complete_today": complete(aft, _DAILY_MODE_ORDER, ist_today_iso()),
+            "owed": (report.get("afternoon_owed") or {}).get("date"),
+            "catchup_attempts": aresume.get("attempts"),
+            "catchup_last": aresume.get("last"),
+        }
     except Exception:
         pass
     mongo = stats.get("mongo")

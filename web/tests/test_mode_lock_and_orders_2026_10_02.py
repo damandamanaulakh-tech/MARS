@@ -194,6 +194,8 @@ def test_a_skipped_top_up_still_checks_resting_orders(monkeypatch):
     # left is a rotation still running — and it still checks the orders.
     monkeypatch.setattr(state.engine(), "scan",
                         lambda *a, **k: pytest.fail("top-up must have skipped"))
+    # row S31: the slot stamps itself owed; keep that out of the shared book
+    monkeypatch.setattr(state.portfolio(), "rotation_report", {})
     assert scheduler._ROTATION_LOCK.acquire(blocking=False)
     try:
         scheduler._deployment_topup_scan()
