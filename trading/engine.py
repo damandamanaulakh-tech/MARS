@@ -61,7 +61,15 @@ CA_REFETCH_DUE: set = set()
 from .config import Config, STUB_COMPONENTS
 from .costs import slippage_price
 from . import fees
-from .data import fetch_daily, fetch_daily_network
+from .data import fetch_daily, fetch_daily_network, network_time_limit
+
+# Row S30 (owner 2026-12-21, "10 min scan, 25 min top-up"): one scan pass may
+# spend at most this many seconds fetching, over the network, the prices it
+# does not have stored. The names not reached in time are left out of that
+# pass and named in the journal (SCAN_FETCH_TIME_LIMIT); the next pass or the
+# morning top-up fetches them. Covers the scanned list's fetch, not the one
+# benchmark fetch after it (one name, its own 30-second timeout).
+SCAN_FETCH_LIMIT_S = 600.0
 from .quote_router import fetch_quotes as routed_fetch_quotes
 from .exits import check_exit
 from .paper import ClosedTrade, PaperPosition, Portfolio
@@ -480,7 +488,8 @@ class TradingEngine:
         if daily is not None:
             history, cover, bench = daily
         else:
-            history = fetch_daily(universe, period=history_period)
+            with network_time_limit(SCAN_FETCH_LIMIT_S):
+                history = fetch_daily(universe, period=history_period)
             # 2026-09-11: fetch_daily is store-first and BOUNDS its network
             # fallback, so a scan can legitimately cover fewer names than it
             # asked for while the store fills. Say so in the journal rather
@@ -489,6 +498,7 @@ class TradingEngine:
             # before the benchmark fetch below overwrites the stats.
             from .data import LAST_FETCH_STATS as _fs
             cover = dict(_fs)
+            self._journal_fetch_time_limit(cover, side_pass)
             bench = fetch_daily([cfg.benchmark], period=history_period).get(cfg.benchmark)
             if side_pass:
                 self._side_daily_keep(universe, history_period, history, cover, bench)
@@ -582,8 +592,13 @@ class TradingEngine:
                         f"{cover.get('from_upstox', 0) + cover.get('from_yahoo', 0)}"
                         f" fetched). "
                         + (f"{cover['not_fetched_cap']} were left for the "
-                           f"off-hours top-up so the scan window could close."
-                           if cover.get("not_fetched_cap") else
+                           f"off-hours top-up so the scan window could close. "
+                           if cover.get("not_fetched_cap") else "")
+                        + (f"{cover['not_fetched_time']} were not reached "
+                           f"within the 10-minute price-fetch limit. "
+                           if cover.get("not_fetched_time") else "")
+                        + ("" if (cover.get("not_fetched_cap")
+                                  or cover.get("not_fetched_time")) else
                            "The rest had no usable history.")),
             })
 
@@ -5877,6 +5892,30 @@ class TradingEngine:
                 "refused": names[:20], "refused_count": len(names),
                 "why": why,
             })
+
+    def _journal_fetch_time_limit(self, cover: dict, side_pass: bool) -> None:
+        """Row S30: one SCAN_FETCH_TIME_LIMIT line for a pass whose price
+        fetch reached the 10-minute limit, naming the names it left out (the
+        first 30, with the count). Written where the fetch happens, so a side
+        pass reusing a kept panel does not repeat it."""
+        n = int(cover.get("not_fetched_time") or 0)
+        if n <= 0:
+            return
+        names = [str(t).replace(".NS", "") for t in (cover.get("time_limited") or [])][:30]
+        more = n - len(names)
+        mode = self.cfg.mode + (" (5-minute pass)" if side_pass else "")
+        self.portfolio.decision_journal.append({
+            "ts": datetime.utcnow().isoformat(), "action": "SCAN_FETCH_TIME_LIMIT",
+            "mode": self.cfg.mode, "side_pass": bool(side_pass),
+            "not_fetched": n, "names": names,
+            "limit_s": SCAN_FETCH_LIMIT_S,
+            "why": (f"{mode} scan: fetching prices that were not stored reached "
+                    f"the {int(SCAN_FETCH_LIMIT_S // 60)}-minute limit, so {n} "
+                    f"name(s) were left out of this pass: {', '.join(names)}"
+                    + (f" and {more} more" if more > 0 else "")
+                    + ". The next pass or the morning top-up fetches them; "
+                    "names that were already stored were scanned as usual."),
+        })
 
     def _journal_once_a_day(self, action: str, now: datetime,
                             fields: dict) -> None:

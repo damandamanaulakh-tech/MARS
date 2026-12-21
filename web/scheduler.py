@@ -156,7 +156,7 @@ def start_if_enabled() -> None:
 
     if daily:
         # 08:30 IST: top up the price store BEFORE the 09:20 scan (owner
-        # order 2026-10-02, audit item 8) — ~35 min for ~1,200 names, so it
+        # order 2026-10-02, audit item 8) — up to 25 minutes (row S30), so it
         # finishes before the scan reads the store.
         _SCHED.add_job(
             _morning_topup_job, "cron",
@@ -4640,7 +4640,10 @@ def _daily_universe_topup() -> None:
     writes the scanned list into cfg.custom_universe, this pass covers up to
     ~1,200 names, one Upstox fetch each (~1.8 s), so ~35 minutes on a full
     day. It is TIME, not memory — each name is loaded, merged and saved
-    before the next, so the working set stays one frame deep. It is also
+    before the next, so the working set stays one frame deep. Since row S30
+    (owner 2026-12-21) one run stops at DAILY_TOPUP_LIMIT_S (25 minutes):
+    held names go first, then the names the last run left out, and the names
+    not reached are named in the journal and go first next time. It is also
     load-bearing: fetch_daily treats a stored doc older than
     data.STORE_MAX_AGE_DAYS as stale and falls back to the network, which is
     capped at MAX_NETWORK_FALLBACK names per scan — without this pass the
@@ -4665,8 +4668,13 @@ def _daily_universe_topup() -> None:
         # 2026-10-16: the breadth gate reads the 191-name study panel, so
         # those names are kept fresh every day whatever the scan list holds.
         from trading.breadth import study_panel
-        names = sorted(set(custom) | set(eng.portfolio.positions.keys())
-                       | set(study_panel()))
+        held = sorted(eng.portfolio.positions.keys())
+        scope = set(custom) | set(held) | set(study_panel())
+        # Row S30 (owner 2026-12-21: the morning top-up at most 25 minutes):
+        # held names first, then the names the last run's limit left out,
+        # then the rest - so a name cut one morning goes first the next.
+        carry = [t for t in _topup_carry() if t in scope]
+        names = list(dict.fromkeys(held + carry + sorted(scope)))
         keys = to_instrument_keys(names)
         basis_lines: list = []
         landed: set = set()
@@ -4679,17 +4687,32 @@ def _daily_universe_topup() -> None:
             save_doc=_landing_save(landed),
             today=date.today(),
             fresh_within_days=1,
+            time_budget_s=DAILY_TOPUP_LIMIT_S,
             normalize=_history_basis_normalizer("daily_topup", basis_lines),
         )
         _journal_basis_lines(eng.portfolio, basis_lines, landed)
         log.info("[daily-topup] custom universe: %s", summ)
-        if summ.get("failed"):
-            eng.portfolio.decision_journal.append({
-                "ts": _dt.utcnow().isoformat(), "action": "DATA_REFRESH_DAILY",
-                "why": (f"Daily top-up for the custom universe: {summ['ok']} "
-                        f"refreshed, {summ['skipped_fresh']} already fresh, "
-                        f"{summ['failed']} FAILED of {summ['total']}."),
-            })
+        left = list(summ.get("remaining_tickers") or [])
+        _save_topup_carry(left)
+        stopped = summ.get("stopped") == "time_budget" and left
+        if summ.get("failed") or stopped:
+            why = (f"Daily top-up for the custom universe: {summ.get('ok', 0)} "
+                   f"refreshed, {summ.get('skipped_fresh', 0)} already fresh, "
+                   f"{summ.get('failed', 0)} FAILED of {summ.get('total', 0)}.")
+            entry = {"ts": _dt.utcnow().isoformat(), "action": "DATA_REFRESH_DAILY"}
+            if stopped:
+                shown = [str(t).replace(".NS", "") for t in left[:30]]
+                more = len(left) - len(shown)
+                why += (f" STOPPED at the {int(DAILY_TOPUP_LIMIT_S // 60)}-minute "
+                        f"limit with {len(left)} name(s) not refreshed this "
+                        f"morning: {', '.join(shown)}"
+                        + (f" and {more} more" if more > 0 else "")
+                        + ". They go first at the next top-up; meanwhile the "
+                        "scan uses their stored prices (a day older).")
+                entry.update({"stopped": "time_limit", "not_refreshed": len(left),
+                              "names": shown})
+            entry["why"] = why
+            eng.portfolio.decision_journal.append(entry)
             eng.portfolio.save()
         return True
     except Exception as e:
@@ -4698,6 +4721,37 @@ def _daily_universe_topup() -> None:
 
 
 DAILY_TOPUP_KEY = "daily_topup_date"
+# Row S30 (owner 2026-12-21, "10 min scan, 25 min top-up"): one morning
+# top-up stops after 25 minutes. When it runs inside the 09:20 job it holds
+# the rotation lock and the 30-minute exit check counts as covered, so an
+# unbounded run on a bad network held exits off for as long as it took. A run
+# that stops still counts as the day's top-up (09:20 does not start another
+# 25 minutes); the names it did not reach are kept under DAILY_TOPUP_CARRY_KEY
+# and go first at the next top-up.
+DAILY_TOPUP_LIMIT_S = 1500.0
+DAILY_TOPUP_CARRY_KEY = "daily_topup_carry"
+
+
+def _topup_carry() -> list:
+    """The names the last top-up's time limit left out ([] when none or
+    unreadable - order only, never a reason to skip the run)."""
+    try:
+        from . import db
+        if not db.is_connected():
+            return []
+        got = db.load_settings(doc_id="data_refresh").get(DAILY_TOPUP_CARRY_KEY)
+        return [str(t) for t in got] if isinstance(got, list) else []
+    except Exception:                                          # noqa: BLE001
+        return []
+
+
+def _save_topup_carry(names: list) -> None:
+    try:
+        from . import db
+        if db.is_connected():
+            db.save_settings({DAILY_TOPUP_CARRY_KEY: list(names)}, doc_id="data_refresh")
+    except Exception:                                          # noqa: BLE001
+        log.exception("[daily-topup] could not record the names left for next time")
 # 09:20 WAITS on this while an 08:30 pass is still running, then finds the
 # ledger written and skips — never two pulls of the same names at once.
 _TOPUP_LOCK = threading.Lock()
