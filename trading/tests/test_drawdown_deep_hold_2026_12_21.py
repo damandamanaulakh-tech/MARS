@@ -205,3 +205,73 @@ def test_a_new_plan_stores_what_the_minus_10_step_owes(tmp_path, dd, level, owed
     plan = e.portfolio.dd_cut_pending
     assert plan["level"] == level and plan["half_owed"] == owed
     assert plan["planned_count"] == plan["remaining_count"]
+
+
+def _on_then(e, first_quoted):
+    """Steps on: the -15% plan begins (32 of 40) and sells the quoted names."""
+    return len(run(e, quoted=list(e.portfolio.positions)[:first_quoted]))
+
+
+@pytest.mark.parametrize("sold_first", [10, 30])
+def test_held_then_back_on_at_the_same_depth_resumes_the_deep_cut_as_it_stood(tmp_path, sold_first):
+    """Review round 3: a held pass must not re-size an unfinished -15% cut. Held
+    for one scan pass, then back on at -16%: the book loses 32 of 40 in all,
+    exactly as with the steps on throughout - not 34, and not 38."""
+    e = book(tmp_path, count=40, drawdown=.16, held=False)
+    assert _on_then(e, sold_first) == sold_first
+    e.cfg.drawdown_deep_steps_enabled = False
+    assert run(e, allowed=False) == []           # a scan pass: nothing sold, the plan set aside
+    assert e.portfolio.dd_cut_dormant["level"] == "mostly_cash"
+    e.cfg.drawdown_deep_steps_enabled = True
+    assert len(run(e)) == 32 - sold_first
+    assert len(e.portfolio.positions) == 8 and not e.portfolio.dd_cut_dormant
+    resumed = [j for j in e.portfolio.decision_journal if j.get("action") == "DRAWDOWN_LADDER_STEP_RESUMED"]
+    assert len(resumed) == 1
+    assert run(e) == []
+
+
+def test_sales_made_while_held_count_when_the_deep_cut_resumes(tmp_path):
+    e = book(tmp_path, count=40, drawdown=.16, held=False)
+    assert _on_then(e, 10) == 10                 # 20 of the half owed, 10 done
+    e.cfg.drawdown_deep_steps_enabled = False
+    assert len(run(e)) == 10                     # held: only the -10% step's rest
+    e.cfg.drawdown_deep_steps_enabled = True
+    assert len(run(e)) == 12                     # the -15% cut's rest: 32 in all
+    assert len(e.portfolio.positions) == 8
+
+
+def test_back_on_after_a_recovery_still_resumes_the_unfinished_cut(tmp_path):
+    """As with the steps on throughout (an unfinished cut is never weakened by
+    a recovery), the set-aside cut resumes."""
+    e = book(tmp_path, count=40, drawdown=.16, held=False)
+    assert _on_then(e, 10) == 10
+    e.cfg.drawdown_deep_steps_enabled = False
+    run(e, allowed=False)
+    set_dd(e.portfolio, .12)
+    e.cfg.drawdown_deep_steps_enabled = True
+    assert len(run(e)) == 22 and len(e.portfolio.positions) == 8
+
+
+def test_the_set_aside_cut_is_saved_with_the_book(tmp_path):
+    e = book(tmp_path, count=40, drawdown=.16, held=False)
+    _on_then(e, 10)
+    e.cfg.drawdown_deep_steps_enabled = False
+    run(e, allowed=False)
+    e.portfolio.save()
+    restored = Portfolio.load_or_fresh(e.cfg)
+    assert restored.dd_cut_dormant["level"] == "mostly_cash"
+    assert restored.dd_cut_dormant["remaining_count"] == e.portfolio.dd_cut_dormant["remaining_count"]
+
+
+def test_a_resumed_deep_cut_never_owes_less_than_a_plan_still_open(tmp_path):
+    """A -10% plan begun while held (after a recovery and a new fall) is still
+    open when the steps come back on: the resumed cut keeps the larger count,
+    as a deeper plan replacing an unfinished one always has."""
+    e = book(tmp_path, count=10, drawdown=.16, held=False)
+    names = {t: pos.entry_date.isoformat() for t, pos in e.portfolio.positions.items()}
+    e.portfolio.dd_cut_dormant = {"level": "mostly_cash", "cut_fraction": 0.8, "started_at": NOW.isoformat(),
+                                  "remaining_count": 2, "eligible": dict(names), "planned_count": 8, "half_owed": 0}
+    e.portfolio.dd_cut_pending = {"level": "cut_half", "cut_fraction": 0.5, "started_at": NOW.isoformat(),
+                                  "remaining_count": 5, "eligible": dict(names), "planned_count": 5, "half_owed": 5}
+    assert len(run(e)) == 5
+    assert e.portfolio.dd_cut_level == "mostly_cash"

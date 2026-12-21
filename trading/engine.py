@@ -7044,6 +7044,34 @@ class TradingEngine:
                     pending["eligible"].pop(ticker)
                     pending["remaining_count"] = max(0, pending["remaining_count"] - 1)
 
+        dormant = getattr(p, "dd_cut_dormant", None) or {}
+        if not deep_held and dormant:
+            # Row S10 part 1b (review round 3): the steps are back on, so the
+            # unfinished -15%/-20% cut set aside while they were held resumes as
+            # it stood - its level, its eligible holdings and its count, less
+            # the reductions made meanwhile (the -10% step's sales, stops, the
+            # owner). It is never re-sized on the smaller book, and it never
+            # owes less than an unfinished plan that is still open.
+            for ticker, entry in list((dormant.get("eligible") or {}).items()):
+                pos = p.positions.get(ticker)
+                if pos is None or pos.entry_date.isoformat() != entry:
+                    dormant["eligible"].pop(ticker)
+                    dormant["remaining_count"] = max(0, int(dormant.get("remaining_count") or 0) - 1)
+            if pending:
+                dormant["remaining_count"] = max(int(dormant.get("remaining_count") or 0),
+                                                 int(pending.get("remaining_count") or 0))
+            p.decision_journal.append({
+                "ts": now.isoformat(), "action": "DRAWDOWN_LADDER_STEP_RESUMED",
+                "level": dormant.get("level"), "remaining_count": dormant.get("remaining_count"),
+                "still_held": sorted(dormant.get("eligible") or {}),
+                "why": ("The drawdown ladder's -15%/-20% steps are switched back on: the "
+                        "unfinished deeper cut set aside while they were held resumes where it "
+                        "stopped, counting what has left the book since."),
+            })
+            pending = dormant
+            p.dd_cut_pending = dormant
+            p.dd_cut_dormant = {}
+
         if deep_held and pending and pending.get("level") in DEEP_SELL_STEPS:
             # An unfinished -15%/-20% cut sells nothing beyond what the -10%
             # step still owes. Every plan this build makes stores `half_owed`
@@ -7074,8 +7102,12 @@ class TradingEngine:
                         + (f"up to {owed} of the {len(still)} holding(s) it still covered "
                            "are sold (worst first) to finish the -10% step's half."
                            if owed else "the -10% step's half is done.")
+                        + " The deeper cut is set aside unchanged and resumes where it "
+                          "stopped if the steps are switched back on."
                         + " New buys stay stopped while the book is 8% or more below its peak."),
             })
+            # Set aside unchanged; resumes as it stood if the steps come back on.
+            p.dd_cut_dormant = copy.deepcopy(pending)
             if owed:
                 pending = {"level": "cut_half", "cut_fraction": 0.50,
                            "started_at": pending.get("started_at") or now.isoformat(),

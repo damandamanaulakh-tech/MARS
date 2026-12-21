@@ -6338,7 +6338,7 @@
     "updated_state": "LOCAL_TESTED",
     "review_note": "Part 1b of row S10, asked because the S10 critic named the old ladder as the remaining whole-book sale. My question named only the -15% and -20% steps; the -10% step also sells (half the holdings, once) - put to the owner, who answered 21 Dec 'Keep the -10% step'.",
     "draft_state": "BUILT",
-    "proposed_fix": "Config.drawdown_deep_steps_enabled (default True); risk_v2.DEEP_SELL_STEPS; engine._update_drawdown acts on a deep reading as cut_half while held, keeps the governor's real reading for the already-cut bookkeeping, stores planned_count + half_owed on every plan and finishes an unfinished held deep plan only to what the -10% step owes (journal DRAWDOWN_LADDER_STEP_HELD); one-time start-up step state._migrate_drawdown_deep_steps_off (read-back, marker drawdown_deep_off_2026_12_21, journal DRAWDOWN_DEEP_STEPS_HELD; an owner's stored True stands); RESET_KEEPS; /healthz drawdown_deep_steps; Den, Risk page and the Den algo-settings row.",
+    "proposed_fix": "Config.drawdown_deep_steps_enabled (default True); risk_v2.DEEP_SELL_STEPS; engine._update_drawdown acts on a deep reading as cut_half while held, keeps the governor's real reading for the already-cut bookkeeping, stores planned_count + half_owed on every plan and finishes an unfinished held deep plan only to what the -10% step owes (journal DRAWDOWN_LADDER_STEP_HELD), setting the deep plan aside unchanged in portfolio.dd_cut_dormant (JSON + Mongo) to resume as it stood if the steps are switched back on (journal DRAWDOWN_LADDER_STEP_RESUMED); one-time start-up step state._migrate_drawdown_deep_steps_off (read-back, marker drawdown_deep_off_2026_12_21, journal DRAWDOWN_DEEP_STEPS_HELD; an owner's stored True stands); RESET_KEEPS; /healthz drawdown_deep_steps; Den, Risk page and the Den algo-settings row.",
     "effort": "S",
     "source_evidence": "Owner 21 Dec 2026 on the question 'Also hold off the old ladder's -15% and -20% sell steps until S10 part 2?': 'Hold both steps off'.",
     "source_origin": "Owner order, row S10 part 1b",
@@ -6350,7 +6350,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "Full local suite 5,136 passed after review round 1; 35 new tests (21 engine, 14 start-up and screens); mutation 32 of 32 after review round 2.",
+    "test_result": "Full local suite 5,139 passed after review round 2; 42 new tests (27 engine, 15 start-up, storage and screens); mutation 41 of 41 after review round 3.",
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""
