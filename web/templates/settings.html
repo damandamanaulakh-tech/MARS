@@ -37,6 +37,17 @@
   <strong class="font-mono">{{ request.query_params.get('bad') }}</strong>.
   Nothing was changed; fix the names and save again. <a href="/den#algo-settings" class="underline">Back to MARS Den</a>
 </div>
+{% elif saved == 'universe_unreadable' %}
+<div class="mb-6 px-4 py-3 border border-red-200 bg-red-50 text-red-800 text-sm" data-settings-universe-unreadable>
+  ✕ Custom universe NOT saved — the NSE stock-list file could not be read, so the typed names cannot be
+  checked. Nothing was changed; try again in a minute. <a href="/den#algo-settings" class="underline">Back to MARS Den</a>
+</div>
+{% elif saved == 'invalid_number' %}
+<div class="mb-6 px-4 py-3 border border-red-200 bg-red-50 text-red-800 text-sm" data-settings-invalid-number>
+  ✕ NOT saved — <strong class="font-mono">{{ request.query_params.get('field') }}</strong> is not a finite
+  number ('nan' or 'inf' is not a value). Nothing was changed; correct it and save again.
+  <a href="/den#algo-settings" class="underline">Back to MARS Den</a>
+</div>
 {% elif saved == 'universe_too_big' %}
 <div class="mb-6 px-4 py-3 border border-red-200 bg-red-50 text-red-800 text-sm">
   ✕ Custom universe NOT saved — {{ request.query_params.get('n') }} names is over the
