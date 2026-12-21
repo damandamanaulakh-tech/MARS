@@ -39,8 +39,9 @@ rail, the ticket and the slots.
 - S41, as the independent review measured it on 21 Dec (each point reproduced): it changes **no live
   buy decision today**.
   - The panel builder hands back a reading for every candidate, even when nothing could be built, so
-    the "danger panels unavailable" block fires only if the builder itself crashes. A candidate whose
-    sector or index check cannot run is still bought, now with each check's reason in its record.
+    the first cut's "danger panels unavailable" block could fire only if the builder itself crashed;
+    that block is removed by the owner's 21 Dec rule (a builder crash is now treated like any check
+    that cannot run: the candidate is judged on the other checks and the buy reason names it).
   - The sector-contagion tripwire (T12W_0094) can judge a stock only when its industry peers are
     verified; with the committed identity seed that is 0 of the 191 panel names, and it is never true
     for a name outside the sector map, which is most of the 1,205-name scan list.
@@ -49,7 +50,8 @@ rail, the ticket and the slots.
     never block a candidate R3 would pass: on the committed 12-year panel, 0 of 1,316 Ocean-depth
     stock-days that pass R3 have support broken.
   - From 1 Jan 2027 both readings abstain for every candidate until NSE's 2027 holiday list is in the
-    app (`intraday_bars.VERIFIED_CALENDAR_YEARS`).
+    app (`intraday_bars.VERIFIED_CALENDAR_YEARS`); the buy reason then says
+    "session_calendar_unverified" (review fix: the builder used to report "target_history_unavailable").
   - Where a peer reading does exist, T12W_0094 fired on 51 of 1,310 such stock-days (3.9%).
 - The owner chose "Buy and record why" on 21 Dec over blocking, which in practice would have stopped
   nearly every Ocean buy. So S41's live effect is: a sector or index fire blocks the buy where the
@@ -64,7 +66,24 @@ the buy; with no readings (builder returning nothing, or raising) the candidate 
 checks are named as not run, and a price tripwire still blocks; with the real panel builder and the
 real tripwire check, an accepted pick's record carries all twelve tripwire verdicts and the readings'
 context, and its buy reason names each abstaining check with the builder's reason; a check that ran
-and stayed quiet is not named. The record test fails on the pre-review code. Mutation: 12 of 12.
+and stayed quiet is not named. The record test fails on the pre-review code. Second review (5 more):
+a fresh-20-day-low refusal is journaled as ocean_fresh_low and a tripwire refusal as ocean_danger, never
+a quiet tripwire; from 2027 the buy reason names the missing calendar; `decision_evidence.refusals`
+leaves out the tripwires' own verdicts and is the one rule all three reason sites use (pinned by `ast`);
+`web/tests/test_ocean_den_r4_2026_12_21.py` pins the Den's R4 text. All four behaviour tests fail on the
+pre-fix code. Mutation: 17 of 17.
+
+## Second review (21 Dec, after the owner's rule)
+
+Two reviewers with a skeptic each, then a critic. Upheld and fixed: (1) a refused Ocean candidate's
+decision journal named a quiet price tripwire as its reason ("danger:T12W_0068") because the tripwires'
+own verdicts (role exit_trigger, "failed" = checked and quiet) now sit in the candidate's record ahead of
+the real refusal - the three places that pick a decision's reason (Ocean's refused candidates, the
+scan's decisions, the side pass) now skip exit_trigger gates, so the reason is ocean_fresh_low /
+ocean_danger / ocean_stock again; (2) from 1 Jan 2027 the builder reported the wrong cause - it now says
+session_calendar_unverified, or the stock history's own reason; (3) the MARS Den still said the two panel
+tripwires do not run for Ocean - corrected; (4) this record's stale line about the removed block -
+corrected. Refuted: an empty panel-fed list (the calibration file is committed and pinned by a test).
 
 ## Review (21 Dec)
 

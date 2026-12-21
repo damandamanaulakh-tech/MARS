@@ -918,7 +918,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "trading/tests/test_ocean_health_and_panels_2026_12_16.py (13); the record test fails on the pre-review code; mutation 12 of 12 (S40 health check 4, S41 panel checks and the owner's 21 Dec rule 8).",
+    "test_result": "trading/tests/test_ocean_health_and_panels_2026_12_16.py (18) + web/tests/test_ocean_den_r4_2026_12_21.py (1); the record test and the four second-review tests fail on the pre-fix code; mutation 17 of 17; 470 nearby tests pass.",
     "deployment_revision": "",
     "source_sheet": "Flaws",
     "source_row": 37
@@ -946,7 +946,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "trading/tests/test_ocean_health_and_panels_2026_12_16.py (13); the record test fails on the pre-review code; mutation 12 of 12 (S40 health check 4, S41 panel checks and the owner's 21 Dec rule 8).",
+    "test_result": "trading/tests/test_ocean_health_and_panels_2026_12_16.py (18) + web/tests/test_ocean_den_r4_2026_12_21.py (1); the record test and the four second-review tests fail on the pre-fix code; mutation 17 of 17; 470 nearby tests pass.",
     "deployment_revision": "",
     "source_sheet": "Flaws",
     "source_row": 38

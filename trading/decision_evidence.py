@@ -209,6 +209,20 @@ def journal_exit(portfolio, decision, outcome, reason=""):
         "ticker": row["ticker"], "decision_id": row["id"], "evidence": row, "why": reason})
 
 
+def refusals(decision):
+    """(failed, unavailable) gate names that explain an ENTRY decision's
+    outcome. Second review of S41 (21 Dec): an Ocean candidate's record also
+    carries each danger tripwire's own verdict (role "exit_trigger", where
+    "failed" means checked and quiet), which is not a refusal of the buy, so
+    those are left out; ocean_danger / ocean_fresh_low / ocean_stock carry it."""
+    gates = (decision or {}).get("gates") or {}
+    failed = [k for k, v in gates.items()
+              if v.get("state") == "failed" and v.get("role") != "exit_trigger"]
+    unavailable = [k for k, v in gates.items()
+                   if v.get("state") == "unavailable" and v.get("role") != "exit_trigger"]
+    return failed, unavailable
+
+
 def journal_decision(portfolio, decision, outcome, reason=""):
     row = finish(decision, outcome, reason)
     portfolio.decision_journal.append({"ts": row["at"], "action": "SCAN_DECISION",

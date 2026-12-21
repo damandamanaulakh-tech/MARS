@@ -295,7 +295,17 @@ def _live_externals(tickers, history, now):
         sx.context = context
         out[t] = sx
         stock, sd = mc.completed(history.get(t), now)
-        if len(grid) != 21 or not grid.isin(stock.index).all():
+        # Review of S41 (21 Dec): name the real cause, which the Ocean buy
+        # reason and the held book's danger record both print. A short grid
+        # means the NSE session calendar for that year is not in the app
+        # (from 1 Jan 2027 until NSE publishes its 2027 holiday list).
+        if len(grid) != 21:
+            context.update(peer_reason='session_calendar_unverified',
+                           index_reason='session_calendar_unverified')
+            continue
+        if not grid.isin(stock.index).all():
+            why = (sd.get('reason') if sd.get('status') != 'ready' else None) or 'target_sessions_missing'
+            context.update(peer_reason=why, index_reason=why)
             continue
         day = grid[-1].tz_convert(mc.ib.IST).date().isoformat()
         sx.asof = day

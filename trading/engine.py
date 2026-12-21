@@ -1722,8 +1722,7 @@ class TradingEngine:
         skip_reasons = {r["ticker"]: r["reason"] for r in skipped}
         for d in decisions.values():
             ticker = d["ticker"]
-            failures = [k for k, v in d["gates"].items() if v["state"] == "failed"]
-            unavailable = [k for k, v in d["gates"].items() if v["state"] == "unavailable"]
+            failures, unavailable = de.refusals(d)     # second review of S41
             reason = skip_reasons.get(ticker) or (failures[0] if failures else unavailable[0] if unavailable else "not selected")
             bought_here = ticker in opened and opened_entry.get(ticker, {}).get("id") == d["id"]
             outcome = "bought" if bought_here else "blocked" if ticker in skip_reasons or failures else "unavailable" if unavailable else "not_selected"
@@ -1923,8 +1922,7 @@ class TradingEngine:
         reasons: Dict[str, int] = {}
         for d in decisions.values():
             ticker = d["ticker"]
-            failures = [k for k, v in d["gates"].items() if v["state"] == "failed"]
-            unavailable = [k for k, v in d["gates"].items() if v["state"] == "unavailable"]
+            failures, unavailable = de.refusals(d)     # second review of S41
             reason = skip_reasons.get(ticker) or (
                 failures[0] if failures else unavailable[0] if unavailable else "not selected")
             # Row S12 review (round 2): the entry record captured at the open
@@ -6042,8 +6040,7 @@ class TradingEngine:
             for ticker, trace in catalog.items():
                 self._strategy_batch_decision(trace, "ocean")
                 if ticker not in accepted:
-                    failed = [k for k, g in trace["gates"].items() if g["state"] == "failed"]
-                    missing = [k for k, g in trace["gates"].items() if g["state"] == "unavailable"]
+                    failed, missing = de.refusals(trace)      # second review of S41
                     de.journal_decision(self.portfolio, trace, "blocked" if failed else "unavailable" if missing else "not_selected",
                         failed[0] if failed else missing[0] if missing else "Ocean selection or per-scan work limit")
 

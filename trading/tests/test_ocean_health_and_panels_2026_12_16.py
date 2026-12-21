@@ -23,6 +23,7 @@ from trading.engines import ocean
 from trading.tests.test_audit_s4_s9_2026_10_02 import _scan_engine, _frame
 
 NOW = datetime(2026, 12, 16, 5, 0)
+REAL_STOCK_GUARD = ocean.crash_guard_stock      # before any fixture stubs it
 
 
 def _fund(monkeypatch, debt, eq, fcf, sym="ABC"):
@@ -181,3 +182,78 @@ def test_a_check_that_ran_and_stayed_quiet_is_not_reported_as_not_run(tmp_path, 
     why = picks[0]["reasoning"]
     assert "index check not run (missing_exact_index_window)" in why
     assert "sector check not run" not in why
+
+
+
+def _scan_decision(e, ticker="UPP.NS"):
+    rows = [j for j in e.portfolio.decision_journal
+            if j.get("action") == "SCAN_DECISION" and j.get("ticker") == ticker]
+    return rows[-1]
+
+
+def test_a_refused_candidates_journal_reason_is_the_real_refusal_not_a_quiet_tripwire(tmp_path, monkeypatch):
+    """Second review of S41: the tripwires' own verdicts sit in the candidate's
+    record ("failed" = checked and quiet); a fresh-20-day-low refusal must still
+    be journaled as ocean_fresh_low."""
+    e = _ocean_engine(tmp_path, monkeypatch)
+    monkeypatch.setattr(ocean, "crash_guard_stock", REAL_STOCK_GUARD)
+    df = _frame()
+    df.loc[df.index[-1], "Low"] = float(df["Low"].iloc[-21:-1].min()) * 0.95
+    assert e._ocean_picks(None, {"UPP.NS": df}, ["UPP.NS"], NOW) == []
+    row = _scan_decision(e)
+    assert row["why"] == "ocean_fresh_low", row["why"]
+    assert any(k.startswith("danger:") for k in row["evidence"]["gates"])   # verdicts still recorded
+
+
+def test_a_tripwire_refusal_is_journaled_as_the_danger_veto(tmp_path, monkeypatch):
+    from trading import decision_evidence as de
+    e = _ocean_engine(tmp_path, monkeypatch)
+    monkeypatch.setattr(ocean, "crash_guard_stock", REAL_STOCK_GUARD)
+
+    def evaluate(df, ext=None):
+        de.record("danger:T12W_0068", False, True, state="failed", role="exit_trigger", reason="quiet")
+        de.record("danger:T12W_0091", True, True, state="passed", role="exit_trigger", reason="fired")
+        return ["T12W_0091"]
+    monkeypatch.setattr(danger, "evaluate_stock", evaluate)
+    assert e._ocean_picks(None, {"UPP.NS": _frame()}, ["UPP.NS"], NOW) == []
+    assert _scan_decision(e)["why"] == "ocean_danger"
+
+
+def test_from_2027_the_buy_reason_names_the_missing_calendar(tmp_path, monkeypatch):
+    """Second review of S41 (critic): with no 2027 NSE calendar in the app the
+    builder must say so, not 'target_history_unavailable'."""
+    e = _ocean_engine(tmp_path, monkeypatch)
+    picks = e._ocean_picks(None, {"UPP.NS": _frame()}, ["UPP.NS"], datetime(2027, 1, 5, 5, 0))
+    why = picks[0]["reasoning"]
+    assert "sector check not run (session_calendar_unverified)" in why
+    assert "index check not run (session_calendar_unverified)" in why
+
+
+
+def test_refusals_leave_out_the_tripwires_own_verdicts():
+    from trading import decision_evidence as de
+    d = {"gates": {
+        "ocean_slots": {"state": "passed", "role": "gate"},
+        "danger:T12W_0068": {"state": "failed", "role": "exit_trigger"},
+        "danger:T12W_0094": {"state": "unavailable", "role": "exit_trigger"},
+        "liquidity_history": {"state": "unavailable", "role": "gate"},
+        "ocean_fresh_low": {"state": "failed", "role": "gate"},
+        "ocean_stock": {"state": "failed"}}}
+    assert de.refusals(d) == (["ocean_fresh_low", "ocean_stock"], ["liquidity_history"])
+    assert de.refusals({}) == ([], [])
+
+
+def test_every_place_that_names_an_entry_decisions_reason_uses_refusals():
+    """The scan's decisions, the side pass and Ocean's refused candidates."""
+    import ast
+    import inspect
+    from trading import engine
+    tree = ast.parse(inspect.getsource(engine))
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Attribute) and n.func.attr == "refusals"]
+    assert len(calls) == 3
+    raw = [n for n in ast.walk(tree) if isinstance(n, ast.Compare)
+           and any(isinstance(c, ast.Constant) and c.value in ("failed", "unavailable") for c in n.comparators)
+           and isinstance(n.left, ast.Subscript)
+           and isinstance(n.left.slice, ast.Constant) and n.left.slice.value == "state"]
+    assert raw == [], [ast.unparse(n) for n in raw]
