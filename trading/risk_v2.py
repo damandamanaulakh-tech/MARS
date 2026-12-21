@@ -31,7 +31,8 @@ log = logging.getLogger(__name__)
 # ============================================================================
 
 # Row S10 part 1b (owner 21 Dec 2026, "Hold both steps off"): the two
-# deepest sell steps, held off while cfg.drawdown_deep_steps_enabled is False.
+# deepest sell steps, held off while cfg.drawdown_deep_steps_enabled is False
+# (trading/engine._update_drawdown acts at most at "cut_half" then).
 DEEP_SELL_STEPS = frozenset({"mostly_cash", "full_halt"})
 
 DRAWDOWN_LEVELS = [
@@ -54,9 +55,6 @@ class DrawdownGovernor:
     halt_new_entries: bool = False
     forced_cut: float = 0.0   # fraction of exposure to liquidate now (0..1)
     reason: str = ""
-    # Row S10 part 1b (owner 21 Dec, "Hold both steps off"): level names the
-    # governor never climbs to; the engine sets it from the owner's switch.
-    held_levels: frozenset = frozenset()
 
     def update(self, current_equity: float) -> None:
         """Call on every refresh. Mutates state with new readings."""
@@ -78,10 +76,6 @@ class DrawdownGovernor:
         forced_cut = 0.0
         reason = f"DD {dd*100:+.2f}% from peak ₹{self.peak_equity:,.0f}"
         for threshold, name, mult, _ in DRAWDOWN_LEVELS:
-            if dd <= threshold and name in self.held_levels:
-                reason = (f"{reason}; the {threshold*100:.0f}% step ({name}) is held off "
-                          "by your order - nothing more is sold")
-                continue
             if dd <= threshold:
                 level_name = name
                 sizing_mult = mult

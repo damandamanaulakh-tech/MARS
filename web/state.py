@@ -860,6 +860,16 @@ def _migrate_daily_kill_off(cfg, p) -> bool:
         if stored is not True:
             cfg.daily_kill_switch_enabled = False
         return False
+    # Critic of row S10 part 1b, 21 Dec: the same for this order - an owner's
+    # switch-back stored during a run that could not store the order stands.
+    try:
+        stored_now = db.load_settings_strict().get("daily_kill_switch_enabled")
+    except Exception:
+        return _off_for_this_run("its stored value could not be read")
+    if stored_now is True:
+        cfg.daily_kill_switch_enabled = True
+        db.save_settings({DAILY_KILL_OFF_MARKER: True}, doc_id="migrations")
+        return False
     was = bool(getattr(cfg, "daily_kill_switch_enabled", True))
     db.save_settings({"daily_kill_switch_enabled": False})
     if db.load_settings().get("daily_kill_switch_enabled") is not False:
@@ -930,6 +940,18 @@ def _migrate_drawdown_deep_steps_off(cfg, p) -> bool:
             stored = None
         if stored is not True:
             cfg.drawdown_deep_steps_enabled = False
+        return False
+    # Critic, 21 Dec: a run whose start-up could not store this order (database
+    # down, marker unreadable) holds it in memory only; if the owner switched
+    # the steps back on during that run, the stored True is their later choice
+    # (the key exists only since this order) and stands.
+    try:
+        stored_now = db.load_settings_strict().get("drawdown_deep_steps_enabled")
+    except Exception:
+        return _off_for_this_run("its stored value could not be read")
+    if stored_now is True:
+        cfg.drawdown_deep_steps_enabled = True
+        db.save_settings({DRAWDOWN_DEEP_OFF_MARKER: True}, doc_id="migrations")
         return False
     was = bool(getattr(cfg, "drawdown_deep_steps_enabled", True))
     db.save_settings({"drawdown_deep_steps_enabled": False})

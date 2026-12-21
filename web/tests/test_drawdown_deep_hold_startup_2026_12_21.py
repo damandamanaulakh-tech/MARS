@@ -223,3 +223,47 @@ def test_health_den_and_risk_page_say_the_steps_are_held_off():
     risk = o.get("/risk").text
     j = risk.index("risk_ladder_marker")
     assert "HELD OFF" in risk[j:j + 300]
+
+
+def test_an_owner_switch_back_stored_before_the_order_could_be_stored_stands(monkeypatch):
+    """Critic, 21 Dec: boot 1 had no database (held in memory only); the owner
+    then switched the steps back on, stored as True. Boot 2 must not overwrite
+    that later choice."""
+    st = _boot_store(monkeypatch)
+    st.docs["default"] = {FIELD: True}
+    cfg = Config()
+    book = Portfolio.fresh(cfg)
+    assert state._migrate_drawdown_deep_steps_off(cfg, book) is False
+    assert getattr(cfg, FIELD) is True and st.docs["default"] == {FIELD: True}
+    assert st.docs["migrations"] == {state.DRAWDOWN_DEEP_OFF_MARKER: True}
+    assert book.decision_journal == []
+
+
+def test_the_daily_order_keeps_an_owner_switch_back_the_same_way(monkeypatch):
+    st = _boot_store(monkeypatch)
+    st.docs["default"] = {"daily_kill_switch_enabled": True}
+    cfg = Config()
+    book = Portfolio.fresh(cfg)
+    assert state._migrate_daily_kill_off(cfg, book) is False
+    assert cfg.daily_kill_switch_enabled is True
+    assert st.docs["migrations"] == {state.DAILY_KILL_OFF_MARKER: True}
+    state.cfg().daily_kill_switch_enabled = True
+
+
+def test_a_failed_marker_read_alone_never_repeats_the_order(monkeypatch):
+    """Only the marker read fails; the settings read works. The order must not
+    run again (no second write, no second journal line)."""
+    st = _boot_store(monkeypatch)
+    st.docs["migrations"] = {state.DRAWDOWN_DEEP_OFF_MARKER: True}
+    st.docs["default"] = {FIELD: False}
+    real = st.load
+
+    def strict(doc_id="default"):
+        if doc_id == "migrations":
+            raise RuntimeError("marker read timed out")
+        return real(doc_id)
+    monkeypatch.setattr(db, "load_settings_strict", strict)
+    cfg = Config()
+    book = Portfolio.fresh(cfg)
+    assert state._migrate_drawdown_deep_steps_off(cfg, book) is False
+    assert getattr(cfg, FIELD) is False and book.decision_journal == []
