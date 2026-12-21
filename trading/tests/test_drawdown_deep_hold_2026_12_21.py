@@ -111,23 +111,23 @@ def test_a_held_pass_never_rewrites_a_finished_deep_cut(tmp_path):
 
 def test_a_deep_cut_made_by_this_build_finishes_only_the_minus_10_half(tmp_path):
     e = book(tmp_path, count=10, drawdown=.17, held=True)
-    _plan(e, 8, planned_count=8, half_owed=5)    # gapped past -10%: nothing sold yet
+    _plan(e, 8, half={"owed": 5, "from": 8})    # gapped past -10%: nothing sold yet
     assert len(run(e)) == 5
     assert e.portfolio.dd_cut_level == "cut_half" and not e.portfolio.dd_cut_pending
     line = _held_lines(e)[-1]
-    assert line["half_owed"] == 5 and line["basis"] == "stored with the plan"
+    assert line["half_owed"] == 5 and line["basis"] == "counted with the plan"
     assert run(e) == []
 
 
 def test_reductions_under_the_deep_cut_count_against_the_half(tmp_path):
     e = book(tmp_path, count=10, drawdown=.17, held=True)
-    _plan(e, 5, planned_count=8, half_owed=5)    # 3 of its 8 already done
+    _plan(e, 5, half={"owed": 5, "from": 8})    # 3 of its 8 already done
     assert len(run(e)) == 2
 
 
 def test_stop_exits_under_the_deep_cut_count_too(tmp_path):
     e = book(tmp_path, count=10, drawdown=.17, held=True)
-    _plan(e, 8, planned_count=8, half_owed=5)
+    _plan(e, 8, half={"owed": 5, "from": 8})
     for t in ("H5.NS", "H6.NS", "H7.NS", "H8.NS", "H9.NS"):
         e.portfolio.positions.pop(t)             # five left on their stops
     set_dd(e.portfolio, .17)
@@ -164,7 +164,7 @@ def test_a_deep_cut_that_replaced_a_part_done_half_cut_owes_only_its_rest(tmp_pa
     set_dd(e.portfolio, .16)
     assert run(e, quoted=[]) == []
     plan = e.portfolio.dd_cut_pending
-    assert plan["level"] == "mostly_cash" and plan["half_owed"] == 2
+    assert plan["level"] == "mostly_cash" and plan["half"]["owed"] == 2
     e.cfg.drawdown_deep_steps_enabled = False
     assert len(run(e)) == 2
     assert len(e.portfolio.positions) == 5
@@ -177,7 +177,7 @@ def test_after_the_minus_10_cut_and_a_recovery_a_held_deep_cut_sells_nothing(tmp
     assert len(run(e)) == 5 and e.portfolio.dd_cut_level == "cut_half"
     set_dd(e.portfolio, .16)
     assert run(e, quoted=[]) == []
-    assert e.portfolio.dd_cut_pending["half_owed"] == 0
+    assert e.portfolio.dd_cut_pending["half"]["owed"] == 0
     set_dd(e.portfolio, .03)
     e.cfg.drawdown_deep_steps_enabled = False
     assert run(e) == [] and len(e.portfolio.positions) == 5
@@ -185,7 +185,7 @@ def test_after_the_minus_10_cut_and_a_recovery_a_held_deep_cut_sells_nothing(tmp
 
 def test_an_unfinished_cut_half_plan_still_finishes_when_held(tmp_path):
     e = book(tmp_path, count=10, drawdown=.17, held=True)
-    _plan(e, 3, level="cut_half", planned_count=5, half_owed=5)
+    _plan(e, 3, level="cut_half", half={"owed": 5, "from": 5})
     assert len(run(e)) == 3                      # the -10% step is not held
 
 
@@ -198,13 +198,14 @@ def test_switched_off_mid_session_without_fresh_marks_plans_no_deep_cut(tmp_path
     assert e.drawdown_gov.active_level == "cut_half" and e.drawdown_gov.halt_new_entries
 
 
-@pytest.mark.parametrize("dd,level,owed", [(.12, "cut_half", 5), (.17, "mostly_cash", 5)])
-def test_a_new_plan_stores_what_the_minus_10_step_owes(tmp_path, dd, level, owed):
-    e = book(tmp_path, count=10, drawdown=dd, held=False)
+def test_a_deeper_plan_keeps_a_tally_of_the_minus_10_step_and_a_half_plan_none(tmp_path):
+    e = book(tmp_path, count=10, drawdown=.17, held=False)
     assert run(e, quoted=[]) == []               # no quotes: plan made, nothing sold
     plan = e.portfolio.dd_cut_pending
-    assert plan["level"] == level and plan["half_owed"] == owed
-    assert plan["planned_count"] == plan["remaining_count"]
+    assert plan["level"] == "mostly_cash" and plan["half"] == {"owed": 5, "from": 8}
+    e2 = book(tmp_path / "b", count=10, drawdown=.12, held=False)
+    assert run(e2, quoted=[]) == []
+    assert "half" not in e2.portfolio.dd_cut_pending      # a -10% plan is as before
 
 
 def test_switching_back_on_mid_fall_starts_the_deep_steps_afresh(tmp_path):
@@ -226,7 +227,7 @@ def test_switching_back_on_mid_fall_starts_the_deep_steps_afresh(tmp_path):
 
 def test_the_held_line_says_how_the_minus_10_half_was_counted(tmp_path):
     e = book(tmp_path, count=4, drawdown=.17, held=True)
-    _plan(e, 2, start_count=10, planned_count=8, half_owed=5)     # 6 done: the half is done
+    _plan(e, 2, half={"owed": 5, "from": 8})     # 6 done: the half is done
     run(e)
     assert "the -10% step's half is done" in _held_lines(e)[-1]["why"]
     e2 = book(tmp_path / "b", count=10, drawdown=.17, held=True)
@@ -263,7 +264,7 @@ def test_after_the_half_and_a_recovery_a_new_fall_gets_its_own_half_when_held(tm
     assert run(e, quoted=[]) == []                       # -15% plan, half_owed 0
     set_dd(e.portfolio, .09)
     assert run(e, quoted=[]) == []                       # recovery above -10%
-    assert e.portfolio.dd_cut_pending.get("half_rearmed") is True
+    assert e.portfolio.dd_cut_pending["half"] == {"armed": True}
     set_dd(e.portfolio, .12)
     e.cfg.drawdown_deep_steps_enabled = False
     assert len(run(e)) == 2 and len(e.portfolio.positions) == 3
@@ -276,6 +277,7 @@ def test_a_gapped_cut_that_sold_its_half_then_recovered_leaves_the_minus_10_step
     e.cfg.drawdown_deep_steps_enabled = False
     assert run(e, quoted=[]) == []                       # converted at -9%: half done, re-armed
     assert e.portfolio.dd_cut_level != "cut_half" and not e.portfolio.dd_cut_pending
+    assert "judges a new fall afresh" in _held_lines(e)[-1]["basis"]
     set_dd(e.portfolio, .12)
     assert len(run(e)) == 2 and len(e.portfolio.positions) == 3
 
@@ -302,3 +304,77 @@ def test_an_unfinished_half_still_finishes_after_a_recovery(tmp_path):
     assert len(run(e)) == 3 and len(e.portfolio.positions) == 5
     set_dd(e.portfolio, .12)
     assert run(e) == []
+
+
+def test_sales_in_a_second_fall_count_against_its_fresh_half(tmp_path):
+    """Review round 6: half done (20 of 40), a -15% plan opens, the book
+    recovers above -10% and falls again; the plan sells 14 in the second fall
+    (more than its fresh half of 10). Switched off then, nothing more is sold."""
+    e = book(tmp_path, count=40, drawdown=.11, held=False)
+    assert len(run(e)) == 20
+    set_dd(e.portfolio, .16)
+    assert run(e, quoted=[]) == []
+    set_dd(e.portfolio, .09)
+    assert run(e, quoted=[]) == []
+    assert e.portfolio.dd_cut_pending["half"] == {"armed": True}
+    set_dd(e.portfolio, .12)
+    assert len(run(e, quoted=list(e.portfolio.positions)[:14])) == 14
+    assert e.portfolio.dd_cut_pending["half"]["owed"] == 10
+    e.cfg.drawdown_deep_steps_enabled = False
+    assert run(e) == [] and run(e) == []
+    assert len(e.portfolio.positions) == 6
+
+
+def test_a_deeper_plan_replacing_a_re_armed_one_owes_the_new_falls_half(tmp_path):
+    """Review round 6: half done, a -15% plan, recovery (re-armed), then -21%
+    with no quotes - a -20% plan replaces it. Held, it sells the new fall's
+    half (2 of 5), as with the steps held from the start."""
+    e = book(tmp_path, count=10, drawdown=.11, held=False)
+    assert len(run(e)) == 5
+    set_dd(e.portfolio, .16)
+    run(e, quoted=[])
+    set_dd(e.portfolio, .09)
+    run(e, quoted=[])
+    set_dd(e.portfolio, .21)
+    run(e, quoted=[])
+    plan = e.portfolio.dd_cut_pending
+    assert plan["level"] == "full_halt" and plan["half"] == {"owed": 2, "from": 5}
+    e.cfg.drawdown_deep_steps_enabled = False
+    assert len(run(e)) == 2 and len(e.portfolio.positions) == 3
+
+
+def test_with_the_steps_on_the_tally_alone_writes_no_journal_line(tmp_path):
+    """Review round 6: steps on must match the old ladder - a recovery pass
+    that only re-arms the -10% tally writes no DRAWDOWN_LADDER_PENDING line."""
+    e = book(tmp_path, count=10, drawdown=.11, held=False)
+    assert len(run(e)) == 5
+    set_dd(e.portfolio, .16)
+    run(e, quoted=[])
+    before = len(e.portfolio.decision_journal)
+    set_dd(e.portfolio, .09)
+    run(e, quoted=[])
+    assert e.portfolio.dd_cut_pending["half"] == {"armed": True}
+    assert len(e.portfolio.decision_journal) == before
+
+
+def test_a_deeper_plan_replacing_one_carries_what_its_tally_still_owes(tmp_path):
+    """A -15% plan (gapped: owes the -10% half of 5) sells 2; then -21% with
+    no quotes makes a -20% plan. It owes 3 more for the -10% step, not 5."""
+    e = book(tmp_path, count=10, drawdown=.16, held=False)
+    assert len(run(e, quoted=list(e.portfolio.positions)[:2])) == 2
+    set_dd(e.portfolio, .21)
+    run(e, quoted=[])
+    assert e.portfolio.dd_cut_pending["half"]["owed"] == 3
+    e.cfg.drawdown_deep_steps_enabled = False
+    assert len(run(e)) == 3 and len(e.portfolio.positions) == 5
+
+
+def test_an_older_plan_held_above_minus_10_leaves_the_step_armed_and_says_so(tmp_path):
+    e = book(tmp_path, count=10, drawdown=.09, held=True)
+    e.portfolio.dd_cut_level = "cut_half"
+    _plan(e, 4)                                  # older plan, no tally
+    run(e, quoted=[])
+    why = _held_lines(e)[-1]["why"]
+    assert "a new fall is judged afresh" in why and "counts as done" not in why
+    set_dd(e.portfolio, .12)
+    assert len(run(e)) == 5

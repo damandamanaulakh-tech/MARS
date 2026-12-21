@@ -29,12 +29,17 @@ From the book's peak equity, each level acting once (a recovery re-arms it):
   no new buys) and the governor's reason says the step is held off; the governor's real reading is kept for the
   "already cut" bookkeeping, so a held pass never rewrites a finished -15%/-20% cut as -10% (switching the steps
   back on at the same depth does not cut that level again).
-- Every cut plan now stores `planned_count` and `half_owed` (what the -10% step still owed when the plan began:
-  the plan's own count for a -10% plan; 0 if the -10% cut had finished; the rest of an unfinished -10% plan it
-  replaced; half the holdings if the book gapped past -10%). With the steps held, an unfinished -15%/-20% plan
-  finishes only `half_owed` less the reductions made under it (its sales, stops, the owner); journal
+- Every -15%/-20% plan keeps one tally of the -10% step, `half`: `{"owed": n, "from": the plan's count when that
+  obligation began}`, or `{"armed": true}` once the obligation was met and the book recovered above -10%. A new
+  fall past -10% while the plan is open opens a fresh tally (half of what is held then). A deeper plan replacing an
+  earlier one carries what its tally still owes (or the rest of an unfinished -10% plan; 0 if the -10% cut had
+  finished; half the holdings if the book gapped past -10%). With the steps held, an unfinished deeper plan finishes
+  only what its tally still owes after the reductions made under it (its sales, stops, the owner); a plan whose
+  own count is already met completes at its own level; an armed tally leaves the -10% step armed. Journal
   `DRAWDOWN_LADDER_STEP_HELD` names the level, the holdings it still covered, what is still owed and the basis.
-  A plan made before this build stores no such count: it sells nothing more and the -10% step counts as done.
+  A plan made before this build has no tally: it sells nothing more (the -10% step counts as done unless the book
+  is above -10%). With the steps on, the tally changes nothing and writes no journal line. On a running deeper
+  sale the owner chose this ("go with B") over letting it finish (21 Dec).
 - Switching the steps back on later starts them afresh on the holdings then: during a deep fall the -15% step
   sells 80% of what is held at that moment (the -20% step all of it), as the old ladder does after its -10% half;
   the Den row and the journal line say so.
@@ -115,9 +120,19 @@ switching back on cut that level again (now: it completes at its own level, as w
 -10% half is still finished after a recovery, as an unfinished cut always has been. Refuted: the drawdown phone
 alert naming the level the ladder acts on while held; the "Settings" wording (the same as the live daily rule).
 
+## Review round 6 (21 Dec)
+
+One reviewer, a skeptic and a critic, on the round-5 change. Upheld (all owner on/off sequences in a recovery and
+a second fall): sales made under an open plan in a second fall were not counted against that fall's fresh -10%
+half, so switching off could sell one holding more than leaving the steps on; a deeper plan replacing a re-armed
+one lost the re-arm; with the steps on, the round-5 key wrote an extra journal line; an older plan's held line said
+"counts as done" where the code left the step armed. Asked whether a running deeper sale should finish or be cut
+back to the -10% share, the owner chose cut back ("go with B"); the three counts were then replaced by the one
+tally above. Mutation after the change: 40 of 40.
+
 ## Tests
 
-`trading/tests/test_drawdown_deep_hold_2026_12_21.py` (29): the default keeps every step; the governor itself is
+`trading/tests/test_drawdown_deep_hold_2026_12_21.py` (32): the default keeps every step; the governor itself is
 unchanged; the -5/-8/-10% steps are untouched when held; held at -17% sells half, not 80%, and says why; on, -17%
 sells 80%; after the half cut a deeper fall sells nothing more; a held pass never rewrites a finished deep cut
 (switching back on does not cut it again); a deep cut made by this build finishes only the -10% half; reductions
@@ -128,7 +143,10 @@ mid-session without fresh marks plans no deep cut; new plans store what the -10%
 the holdings then (24 more of the 30 held); the held line says how the -10% half was counted; (round 5) a deep
 cut whose count was met while held completes at its own level; after the half and a recovery a new fall gets its
 own half when held; a gapped cut that sold its half then recovered leaves the -10% step armed; a conversion at a
-recovery does not undo the re-arm; an unfinished half still finishes after a recovery.
+recovery does not undo the re-arm; an unfinished half still finishes after a recovery; (round 6) sales in a second
+fall count against its fresh half; a deeper plan replacing a re-armed one owes the new fall's half; one replacing a
+part-sold plan carries what its tally still owes; with the steps on the tally alone writes no journal line; an
+older plan held above -10% leaves the step armed and says so.
 `web/tests/test_drawdown_deep_hold_startup_2026_12_21.py` (14): once and never again; only that field; already
 off; no database configured; database down / not confirming; failed marker read (alone, and with the settings
 read); after the marker only a stored True brings the steps back; an owner switch-back stored before the order
@@ -136,4 +154,4 @@ could be stored stands (and the same for the daily -2% order); the real start-up
 row; /healthz, Den and Risk page.
 
 Full local suite: 5,130 passed before review round 1, 5,136 after it, 5,139 after round 2, 5,146 after round 3,
-5,141 after round 4 (the set-aside tests removed), 5,146 after round 5; mutation after round 5: 37 of 37.
+5,141 after round 4 (the set-aside tests removed), 5,146 after round 5; mutation after round 6: 40 of 40.

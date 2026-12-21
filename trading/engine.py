@@ -7043,41 +7043,58 @@ class TradingEngine:
                 if pos is None or pos.entry_date.isoformat() != entry:
                     pending["eligible"].pop(ticker)
                     pending["remaining_count"] = max(0, pending["remaining_count"] - 1)
-        if (pending and pending.get("level") in DEEP_SELL_STEPS and real_level is not None
-                and order.index(real_level) < order.index("cut_half")):
-            # Row S10 part 1b (review round 5): the book recovered above -10%
-            # while this -15%/-20% plan was open, so the -10% step has re-armed;
-            # its half for a later fall is owed afresh. Only read when the
-            # steps are held; with the steps on this key changes nothing.
-            pending["half_rearmed"] = True
+        half_book = pending.get("half") if pending else None
+        if (pending and pending.get("level") in DEEP_SELL_STEPS and isinstance(half_book, dict)
+                and real_level is not None):
+            # Row S10 part 1b (owner 21 Dec: -15%/-20% held, the -10% step kept;
+            # on a running deeper sale, "go with B" - cut it back to what the
+            # -10% step still owes). A deeper plan keeps one tally of the -10%
+            # step: {"owed": n, "from": the plan's remaining_count when that
+            # obligation began}, or {"armed": True} after a recovery above -10%
+            # once the obligation was met. Reductions under the plan (its
+            # sales, stops, the owner) count against it. Review rounds 5 and 6.
+            remaining_now = int(pending.get("remaining_count") or 0)
+            above_minus_10 = order.index(real_level) < order.index("cut_half")
+            if half_book.get("armed"):
+                if not above_minus_10:          # a new fall: a fresh half is owed
+                    pending["half"] = {"owed": max(1, int(len(p.positions) * 0.5)),
+                                       "from": remaining_now}
+            else:
+                outstanding = max(0, int(half_book.get("owed") or 0)
+                                  - max(0, int(half_book.get("from") or 0) - remaining_now))
+                if above_minus_10 and outstanding == 0:
+                    pending["half"] = {"armed": True}   # met, then recovered: re-armed
 
         if deep_held and pending and pending.get("level") in DEEP_SELL_STEPS:
             # An unfinished -15%/-20% cut sells nothing beyond what the -10%
-            # step still owes. Every plan this build makes stores `half_owed`
-            # (what the -10% step still owed when the plan began) and
-            # `planned_count`; the reductions made under the plan (its sales,
-            # stops, the owner) count against it (review rounds 1 and 2: the
-            # first cut cancelled the -10% half, the second estimated it and
-            # could sell more than it owed). A plan made before this build
-            # stores no such count: it sells nothing more, said in the journal.
+            # step still owes (its tally above). A plan made before this build
+            # has no tally: it sells nothing more, said in the journal.
             # Switching the steps back on later starts them afresh on the
             # holdings then (80% / all of what is held, as the old ladder does
             # after its -10% half); review round 4 found that keeping the old
             # plan aside to resume it could outlive its drawdown and leave a cut
             # that never finishes, so it is not kept.
             remaining = int(pending.get("remaining_count") or 0)
-            half_owed, planned = pending.get("half_owed"), pending.get("planned_count")
-            rearmed = bool(pending.get("half_rearmed"))
+            half_book = pending.get("half")
+            armed = isinstance(half_book, dict) and bool(half_book.get("armed"))
+            recovered = real_level is not None and order.index(real_level) < order.index("cut_half")
             if remaining == 0:
                 owed = 0
                 basis = "the deeper cut's own count was already met"
-            elif isinstance(half_owed, int) and isinstance(planned, int):
-                owed = max(0, half_owed - max(0, planned - remaining))
-                basis = "stored with the plan"
+            elif armed:
+                owed = 0
+                basis = ("its -10% half was done and the book recovered above -10%, so the -10% "
+                         "step judges a new fall afresh")
+            elif isinstance(half_book, dict):
+                owed = max(0, int(half_book.get("owed") or 0)
+                           - max(0, int(half_book.get("from") or 0) - remaining))
+                basis = "counted with the plan"
             else:
                 owed = 0
-                basis = ("made before this build: it stores no count of what the -10% step "
-                         "owed, so nothing more is sold and the -10% step counts as done")
+                basis = ("made before this build: it stores no count of what the -10% step owed, "
+                         "so nothing more is sold" + (" and the -10% step counts as done"
+                                                      if not recovered else
+                                                      "; the book is above -10%, so a new fall is judged afresh"))
             still = sorted(pending["eligible"])
             owed = min(owed, len(still))
             p.decision_journal.append({
@@ -7090,13 +7107,9 @@ class TradingEngine:
                         + (f"up to {owed} of the {len(still)} holding(s) it still covered "
                            "are sold (worst first) to finish the -10% step's half."
                            if owed else
-                           ("the -10% step's half is done"
-                            + ("; the book recovered above -10% while it was open, so a new fall "
-                               "is judged afresh." if rearmed else ".")
-                            if basis == "stored with the plan"
+                           ("the -10% step's half is done." if basis == "counted with the plan"
                             else f"{basis}; nothing more is sold." if remaining == 0
-                            else "this older cut stores no count of what the -10% step owed, "
-                                 "so nothing more is sold and the -10% step counts as done."))
+                            else f"{basis}."))
                         + " If the -15%/-20% steps are switched back on later, they start "
                           "afresh on the holdings then."
                         + " New buys stay stopped while the book is 8% or more below its peak."),
@@ -7105,7 +7118,6 @@ class TradingEngine:
                 pending = {"level": "cut_half", "cut_fraction": 0.50,
                            "started_at": pending.get("started_at") or now.isoformat(),
                            "remaining_count": owed, "eligible": dict(pending["eligible"]),
-                           "half_owed": owed, "planned_count": owed,
                            "converted_from": pending.get("level")}
                 p.dd_cut_pending = pending
             else:
@@ -7117,12 +7129,8 @@ class TradingEngine:
                     # sales): it completes as it would with the steps on, so a
                     # later switch-back does not cut that level again.
                     done = p.dd_cut_level = old_level
-                elif rearmed:
-                    # Its -10% half is done, but the book recovered above -10%
-                    # while it was open: the -10% step stays re-armed and judges
-                    # a new fall afresh (as it does with the steps held from the
-                    # start).
-                    pass
+                elif armed or recovered:
+                    pass            # the -10% step stays armed for the next fall
                 elif order.index(done) < order.index("cut_half"):
                     done = p.dd_cut_level = "cut_half"
 
@@ -7143,20 +7151,26 @@ class TradingEngine:
                 "eligible": {t: pos.entry_date.isoformat()
                              for t, pos in p.positions.items()},
             }
-            # Row S10 part 1b: what the -10% step still owes as this plan
-            # begins, for a conversion if the deeper steps are held later.
-            pending["planned_count"] = pending["remaining_count"]
-            if level == "cut_half":
-                pending["half_owed"] = pending["remaining_count"]
-            elif order.index(done) >= order.index("cut_half"):
-                pending["half_owed"] = 0                  # the -10% cut already finished
-            elif prev and prev.get("level") == "cut_half":
-                pending["half_owed"] = int(prev.get("remaining_count") or 0)
-            elif prev and isinstance(prev.get("half_owed"), int) and isinstance(prev.get("planned_count"), int):
-                pending["half_owed"] = max(0, prev["half_owed"] - max(
-                    0, prev["planned_count"] - int(prev.get("remaining_count") or 0)))
-            elif not prev:
-                pending["half_owed"] = max(1, int(len(p.positions) * 0.5))   # gapped past -10%
+            # Row S10 part 1b: a deeper plan's tally of the -10% step (see
+            # above), for a conversion if the deeper steps are held later.
+            if level in DEEP_SELL_STEPS:
+                new_rem = pending["remaining_count"]
+                prev_half = prev.get("half") if prev else None
+                if prev and prev.get("level") == "cut_half":
+                    owed_now = int(prev.get("remaining_count") or 0)
+                elif isinstance(prev_half, dict) and not prev_half.get("armed"):
+                    owed_now = max(0, int(prev_half.get("owed") or 0) - max(
+                        0, int(prev_half.get("from") or 0) - int(prev.get("remaining_count") or 0)))
+                elif prev:
+                    # An older plan with no tally (an armed tally never reaches
+                    # here: the update above turns it into a fresh one first).
+                    owed_now = None
+                elif order.index(done) >= order.index("cut_half"):
+                    owed_now = 0                                    # the -10% cut already finished
+                else:
+                    owed_now = max(1, int(len(p.positions) * 0.5))  # gapped past -10%
+                if owed_now is not None:
+                    pending["half"] = {"owed": owed_now, "from": new_rem}
             p.dd_cut_pending = pending
 
         if pending and cut_allowed and pending["remaining_count"] > 0:
@@ -7197,7 +7211,9 @@ class TradingEngine:
 
         if pending:
             complete = pending["remaining_count"] == 0
-            if closed or pending != prior_pending or complete:
+            def _no_tally(plan):            # row S10 part 1b: the -10% tally alone is not news
+                return {k: v for k, v in (plan or {}).items() if k != "half"}
+            if closed or _no_tally(pending) != _no_tally(prior_pending) or complete:
                 p.decision_journal.append({
                     "ts": now.isoformat(),
                     "action": "DRAWDOWN_LADDER_CUT" if closed else "DRAWDOWN_LADDER_PENDING",
