@@ -130,9 +130,21 @@ one lost the re-arm; with the steps on, the round-5 key wrote an extra journal l
 back to the -10% share, the owner chose cut back ("go with B"); the three counts were then replaced by the one
 tally above. Mutation after the change: 40 of 40.
 
+## Review round 7 (21 Dec)
+
+One reviewer, a skeptic and a critic, on the round-6 tally. Upheld (an owner switch while an old deeper plan is
+open across a recovery): once stops met the old -15% plan's own count, a held pass completed it at its own level
+and threw away the -10% step's fresh half for the new fall, so two stop exits sold 0 of 8 where one sold 4; and
+switched off on the -9% pass where those stops landed, the plan completed at -15% while the book was above -10%,
+so the next fall sold nothing. Now the -10% tally decides first: an armed tally leaves the step armed, and a
+fresh half is sold (half of what is held, as held from the start) even when the old plan's count is met; a plan
+completes at its own level only below -10%. With the steps on nothing changes (baf05a9 parity checked by the
+reviewer). Refuted: a non-numeric tally in a hand-edited saved book (the app writes only whole numbers, and the
+same corruption already breaks the plan's other fields). Mutation after the change: 42 of 42.
+
 ## Tests
 
-`trading/tests/test_drawdown_deep_hold_2026_12_21.py` (32): the default keeps every step; the governor itself is
+`trading/tests/test_drawdown_deep_hold_2026_12_21.py` (38): the default keeps every step; the governor itself is
 unchanged; the -5/-8/-10% steps are untouched when held; held at -17% sells half, not 80%, and says why; on, -17%
 sells 80%; after the half cut a deeper fall sells nothing more; a held pass never rewrites a finished deep cut
 (switching back on does not cut it again); a deep cut made by this build finishes only the -10% half; reductions
@@ -146,7 +158,9 @@ own half when held; a gapped cut that sold its half then recovered leaves the -1
 recovery does not undo the re-arm; an unfinished half still finishes after a recovery; (round 6) sales in a second
 fall count against its fresh half; a deeper plan replacing a re-armed one owes the new fall's half; one replacing a
 part-sold plan carries what its tally still owes; with the steps on the tally alone writes no journal line; an
-older plan held above -10% leaves the step armed and says so.
+older plan held above -10% leaves the step armed and says so; (round 7) stops that meet the old plan never cancel
+a new fall's half (0, 1 or 2 stops: 5, 4, 4 sold); switched off at the recovery the -10% step stays armed (1 or
+2 stops); an older plan whose count stops met says so and completes at its own level.
 `web/tests/test_drawdown_deep_hold_startup_2026_12_21.py` (14): once and never again; only that field; already
 off; no database configured; database down / not confirming; failed marker read (alone, and with the settings
 read); after the marker only a stored True brings the steps back; an owner switch-back stored before the order
@@ -154,4 +168,4 @@ could be stored stands (and the same for the daily -2% order); the real start-up
 row; /healthz, Den and Risk page.
 
 Full local suite: 5,130 passed before review round 1, 5,136 after it, 5,139 after round 2, 5,146 after round 3,
-5,141 after round 4 (the set-aside tests removed), 5,146 after round 5, 5,150 after round 6; mutation after round 6: 40 of 40.
+5,141 after round 4 (the set-aside tests removed), 5,146 after round 5, 5,150 after round 6; mutation after round 7: 42 of 42.

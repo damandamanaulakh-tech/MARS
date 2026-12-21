@@ -378,3 +378,66 @@ def test_an_older_plan_held_above_minus_10_leaves_the_step_armed_and_says_so(tmp
     assert "a new fall is judged afresh" in why and "counts as done" not in why
     set_dd(e.portfolio, .12)
     assert len(run(e)) == 5
+
+
+def _fall_recover_fall(tmp_path, stops, toggle_at_recovery=False):
+    """Review round 7's sequence: 40 holdings, steps on at -16% with 30 quoted
+    (30 of a 32-name -15% plan sold, 2 left in it, 10 held), a recovery to -9%,
+    `stops` holdings leave on their stops, then -12%."""
+    e = book(tmp_path, count=40, drawdown=.16, held=False)
+    assert len(run(e, quoted=list(e.portfolio.positions)[:30])) == 30
+    assert e.portfolio.dd_cut_pending["remaining_count"] == 2
+    set_dd(e.portfolio, .09)
+    if not toggle_at_recovery:
+        assert run(e, quoted=[]) == []
+        assert e.portfolio.dd_cut_pending["half"] == {"armed": True}
+    for t in list(e.portfolio.positions)[:stops]:
+        e.portfolio.positions.pop(t)
+    if toggle_at_recovery:
+        set_dd(e.portfolio, .09)
+        e.cfg.drawdown_deep_steps_enabled = False
+        assert run(e, quoted=[]) == []
+        assert e.portfolio.dd_cut_level not in ("cut_half", "mostly_cash")   # above -10%: armed
+    set_dd(e.portfolio, .12)
+    e.cfg.drawdown_deep_steps_enabled = False
+    return e
+
+
+@pytest.mark.parametrize("stops,sold", [(0, 5), (1, 4), (2, 4)])
+def test_stops_that_meet_the_old_plan_never_cancel_a_new_falls_half(tmp_path, stops, sold):
+    """Review round 7: once stops met the stale -15% plan's own count, the
+    held pass completed it at its own level and threw away the -10% step's
+    fresh half for the new fall (2 stops sold 0 of 8). The tally decides
+    first now: half of what is held is sold, as held from the start."""
+    e = _fall_recover_fall(tmp_path, stops)
+    left = 10 - stops
+    assert len(run(e)) == sold and len(e.portfolio.positions) == left - sold
+    assert _held_lines(e)[-1]["basis"] == "counted with the plan"
+    assert e.portfolio.dd_cut_level == "cut_half"
+    assert run(e) == []                                  # the half is done once
+
+
+@pytest.mark.parametrize("stops", [1, 2])
+def test_switched_off_at_the_recovery_the_minus_10_step_stays_armed(tmp_path, stops):
+    """Review round 7, second form: switched off on the -9% pass where the
+    stops land, the plan used to complete at -15% while the book was above
+    -10%, so the next fall sold nothing. It stays armed: the next fall cuts
+    half of what is held."""
+    e = _fall_recover_fall(tmp_path, stops, toggle_at_recovery=True)
+    assert "judges a new fall afresh" in _held_lines(e)[-1]["basis"]
+    left = 10 - stops
+    assert len(run(e)) == max(1, int(left * 0.5))
+
+
+def test_an_older_plan_whose_count_stops_met_says_so_and_completes(tmp_path):
+    """A plan saved before this build (no tally) whose whole count left on
+    stops completes at its own level and says why."""
+    e = book(tmp_path, count=10, drawdown=.17, held=True)
+    _plan(e, 8)                                          # no "half": made before this build
+    for t in [f"H{i}.NS" for i in range(8)]:
+        e.portfolio.positions.pop(t)
+    set_dd(e.portfolio, .17)
+    assert run(e) == []
+    line = _held_lines(e)[-1]
+    assert line["basis"] == "the deeper cut's own count was already met" and line["half_owed"] == 0
+    assert e.portfolio.dd_cut_level == "mostly_cash" and not e.portfolio.dd_cut_pending

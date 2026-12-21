@@ -7078,17 +7078,22 @@ class TradingEngine:
             half_book = pending.get("half")
             armed = isinstance(half_book, dict) and bool(half_book.get("armed"))
             recovered = real_level is not None and order.index(real_level) < order.index("cut_half")
-            if remaining == 0:
-                owed = 0
-                basis = "the deeper cut's own count was already met"
-            elif armed:
+            # The -10% tally decides first (review round 7): a fresh half
+            # opened by a new fall still owes even when stops have met the
+            # deeper plan's own count, and an armed tally (book back above
+            # -10%) leaves the -10% step armed.
+            if armed:
                 owed = 0
                 basis = ("its -10% half was done and the book recovered above -10%, so the -10% "
                          "step judges a new fall afresh")
             elif isinstance(half_book, dict):
                 owed = max(0, int(half_book.get("owed") or 0)
                            - max(0, int(half_book.get("from") or 0) - remaining))
-                basis = "counted with the plan"
+                basis = ("the deeper cut's own count was already met" if not owed and remaining == 0
+                         else "counted with the plan")
+            elif remaining == 0:
+                owed = 0
+                basis = "the deeper cut's own count was already met"
             else:
                 owed = 0
                 basis = ("made before this build: it stores no count of what the -10% step owed, "
@@ -7124,13 +7129,17 @@ class TradingEngine:
                 old_level = pending.get("level")
                 pending = {}
                 p.dd_cut_pending = {}
-                if remaining == 0:
+                if armed or recovered:
+                    # Back above -10%: the recovery has already re-armed the
+                    # ladder; the -10% step stays armed for the next fall
+                    # (review round 7: completing here at the deeper level
+                    # marked the -10% step done while the book was above it).
+                    pass
+                elif remaining == 0:
                     # Its whole count already met (stops, the owner, its own
                     # sales): it completes as it would with the steps on, so a
                     # later switch-back does not cut that level again.
                     done = p.dd_cut_level = old_level
-                elif armed or recovered:
-                    pass            # the -10% step stays armed for the next fall
                 elif order.index(done) < order.index("cut_half"):
                     done = p.dd_cut_level = "cut_half"
 
