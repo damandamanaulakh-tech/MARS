@@ -7100,7 +7100,13 @@ class TradingEngine:
                          "so nothing more is sold" + (" and the -10% step counts as done"
                                                       if not recovered else
                                                       "; the book is above -10%, so a new fall is judged afresh"))
-            still = sorted(pending["eligible"])
+            eligible_now = dict(pending["eligible"])
+            if owed > len(eligible_now):
+                # A new fall's half is counted on everything held, so it is
+                # taken from everything held: holdings that joined after the
+                # old plan was made (owner buys) count too (round-7 critic).
+                eligible_now = {t: pos.entry_date.isoformat() for t, pos in p.positions.items()}
+            still = sorted(eligible_now)
             owed = min(owed, len(still))
             p.decision_journal.append({
                 "ts": now.isoformat(), "action": "DRAWDOWN_LADDER_STEP_HELD",
@@ -7122,7 +7128,7 @@ class TradingEngine:
             if owed:
                 pending = {"level": "cut_half", "cut_fraction": 0.50,
                            "started_at": pending.get("started_at") or now.isoformat(),
-                           "remaining_count": owed, "eligible": dict(pending["eligible"]),
+                           "remaining_count": owed, "eligible": eligible_now,
                            "converted_from": pending.get("level")}
                 p.dd_cut_pending = pending
             else:

@@ -441,3 +441,24 @@ def test_an_older_plan_whose_count_stops_met_says_so_and_completes(tmp_path):
     line = _held_lines(e)[-1]
     assert line["basis"] == "the deeper cut's own count was already met" and line["half_owed"] == 0
     assert e.portfolio.dd_cut_level == "mostly_cash" and not e.portfolio.dd_cut_pending
+
+
+
+def test_a_new_falls_half_counts_holdings_bought_after_the_old_plan(tmp_path):
+    """Round-7 critic: the old -15% plan covered 3 names, then the owner bought
+    7 more; the new fall's half is 5 of the 10 held, not 3."""
+    e = book(tmp_path, count=10, drawdown=.16, held=False)
+    assert len(run(e, quoted=list(e.portfolio.positions)[:7])) == 7    # 7 of a plan of 8
+    set_dd(e.portfolio, .09)
+    assert run(e, quoted=[]) == []
+    assert e.portfolio.dd_cut_pending["half"] == {"armed": True}
+    for i in range(7):                                   # owner buys during the fall
+        t = f"N{i}.NS"
+        e.portfolio.positions[t] = PaperPosition(
+            ticker=t, qty=10, entry_price=100., entry_date=NOW - timedelta(hours=1),
+            sector="Test", peak_price=100., entry_score=75., reasoning="fixture")
+    set_dd(e.portfolio, .12)
+    e.cfg.drawdown_deep_steps_enabled = False
+    assert len(run(e)) == 5 and len(e.portfolio.positions) == 5
+    assert _held_lines(e)[-1]["half_owed"] == 5
+    assert run(e) == []
