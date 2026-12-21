@@ -101,15 +101,32 @@ def damage_reading(history: Dict[str, pd.DataFrame]) -> Optional[dict]:
     }
 
 
-def is_fresh(reading: Optional[dict], today: Optional[str] = None) -> bool:
-    """A stored reading is trusted MAX_AGE_DAYS from its asof; anything
-    older and every consumer falls back to what it did before Node 9."""
+def freshness(reading: Optional[dict], today: Optional[str] = None) -> str:
+    """"fresh", "missing" (no reading or no readable date), "stale" (older
+    than MAX_AGE_DAYS) or "future" (dated after today).
+
+    Row S39 (XR-046): a reading dated AFTER today can only be a corrupt or
+    wrongly dated store, and it used to pass as fresh (a negative age is
+    below any limit), so Ocean's damage rail R2 and the register's FII-08/09
+    trusted it. "Today" for that check is the later of the given/UTC date and
+    the India date, so a real reading dated by an IST session is never
+    refused in the hours the two dates differ."""
     if not reading or not reading.get("asof"):
-        return False
-    from datetime import date, timedelta
+        return "missing"
+    from datetime import date, datetime, timedelta, timezone
     try:
         ref = date.fromisoformat(str(today)) if today else date.today()
-        return (ref - date.fromisoformat(str(reading["asof"])[:10])
-                ) <= timedelta(days=MAX_AGE_DAYS)
+        asof = date.fromisoformat(str(reading["asof"])[:10])
     except ValueError:
-        return False
+        return "missing"
+    latest = ref if today else max(ref, datetime.now(timezone(timedelta(hours=5, minutes=30))).date())
+    if asof > latest:
+        return "future"
+    return "fresh" if (ref - asof) <= timedelta(days=MAX_AGE_DAYS) else "stale"
+
+
+def is_fresh(reading: Optional[dict], today: Optional[str] = None) -> bool:
+    """A stored reading is trusted MAX_AGE_DAYS from its asof; anything
+    older, or dated after today (row S39), and every consumer falls back to
+    what it did before Node 9."""
+    return freshness(reading, today) == "fresh"

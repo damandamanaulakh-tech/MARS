@@ -93,7 +93,7 @@ All 165 original records are retained. Evidence classification describes the rev
 | XR-009 | DECISION | Money path | JUDGMENT: missing inputs in the composite score (earnings growth, catalyst, short interest) read as neutral 50, which avoids fake bearishness but hides how much of the score is real. | PARTIAL_DEPLOYED_PERSISTENCE_VERIFIED_RUNTIME_PENDING |
 | XR-017 | DECISION | Money path | JUDGMENT: k x ATR targets and ATR stops are trading exits, not fair values; the review asked for a 'target type' label. | NOT_STARTED |
 | XR-028 | P3 | Money path | The P/E part of the fundamentals score gives a loss-making company (negative P/E) the top score. | NOT_STARTED |
-| XR-046 | P3 | Money path | The 'is this damage reading fresh' test accepts a reading dated in the future. | NOT_STARTED |
+| XR-046 | P3 | Money path | The 'is this damage reading fresh' test accepts a reading dated in the future. | IN_PROGRESS |
 | XR-049 | P3 | Money path | Portfolio.reset() says positions and trades were 'archived in the journal' but only writes their counts before clearing them. | NOT_STARTED |
 | XR-054 | P3 | Money path | Pyramiding (adding to winners) is off, but if switched on it adds before the kill-switch sell-off with no kill-switch, sector, heat or liquidity check, can push cash slightly negative, and leaves the stop and target on the old entry. | NOT_STARTED |
 | XR-081 | P3 | Money path | The candle confirmation reads the last bar's High/Low/Volume as-is: a missing High/Low passes the 'strong close' test and a missing volume falls back to an older day. | DEPLOYED_HEALTH_VERIFIED_RUNTIME_PENDING |
