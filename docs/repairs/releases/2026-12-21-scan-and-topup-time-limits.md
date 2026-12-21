@@ -11,9 +11,10 @@ pass", and on the limits card: "10 min scan, 25 min top-up (Recommended)".
   call. On a network that accepts and then stalls, one scan pass could wait about an hour (120 x
   30 s, then Yahoo), holding the mode lock: the 30-minute exit check waited 60 s and stood down.
 - **NEW-06 (top-up).** The morning top-up (`scheduler._daily_universe_topup`, ~1,000-1,400 names)
-  had no time limit. When the app slept through 08:30 it runs first inside the 09:20 job under the
-  rotation lock, and the 30-minute exit check counts a held rotation lock as covered, so exits
-  waited as long as the top-up took.
+  had no time limit. When the app slept through 08:30 it runs first inside the 09:20 job, before the
+  scans, so on a bad network the day's buying started as late as the top-up took. (Exits were not
+  held by it: the top-up takes the rotation lock, not the mode lock the exit check needs - review 1
+  corrected an earlier draft of this record that said otherwise.)
 
 ## Change
 
@@ -38,18 +39,29 @@ Top-up (`trading/history_store.py`, `web/scheduler.py`):
 - `_daily_universe_topup` passes `time_budget_s = DAILY_TOPUP_LIMIT_S = 1500` (25 minutes) to
   `top_up_history`, which already stopped cleanly between names.
 - `top_up_history` now also returns `remaining_tickers`: the names a bounded run did not reach.
-- Order: held names first, then the names the last run's limit left out (kept in the
-  `data_refresh` settings doc under `daily_topup_carry`, filtered to the current list), then the
-  rest. A name cut one morning goes first the next.
+- Order: held names first, those the last run's limit left out at their head; then the 191 study-panel
+  names the breadth gate reads; then the other names it left out (kept in the `data_refresh` settings
+  doc under `daily_topup_carry`, filtered to the current list); then the rest. A name cut one morning
+  goes first the next, held or not.
+- The 30-minute exit check (`_session_refresh`): when no rotation is running, the holder of the mode
+  lock is a single scan (the 5-minute Intraday pass refetching its daily panel, an owner Refresh),
+  bounded by its 10-minute price-fetch limit, so the exit check now waits up to
+  `SESSION_EXIT_SCAN_WAIT_S = 660` s for it and then runs. Before, it gave up after 60 s and lost the
+  whole slot (next check 30 minutes later). With a rotation running it still stands down after 60 s:
+  the rotation runs the exit pass itself between categories (review 1).
 - A run that stops counts as the day's top-up: the ledger is written and 09:20 does not start a
   second 25 minutes. The journal line `DATA_REFRESH_DAILY` says it STOPPED at the 25-minute limit,
   with the count and the first 30 names. An unreadable carry only loses the order; the run goes on.
 
 ## Money impact
 
-- No buy, sell, size or exit rule changes. On a bad network a scan pass now finishes within about
-  10 minutes with the names it could read, and the exit check runs instead of waiting up to an
-  hour. A stock left out of one pass is simply not considered for a buy in that pass.
+- No buy, sell, size or exit rule changes. On a bad network the price fetch of a scan pass now stops
+  at about 10 minutes with the names it could read, instead of waiting up to an hour. For the
+  Momentum and Intraday passes that is the whole network wait; the Short, Swing and Positional passes
+  also look up news per scored stock (see Known limits), which this row does not bound. A stock left
+  out of one pass is simply not considered for a buy in that pass.
+- With the app asleep at 08:30, the 09:20 job's top-up now stops at 25 minutes, so the day's scans
+  (and buys) start at most about 25 minutes late instead of as late as a bad network made them.
 - On a full morning the top-up takes about 25 minutes (the 14 Oct keep-alive reading: ~25 minutes
   for ~1,300 names), so some names may be left a day older on some mornings; they go first the next
   morning. The scan keeps using a stored history up to 5 days old (`STORE_MAX_AGE_DAYS`), so those
@@ -59,14 +71,26 @@ Top-up (`trading/history_store.py`, `web/scheduler.py`):
 
 - The limit covers the scanned list's price fetch. The one benchmark fetch after it (one name, its
   own 30-second timeout) and other network calls inside a pass are not bounded by this row: the
-  per-stock news fetch and the PIB policy feed inside scoring, the flows read, and the quote
-  fallback. They are separate calls with their own timeouts except the PIB feed, which has none
-  (feedparser opens the URL with no timeout; cached 15 minutes once it returns).
+  per-stock news fetch inside scoring (Short, Swing and Positional give the catalyst a weight, so one
+  Yahoo news call per scored stock, 30-second timeout, no cache - on a stalled network that alone can
+  hold a pass far longer than 10 minutes), the PIB policy feed (feedparser opens the URL with no
+  timeout; cached 15 minutes once it returns), the flows read, and the quote fallback. Bounding them
+  is its own row (review 1).
 - The deadline cannot stop a request already in progress; the overrun is one request (Upstox
   30-second timeout per wait, Yahoo one 4-name batch).
 - The order of a cut is deterministic: held names first, then the scan list's own order (held,
   then alphabetical). The scan's network names are those the store lacks or holds over 5 days old,
   so with the daily top-up working they are few.
+
+## Review 1 (21 Dec)
+
+Two reviewers (scan fetch, top-up), a skeptic each and a critic. Upheld and fixed: a held name the
+top-up's limit cut went back to its alphabetical place and was cut again every morning. Refuted: the
+'not reached within the limit' label for names whose Yahoo step the deadline cut (accurate), and the
+news-fetch wait (it predates this row; the wording above now says so plainly). The critic's points,
+each checked in the code and fixed: the exit check gave up after 60 s behind a single bounded scan
+(now waits up to 660 s when no rotation runs); the study panel now goes before the carry; and this
+record's first draft said the top-up held exits back, which it does not (it delayed buying).
 
 ## Tests
 
@@ -79,4 +103,10 @@ Top-up (`trading/history_store.py`, `web/scheduler.py`):
   then the rest; a stopped run names who it left, carries them and counts as done; a fetch-cap stop
   is not called a time limit; an older summary shape still works; an unreadable carry never stops
   the run; 09:20 does not start a second 25 minutes after a stopped 08:30; `top_up_history` lists
-  the names it did not reach.
+  the names it did not reach; (review 1) a held name cut one morning goes first the next; a stop with
+  no failures is still journaled; the study panel goes before the carry.
+- `web/tests/test_exit_wait_for_a_scan_2026_12_21.py`: the wait is the scan limit plus a minute; a
+  slow single scan is waited for and the exit pass then runs; a holder past that wait still stands
+  down and says so; behind a rotation the short wait still applies. The existing "never blocks behind
+  a rotation" test now holds the rotation lock, the state it names.
+- Mutation check: 30 of 30 guards caught (after removing one redundant step found by it).

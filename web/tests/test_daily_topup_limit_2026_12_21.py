@@ -89,9 +89,22 @@ def test_held_names_go_first_then_the_last_runs_leftovers(wired):
     install({"ok": 0, "skipped_fresh": 0, "failed": 0, "total": 6, "remaining": 0,
              "stopped": "", "remaining_tickers": []})
     scheduler._daily_universe_topup()
-    # held (sorted), then the carry still in scope (SOLD.NS has left it), then the rest sorted
-    assert seen["keys"] == ["AHELD.NS", "ZHELD.NS", "TCS.NS", "BEL.NS",
-                            "INFY.NS", "PANEL.NS"]
+    # held (sorted), then the study panel, then the carry still in scope (SOLD.NS
+    # has left it), then the rest sorted
+    assert seen["keys"] == ["AHELD.NS", "ZHELD.NS", "PANEL.NS", "TCS.NS", "BEL.NS",
+                            "INFY.NS"]
+
+
+def test_a_held_name_cut_one_morning_goes_first_the_next(wired):
+    """Review 1: a cut HELD name went back to its alphabetical place among
+    the held names and was cut again every morning."""
+    st, seen, install, p = wired
+    st.doc[scheduler.DAILY_TOPUP_CARRY_KEY] = ["ZHELD.NS", "INFY.NS"]
+    install({"ok": 0, "skipped_fresh": 0, "failed": 0, "total": 6, "remaining": 0,
+             "stopped": "", "remaining_tickers": []})
+    scheduler._daily_universe_topup()
+    assert seen["keys"] == ["ZHELD.NS", "AHELD.NS", "PANEL.NS", "INFY.NS", "BEL.NS",
+                            "TCS.NS"]
 
 
 def test_a_stopped_run_names_who_it_left_and_counts_as_done(wired):
