@@ -948,7 +948,9 @@ def _migrate_drawdown_deep_steps_off(cfg, p) -> bool:
                 "of the holdings) and -20% step (sells all of them) are held off. "
                 "A deeper drawdown sells nothing beyond the -10% step (cut half). "
                 "The -5%, -8% and -10% steps, stops, targets and sizes are "
-                "unchanged. The setting 'Drawdown -15/-20% Sell Steps On' in "
+                "unchanged; in a deep fall new buys stay stopped until the book "
+                "is back above -8% of its peak or the remaining holdings leave on "
+                "their own exits. The setting 'Drawdown -15/-20% Sell Steps On' in "
                 "Settings can switch them back; this start-up step does not run "
                 "again."),
     })

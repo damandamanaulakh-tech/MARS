@@ -6332,7 +6332,7 @@
     "priority": "P1",
     "area": "Money path",
     "finding": "The drawdown ladder sells 80% of the holdings once the book is 15% below its peak (mostly_cash) and all of them at 20% (full_halt). With the daily -2% rule retired (OWN-DAYKILL-01), the owner held these two deepest sell steps off until row S10 part 2.",
-    "impact": "MONEY: with the steps held off a fall of 15% or 20% from the peak sells nothing beyond the -10% step (cut half). The -5% (new buys at 75% size), -8% (no new buys) and -10% (cut half) steps, stops, targets, sizes and buy rules are unchanged. An unfinished -15%/-20% cut stops selling; the -10% step then counts as done until the book recovers above -10%.",
+    "impact": "MONEY: with the steps held off a fall of 15% or 20% from the peak sells nothing beyond the -10% step (cut half, once). The -5%, -8% and -10% steps, stops, targets, sizes and buy rules are unchanged. An unfinished -15%/-20% cut finishes only what the -10% step owes. In a deep fall new buys stay stopped while holdings remain and the book is 8% or more below its peak (the old -20% step emptied the book and restarted buying).",
     "source_severity": "HIGH",
     "source_status": "OWNER DECISION 21 Dec 2026 (\"Hold both steps off\")",
     "updated_state": "LOCAL_TESTED",
@@ -6350,7 +6350,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "Full local suite 5,130 passed; 26 new tests (15 engine/governor, 11 start-up and screens); mutation 22 of 22.",
+    "test_result": "Full local suite 5,130 passed before the review fixes; 32 new tests (21 engine/governor, 11 start-up and screens); mutation 29 of 29.",
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""

@@ -90,17 +90,64 @@ def test_held_after_the_half_cut_a_deeper_fall_sells_nothing_more(tmp_path):
     assert len(e.portfolio.positions) == 10 and not e.portfolio.dd_cut_pending
 
 
-def test_an_unfinished_deep_cut_sells_nothing_more_once_held(tmp_path):
-    e = book(tmp_path, count=10, drawdown=.17, held=True)
+def _deep_plan(e, remaining, level="mostly_cash", **extra):
     e.portfolio.dd_cut_pending = {
-        "level": "mostly_cash", "cut_fraction": 0.8, "started_at": NOW.isoformat(),
-        "remaining_count": 6,
-        "eligible": {t: pos.entry_date.isoformat() for t, pos in e.portfolio.positions.items()}}
-    assert run(e) == []
+        "level": level, "cut_fraction": 0.8 if level == "mostly_cash" else 1.0,
+        "started_at": NOW.isoformat(), "remaining_count": remaining,
+        "eligible": {t: pos.entry_date.isoformat() for t, pos in e.portfolio.positions.items()},
+        **extra}
+
+
+def test_an_older_unfinished_deep_cut_sells_only_the_minus_10_half_once_held(tmp_path):
+    """Review 21 Dec + owner "Keep the -10% step": a -15% cut that sold nothing
+    (book gapped past -10%) still owes the -10% step's half, not 0 and not 80%."""
+    e = book(tmp_path, count=10, drawdown=.17, held=True)
+    _deep_plan(e, 8)                                 # made before this build: no counts
+    assert len(run(e)) == 5
     assert not e.portfolio.dd_cut_pending and e.portfolio.dd_cut_level == "cut_half"
     held = [j for j in e.portfolio.decision_journal if j.get("action") == "DRAWDOWN_LADDER_STEP_HELD"]
-    assert len(held) == 1 and held[0]["level"] == "mostly_cash" and held[0]["remaining_count"] == 6
-    assert run(e) == []                          # and it stays that way
+    assert len(held) == 1 and held[0]["level"] == "mostly_cash" and held[0]["half_owed"] == 5
+    assert "estimated" in held[0]["basis"]
+    assert run(e) == []                              # and nothing more after that
+
+
+def test_a_deep_cut_that_already_sold_some_finishes_only_the_rest_of_the_half(tmp_path):
+    e = book(tmp_path, count=10, drawdown=.17, held=True)
+    _deep_plan(e, 5, start_count=10, planned_count=8)    # 3 of its 8 already done
+    assert len(run(e)) == 2                          # half of 10 = 5, less the 3 done
+    assert e.portfolio.dd_cut_level == "cut_half"
+
+
+def test_a_deep_cut_past_the_half_sells_nothing_more(tmp_path):
+    e = book(tmp_path, count=4, drawdown=.17, held=True)
+    _deep_plan(e, 2, start_count=10, planned_count=8)    # 6 already done, half was 5
+    assert run(e) == []
+    assert not e.portfolio.dd_cut_pending and e.portfolio.dd_cut_level == "cut_half"
+
+
+def test_after_the_minus_10_cut_a_held_deep_cut_sells_nothing(tmp_path):
+    e = book(tmp_path, count=10, drawdown=.25, held=True)
+    e.portfolio.dd_cut_level = "cut_half"
+    _deep_plan(e, 10, level="full_halt", start_count=10, planned_count=10)
+    assert run(e) == [] and len(e.portfolio.positions) == 10
+
+
+def test_the_held_line_lists_only_holdings_still_held(tmp_path):
+    e = book(tmp_path, count=7, drawdown=.17, held=True)
+    _deep_plan(e, 5)
+    for t in ("H2.NS", "H3.NS", "H4.NS", "H5.NS", "H6.NS"):
+        e.portfolio.positions.pop(t)                 # sold by stops meanwhile
+    run(e, allowed=False)
+    line = [j for j in e.portfolio.decision_journal if j.get("action") == "DRAWDOWN_LADDER_STEP_HELD"][-1]
+    assert line["not_sold"] == ["H0.NS", "H1.NS"] and line["remaining_count"] == 0
+
+
+def test_a_new_plan_stores_the_counts_a_conversion_needs(tmp_path):
+    e = book(tmp_path, count=10, drawdown=.17, held=False)
+    marks = {t: 100. for t in e.portfolio.positions}
+    assert e._update_drawdown({}, NOW, cut_allowed=True, marks=marks) == []   # no quotes: plan made, nothing sold
+    plan = e.portfolio.dd_cut_pending
+    assert plan["start_count"] == 10 and plan["planned_count"] == plan["remaining_count"] == 8
 
 
 def test_an_unfinished_cut_half_plan_still_finishes_when_held(tmp_path):
@@ -126,3 +173,18 @@ def test_a_completed_deep_cut_is_read_back_as_the_cut_half_step_when_held(tmp_pa
     e.portfolio.dd_cut_level = "mostly_cash"
     assert run(e) == []
     assert e.portfolio.dd_cut_level == "cut_half" and len(e.portfolio.positions) == 4
+
+
+def test_an_older_deep_cut_counts_the_ladders_own_earlier_sales(tmp_path):
+    """A plan made before this build has no counts: the half is measured on the
+    holdings now plus the ladder's sales since the cut began (3 sold, 7 held =
+    10, half 5, 2 still owed). A sale from before the cut began does not count."""
+    from trading.paper import ClosedTrade
+    e = book(tmp_path, count=7, drawdown=.17, held=True)
+    _deep_plan(e, 5)
+    for i, when in enumerate([NOW, NOW, NOW, NOW - timedelta(days=5)]):
+        e.portfolio.trades.append(ClosedTrade(
+            ticker=f"S{i}.NS", qty=10, entry_date=NOW - timedelta(days=9), exit_date=when,
+            entry_price=100., exit_price=90., gross_pnl=-100., costs=0., net_pnl=-100.,
+            reason="DRAWDOWN_LADDER", sector="Test", entry_score=75., reasoning="fixture"))
+    assert len(run(e)) == 2

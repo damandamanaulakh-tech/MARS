@@ -7029,28 +7029,6 @@ class TradingEngine:
         closed: List[str] = []
         p = self.portfolio
         pending = p.dd_cut_pending
-        if deep_held and pending and pending.get("level") in DEEP_SELL_STEPS:
-            # A -15% or -20% cut still unfinished when the owner held those
-            # steps off sells nothing more. The -10% step's cut is counted as
-            # done (the deeper plan had taken it over), so the ladder sells
-            # again only after the book recovers above -10% and falls back.
-            p.decision_journal.append({
-                "ts": now.isoformat(), "action": "DRAWDOWN_LADDER_STEP_HELD",
-                "level": pending.get("level"),
-                "remaining_count": pending.get("remaining_count"),
-                "not_sold": sorted(pending.get("eligible") or {}),
-                "why": ("Your order (21 Dec): the drawdown ladder's -15% and "
-                        "-20% sell steps are held off. This unfinished cut sells "
-                        "nothing more; the -10% step counts as done, and new "
-                        "buys stay stopped while the book is 8% or more below "
-                        "its peak."),
-            })
-            pending = {}
-            p.dd_cut_pending = {}
-            if order.index(done) < order.index("cut_half"):
-                done = "cut_half"
-            p.dd_cut_level = done if done not in DEEP_SELL_STEPS else "cut_half"
-            done = p.dd_cut_level
         prior_pending = copy.deepcopy(pending)
         # A stop/owner exit can satisfy the reduction between refreshes.
         # Entry identity prevents a later holding of the same ticker from
@@ -7061,6 +7039,58 @@ class TradingEngine:
                 if pos is None or pos.entry_date.isoformat() != entry:
                     pending["eligible"].pop(ticker)
                     pending["remaining_count"] = max(0, pending["remaining_count"] - 1)
+
+        if deep_held and pending and pending.get("level") in DEEP_SELL_STEPS:
+            # Row S10 part 1b, owner 21 Dec 2026: "Hold both steps off" and
+            # "Keep the -10% step". An unfinished -15%/-20% cut sells nothing
+            # beyond what the -10% step owes: half the holdings counted when the
+            # cut began, less the reductions already made (sales, stops, the
+            # owner). Plans made by this build store those counts; an older plan
+            # is estimated from the holdings now plus the ladder's own sales
+            # since it started. Review 21 Dec: the first cut cancelled the -10%
+            # step's half as well, against the owner's second answer.
+            remaining = int(pending.get("remaining_count") or 0)
+            start, planned = pending.get("start_count"), pending.get("planned_count")
+            if isinstance(start, int) and isinstance(planned, int) and start > 0:
+                reduced = max(0, planned - remaining)
+                basis = "the plan's own counts"
+            else:
+                started = str(pending.get("started_at") or "")
+                reduced = sum(1 for tr in p.trades
+                              if getattr(tr, "reason", "") == "DRAWDOWN_LADDER"
+                              and getattr(tr, "exit_date", None) is not None
+                              and tr.exit_date.isoformat() >= started)
+                start = len(p.positions) + reduced
+                basis = "estimated: holdings now plus the ladder's sales since the cut began"
+            if order.index(done) >= order.index("cut_half"):
+                owed = 0                                   # the -10% cut already finished
+            else:
+                owed = max(0, max(1, int(start * 0.5)) - reduced)
+            owed = min(owed, len(pending["eligible"]))
+            p.decision_journal.append({
+                "ts": now.isoformat(), "action": "DRAWDOWN_LADDER_STEP_HELD",
+                "level": pending.get("level"), "remaining_count": remaining,
+                "not_sold": sorted(pending["eligible"]),
+                "half_owed": owed, "basis": basis,
+                "why": ("Your order (21 Dec): the drawdown ladder's -15% and -20% sell "
+                        "steps are held off and the -10% step is kept. This unfinished "
+                        "deeper cut sells nothing beyond the -10% step: "
+                        + (f"{owed} more holding(s) are sold to finish the -10% step's half."
+                           if owed else "the -10% step's half is already done.")
+                        + " New buys stay stopped while the book is 8% or more below its peak."),
+            })
+            if owed:
+                pending = {"level": "cut_half", "cut_fraction": 0.50,
+                           "started_at": pending.get("started_at") or now.isoformat(),
+                           "remaining_count": owed, "eligible": dict(pending["eligible"]),
+                           "start_count": start, "planned_count": owed,
+                           "converted_from": pending.get("level")}
+                p.dd_cut_pending = pending
+            else:
+                pending = {}
+                p.dd_cut_pending = {}
+                if order.index(done) < order.index("cut_half"):
+                    done = p.dd_cut_level = "cut_half"
 
         cut = gov.forced_cut
         pending_level = pending["level"] if pending else done
@@ -7078,6 +7108,9 @@ class TradingEngine:
                 "eligible": {t: pos.entry_date.isoformat()
                              for t, pos in p.positions.items()},
             }
+            # Row S10 part 1b review: the counts a held-step conversion needs.
+            pending["start_count"] = len(p.positions)
+            pending["planned_count"] = pending["remaining_count"]
             p.dd_cut_pending = pending
 
         if pending and cut_allowed and pending["remaining_count"] > 0:
