@@ -6326,5 +6326,33 @@
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""
+  },
+  {
+    "id": "OWN-DDHOLD-01",
+    "priority": "P1",
+    "area": "Money path",
+    "finding": "The drawdown ladder sells 80% of the holdings once the book is 15% below its peak (mostly_cash) and all of them at 20% (full_halt). With the daily -2% rule retired (OWN-DAYKILL-01), the owner held these two deepest sell steps off until row S10 part 2.",
+    "impact": "MONEY: with the steps held off a fall of 15% or 20% from the peak sells nothing beyond the -10% step (cut half). The -5% (new buys at 75% size), -8% (no new buys) and -10% (cut half) steps, stops, targets, sizes and buy rules are unchanged. An unfinished -15%/-20% cut stops selling; the -10% step then counts as done until the book recovers above -10%.",
+    "source_severity": "HIGH",
+    "source_status": "OWNER DECISION 21 Dec 2026 (\"Hold both steps off\")",
+    "updated_state": "LOCAL_TESTED",
+    "review_note": "Part 1b of row S10, asked because the S10 critic named the old ladder as the remaining whole-book sale. My question to the owner named only the -15% and -20% steps; the -10% step also sells (half the holdings) and is put to the owner separately.",
+    "draft_state": "BUILT",
+    "proposed_fix": "Config.drawdown_deep_steps_enabled (default True); risk_v2.DEEP_SELL_STEPS + DrawdownGovernor.held_levels (the governor never climbs to a held level); engine._update_drawdown sets the held levels from the switch, caps a stale level at cut_half, and drops an unfinished held-level cut (journal DRAWDOWN_LADDER_STEP_HELD); one-time start-up step state._migrate_drawdown_deep_steps_off stores False with read-back, marker drawdown_deep_off_2026_12_21, journal DRAWDOWN_DEEP_STEPS_HELD; RESET_KEEPS; /healthz drawdown_deep_steps; Den, Risk page and the Den algo-settings row say the state.",
+    "effort": "S",
+    "source_evidence": "Owner 21 Dec 2026 on the question 'Also hold off the old ladder's -15% and -20% sell steps until S10 part 2?': 'Hold both steps off'.",
+    "source_origin": "Owner order, row S10 part 1b",
+    "owner_decision": "Owner 21 Dec 2026: 'Hold both steps off' (the -15% and -20% sell steps, until S10 part 2).",
+    "owner_note": "",
+    "current_evidence": "docs/repairs/releases/2026-12-21-drawdown-deep-steps-held.md",
+    "related_id": "OWN-DAYKILL-01",
+    "acceptance": "After the deploy /healthz drawdown_deep_steps reads false; a book 15% or 20% below its peak sells nothing as DRAWDOWN_LADDER beyond the -10% step's half.",
+    "workflow": "IN_PROGRESS",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "26 new tests (15 engine/governor, 11 start-up and screens); mutation 22 of 22.",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": ""
   }
 ]

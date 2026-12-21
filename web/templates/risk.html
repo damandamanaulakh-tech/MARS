@@ -255,7 +255,7 @@
     <li><!-- risk_kill_switch_marker -->• Daily kill switch: {% if cfg.daily_kill_switch_enabled %}{{ (cfg.daily_loss_halt_pct * 100) | round(1) }}% day loss halts all new entries and sells every holding with a live quote{% else %}<strong>OFF</strong> (your order, row S10) — the daily -2% rule sells nothing and stops no buy (the drawdown ladder still applies){% endif %}</li>
     <li>• Calendar: 3-day halt before elections / Budget (real dates only — no guessed events). RBI MPC days are shown, never a halt (owner order 2026-09-30)</li>
     <li>• Sector caps: max {{ cfg.max_sector_positions }} names AND max {{ (cfg.max_sector_exposure_pct * 100) | round(0) | int }}% of equity per sector</li>
-    <li>• Drawdown ladder: -8% no-add / -10% cut half / -15% mostly cash / -20% halt</li>
+    <li><!-- risk_ladder_marker -->• Drawdown ladder: -8% no-add / -10% cut half / {% if cfg.drawdown_deep_steps_enabled %}-15% mostly cash / -20% halt{% else %}-15% and -20% steps <strong>HELD OFF</strong> (your order, row S10 part 1b) — a deeper fall sells nothing beyond the -10% cut{% endif %}</li>
   </ul>
 </div>
 {% endblock %}

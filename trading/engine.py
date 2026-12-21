@@ -6994,9 +6994,14 @@ class TradingEngine:
            as a drawdown (or a hidden cushion). paper.sync_capital now moves
            the peak by the same amount.
         Returns the tickers the cut closed."""
-        from .risk_v2 import DRAWDOWN_LEVELS
+        from .risk_v2 import DEEP_SELL_STEPS, DRAWDOWN_LEVELS
         order = ["normal"] + [name for _, name, _, _ in DRAWDOWN_LEVELS]
         gov = self.drawdown_gov
+        # Row S10 part 1b (owner 21 Dec 2026, "Hold both steps off"): while
+        # the switch is off the governor never climbs past the -10% step, so
+        # -15% and -20% sell nothing more.
+        deep_held = not bool(getattr(self.cfg, "drawdown_deep_steps_enabled", True))
+        gov.held_levels = DEEP_SELL_STEPS if deep_held else frozenset()
         saved = float(getattr(self.portfolio, "dd_peak_equity", 0.0) or 0.0)
         if saved > 0:
             gov.peak_equity = saved
@@ -7007,6 +7012,11 @@ class TradingEngine:
         if marks_ready:
             gov.update(self.portfolio.equity(valuation_marks))
 
+        if deep_held and gov.active_level in DEEP_SELL_STEPS:
+            # Switched off mid-session, before a fresh reading: the deepest
+            # level this run may act on is the -10% step.
+            gov.active_level, gov.forced_cut = "cut_half", 0.50
+            gov.halt_new_entries, gov.sizing_multiplier = True, 0.0
         level = gov.active_level if gov.active_level in order else "normal"
         done = getattr(self.portfolio, "dd_cut_level", "normal") or "normal"
         if done not in order:
@@ -7019,6 +7029,28 @@ class TradingEngine:
         closed: List[str] = []
         p = self.portfolio
         pending = p.dd_cut_pending
+        if deep_held and pending and pending.get("level") in DEEP_SELL_STEPS:
+            # A -15% or -20% cut still unfinished when the owner held those
+            # steps off sells nothing more. The -10% step's cut is counted as
+            # done (the deeper plan had taken it over), so the ladder sells
+            # again only after the book recovers above -10% and falls back.
+            p.decision_journal.append({
+                "ts": now.isoformat(), "action": "DRAWDOWN_LADDER_STEP_HELD",
+                "level": pending.get("level"),
+                "remaining_count": pending.get("remaining_count"),
+                "not_sold": sorted(pending.get("eligible") or {}),
+                "why": ("Your order (21 Dec): the drawdown ladder's -15% and "
+                        "-20% sell steps are held off. This unfinished cut sells "
+                        "nothing more; the -10% step counts as done, and new "
+                        "buys stay stopped while the book is 8% or more below "
+                        "its peak."),
+            })
+            pending = {}
+            p.dd_cut_pending = {}
+            if order.index(done) < order.index("cut_half"):
+                done = "cut_half"
+            p.dd_cut_level = done if done not in DEEP_SELL_STEPS else "cut_half"
+            done = p.dd_cut_level
         prior_pending = copy.deepcopy(pending)
         # A stop/owner exit can satisfy the reduction between refreshes.
         # Entry identity prevents a later holding of the same ticker from
