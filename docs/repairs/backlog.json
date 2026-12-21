@@ -6342,7 +6342,7 @@
     "effort": "S",
     "source_evidence": "Owner 21 Dec 2026 on the question 'Also hold off the old ladder's -15% and -20% sell steps until S10 part 2?': 'Hold both steps off'.",
     "source_origin": "Owner order, row S10 part 1b",
-    "owner_decision": "Owner 21 Dec 2026: 'Hold both steps off' (the -15% and -20% sell steps, until S10 part 2); then 'Keep the -10% step'; then 'ship S10 part 1b after S10 once all 12 checks pass'.",
+    "owner_decision": "Owner 21 Dec 2026: 'Hold both steps off' (the -15% and -20% sell steps, until S10 part 2); then 'Keep the -10% step'; then 'ship S10 part 1b after S10 once all 12 checks pass'. On the deep-fall buy stop (buys stay stopped from -8% while holdings remain): 'Keep as is for now' (revisit in S10 part 2).",
     "owner_note": "",
     "current_evidence": "docs/repairs/releases/2026-12-21-drawdown-deep-steps-held.md",
     "related_id": "OWN-DAYKILL-01",
@@ -6350,7 +6350,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "Full local suite 5,139 passed after review round 2; 42 new tests (27 engine, 15 start-up, storage and screens); mutation 41 of 41 after review round 3.",
+    "test_result": "Full local suite 5,146 passed after review round 3; 42 new tests (27 engine, 15 start-up, storage and screens); mutation 41 of 41 after review round 3.",
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""

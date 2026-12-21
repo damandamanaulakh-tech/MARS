@@ -2,7 +2,7 @@
 
 Owner, 21 Dec 2026, answering "Also hold off the old ladder's -15% and -20% sell steps until S10 part 2?":
 **"Hold both steps off"**; then "Keep the -10% step"; then "ship S10 part 1b after S10 once all 12 checks
-pass". Asked because the S10 part 1 review named the old ladder as the whole-book sale
+pass"; then, on the deep-fall buy stop, "Keep as is for now". Asked because the S10 part 1 review named the old ladder as the whole-book sale
 that remains once the daily -2% rule is off.
 
 ## The ladder before
@@ -53,8 +53,9 @@ A fall of 15% or more from the peak sells at most the -10% step's half of the ho
 New buys stay stopped from -8%, as before - and, because nothing past -10% empties the book any more, they stay
 stopped until the book climbs back above -8% of its peak or the remaining holdings leave on their own stops,
 targets, trails or holding limits. Under the old ladder the -20% step sold everything, the empty book reset its
-peak, and buying restarted at once; that path is gone while the steps are held (review, 21 Dec; whether the peak
-should reset some other way is the owner's decision and is put to the owner).
+peak, and buying restarted at once; that path is gone while the steps are held (review, 21 Dec). Put to the owner
+with four options (keep; restart after the -10% sale; buy smaller; never stop), the owner chose "Keep as is for
+now", to be revisited inside row S10 part 2.
 
 ## Known limits
 
@@ -63,7 +64,7 @@ should reset some other way is the owner's decision and is put to the owner).
 - An unfinished -15%/-20% cut made before this build (none is expected: it needs the book 15% below its peak)
   sells nothing more and the -10% step counts as done; the journal line says so.
 - In a deep fall new buys stay stopped for as long as holdings remain and the book is 8% or more below its peak
-  (see Expected effect); put to the owner.
+  (see Expected effect); the owner chose to keep it as is for now and revisit it in row S10 part 2.
 
 ## Review (21 Dec)
 
@@ -113,5 +114,5 @@ read); after the marker only a stored True brings the steps back; an owner switc
 could be stored stands (and the same for the daily -2% order); the real start-up runs it; reset keeps it; the Den
 row; /healthz, Den and Risk page; (round 3) the set-aside cut survives the database round trip.
 
-Full local suite: 5,130 passed before review round 1, 5,136 after it, 5,139 after round 2; mutation after round 3:
-41 of 41.
+Full local suite: 5,130 passed before review round 1, 5,136 after it, 5,139 after round 2, 5,146 after round 3;
+mutation after round 3: 41 of 41.
