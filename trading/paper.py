@@ -314,10 +314,6 @@ class Portfolio:
     # quotes are incomplete. Saved with the book, never recomputed smaller
     # from its remainder on the next refresh.
     dd_cut_pending: dict = field(default_factory=dict)
-    # Row S10 part 1b (review round 3): an unfinished -15%/-20% cut set aside
-    # unchanged while the owner holds those steps off; it resumes as it stood
-    # if the steps are switched back on. Saved with the book.
-    dd_cut_dormant: dict = field(default_factory=dict)
     mark_snapshot: dict = field(default_factory=dict)
     last_save: Optional[str] = None
     # Process-local acknowledgement state; a configured durable store supplies
@@ -455,7 +451,6 @@ class Portfolio:
             "dd_peak_equity": self.dd_peak_equity,  # drawdown-governor peak
             "dd_cut_level": self.dd_cut_level,      # ladder level already cut
             "dd_cut_pending": self.dd_cut_pending,
-            "dd_cut_dormant": self.dd_cut_dormant,
             "mark_snapshot": self.mark_snapshot,
             "loss_day": self.loss_day,               # 2-loss halt state
             "loss_count": self.loss_count,
@@ -555,7 +550,6 @@ class Portfolio:
             p.dd_peak_equity = float(data.get("dd_peak_equity", 0.0) or 0.0)
             p.dd_cut_level = str(data.get("dd_cut_level") or "normal")
             p.dd_cut_pending = dict(data.get("dd_cut_pending") or {})
-            p.dd_cut_dormant = dict(data.get("dd_cut_dormant") or {})
             p.mark_snapshot = dict(data.get("mark_snapshot") or {})
             p.loss_day = data.get("loss_day")
             p.loss_count = int(data.get("loss_count", 0) or 0)

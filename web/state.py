@@ -90,7 +90,6 @@ def _hydrate_portfolio_from_mongo(p: Portfolio, doc: dict) -> None:
     p.dd_peak_equity = float(doc.get("dd_peak_equity", 0.0) or 0.0)
     p.dd_cut_level = str(doc.get("dd_cut_level") or "normal")
     p.dd_cut_pending = dict(doc.get("dd_cut_pending") or {})
-    p.dd_cut_dormant = dict(doc.get("dd_cut_dormant") or {})
     p.mark_snapshot = dict(doc.get("mark_snapshot") or {})
     p.loss_day = doc.get("loss_day")
     p.loss_count = int(doc.get("loss_count", 0) or 0)
@@ -327,7 +326,6 @@ def _patch_portfolio_save_to_mirror_mongo() -> None:
             "dd_peak_equity": self.dd_peak_equity,
             "dd_cut_level": getattr(self, "dd_cut_level", "normal"),
             "dd_cut_pending": getattr(self, "dd_cut_pending", {}) or {},
-            "dd_cut_dormant": getattr(self, "dd_cut_dormant", {}) or {},
             "mark_snapshot": getattr(self, "mark_snapshot", {}) or {},
             "loss_day": self.loss_day,
             "loss_count": self.loss_count,

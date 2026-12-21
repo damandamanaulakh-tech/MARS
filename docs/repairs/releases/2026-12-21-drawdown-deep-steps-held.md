@@ -35,10 +35,9 @@ From the book's peak equity, each level acting once (a recovery re-arms it):
   finishes only `half_owed` less the reductions made under it (its sales, stops, the owner); journal
   `DRAWDOWN_LADDER_STEP_HELD` names the level, the holdings it still covered, what is still owed and the basis.
   A plan made before this build stores no such count: it sells nothing more and the -10% step counts as done.
-- The unfinished -15%/-20% plan itself is set aside unchanged (`portfolio.dd_cut_dormant`, saved with the book in
-  JSON and Mongo). If the owner switches the steps back on, it resumes as it stood - its level, eligible holdings
-  and count, less what has left the book since (journal `DRAWDOWN_LADDER_STEP_RESUMED`) - and never owes less
-  than a plan still open; it is never re-sized on the smaller book.
+- Switching the steps back on later starts them afresh on the holdings then: during a deep fall the -15% step
+  sells 80% of what is held at that moment (the -20% step all of it), as the old ladder does after its -10% half;
+  the Den row and the journal line say so.
 - Den algo settings: "Drawdown -15/-20% Sell Steps On (1/0)"; a factory reset keeps it (`RESET_KEEPS`).
   `/healthz` `drawdown_deep_steps`. The Den's ladder line marks the two steps HELD OFF; the Risk page says so;
   the owner's manual (APP_BRIEF) and the live-set record (FINAL_SET_V1_3) say so.
@@ -88,31 +87,39 @@ daily -2% order); the held line no longer calls holdings "not sold" that the -10
 
 ## Review round 3 (21 Dec)
 
-Two reviewers with a skeptic each; the critic returned nothing. One finding upheld and fixed: a held pass (even a
-scan pass that sells nothing) replaced an unfinished -15% plan, so switching the steps back on at the same depth
-re-sized that cut on the smaller book (34 or 38 of 40 sold instead of 32). The plan is now set aside unchanged
-and resumes as it stood. Refuted: a failed marker read with a readable stored True (a failed read drops the
-client, so the next read fails too); the start-up journal decision read from memory; the deploy order of the
-daily step's switch-back fix (it ships here, the window before it needs a database outage plus an owner edit).
+One finding upheld: a held pass (even a scan pass that sells nothing) replaced an unfinished -15% plan, so
+switching the steps back on at the same depth re-sized that cut on the smaller book (34 or 38 of 40 instead of 32).
+The first fix kept the plan aside to resume it unchanged. Refuted: a failed marker read with a readable stored
+True; the start-up journal decision read from memory; the deploy order of the daily step's switch-back fix.
+
+## Review round 4 (21 Dec)
+
+Two reviewers with a skeptic each, then a critic. The round-3 fix was itself faulty (both upheld, high): a set-aside
+plan outlived its own drawdown and, switched back on in a later fall, blocked that fall's -15% cut and recorded it
+as done; and merging its count with an open -10% plan could leave a cut with more to sell than holdings eligible,
+which never finishes and keeps new buys stopped for good. The critic also showed that the old ladder itself sizes
+the -15% step on what is left after its -10% half in a gradual fall (36 of 40), so "resume as it stood" was not a
+well-defined target. Decision: the set-aside mechanism is removed. Switching the steps back on starts them afresh
+on the holdings then (round 3's 34-of-40 case is that rule; it stays within what the old ladder sells in a gradual
+fall), and this is written beside the switch. Also fixed (low): the held line for a plan made before this build
+said the -10% half "is done"; it now says it "counts as done". Refuted: one Settings-text point.
 
 ## Tests
 
-`trading/tests/test_drawdown_deep_hold_2026_12_21.py` (27): the default keeps every step; the governor itself is
+`trading/tests/test_drawdown_deep_hold_2026_12_21.py` (24): the default keeps every step; the governor itself is
 unchanged; the -5/-8/-10% steps are untouched when held; held at -17% sells half, not 80%, and says why; on, -17%
 sells 80%; after the half cut a deeper fall sells nothing more; a held pass never rewrites a finished deep cut
 (switching back on does not cut it again); a deep cut made by this build finishes only the -10% half; reductions
 and stop exits under it count; an older plan without counts sells nothing more and says so; the held line names
 only holdings still held; a deep cut that replaced a part-done half cut owes only its rest (real code path); after
 the -10% cut and a recovery a held deep cut sells nothing; an unfinished -10% plan still finishes; switched off
-mid-session without fresh marks plans no deep cut; new plans store what the -10% step owes; (round 3) held then
-back on at the same depth resumes the deep cut as it stood (32 of 40, after 10 or 30 sold first); sales made while
-held count when it resumes; back on after a recovery still resumes it; it is saved with the book; a resumed cut
-never owes less than a plan still open.
-`web/tests/test_drawdown_deep_hold_startup_2026_12_21.py` (15): once and never again; only that field; already
+mid-session without fresh marks plans no deep cut; new plans store what the -10% step owes; (round 4) switching back on mid-fall starts the deep steps afresh on
+the holdings then (24 more of the 30 held); the held line says how the -10% half was counted.
+`web/tests/test_drawdown_deep_hold_startup_2026_12_21.py` (14): once and never again; only that field; already
 off; no database configured; database down / not confirming; failed marker read (alone, and with the settings
 read); after the marker only a stored True brings the steps back; an owner switch-back stored before the order
 could be stored stands (and the same for the daily -2% order); the real start-up runs it; reset keeps it; the Den
-row; /healthz, Den and Risk page; (round 3) the set-aside cut survives the database round trip.
+row; /healthz, Den and Risk page.
 
 Full local suite: 5,130 passed before review round 1, 5,136 after it, 5,139 after round 2, 5,146 after round 3;
-mutation after round 3: 41 of 41.
+mutation after round 4: 33 of 33.

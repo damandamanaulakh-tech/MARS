@@ -267,30 +267,3 @@ def test_a_failed_marker_read_alone_never_repeats_the_order(monkeypatch):
     book = Portfolio.fresh(cfg)
     assert state._migrate_drawdown_deep_steps_off(cfg, book) is False
     assert getattr(cfg, FIELD) is False and book.decision_journal == []
-
-
-def test_the_set_aside_deep_cut_survives_the_database_round_trip(tmp_path, monkeypatch):
-    """Review round 3: the unfinished -15%/-20% cut set aside while the steps
-    are held lives in the same Mongo book document, so a restart keeps it."""
-    from copy import deepcopy
-    from trading.tests.test_drawdown_deep_hold_2026_12_21 import book as deep_book, run as deep_run
-    monkeypatch.setattr(db, "closed_history_policy", lambda: {})
-    state._patch_portfolio_save_to_mirror_mongo()
-    monkeypatch.setattr(db, "is_connected", lambda: True)
-    stored = {}
-
-    def save(doc):
-        stored.update(deepcopy(doc))
-        return True
-    monkeypatch.setattr(db, "save_portfolio", save)
-    e = deep_book(tmp_path, count=40, drawdown=.16, held=False)
-    deep_run(e, quoted=list(e.portfolio.positions)[:10])
-    e.cfg.drawdown_deep_steps_enabled = False
-    deep_run(e, allowed=False)
-    assert e.portfolio.save() is True
-    assert stored["dd_cut_dormant"]["level"] == "mostly_cash"
-    restored = Portfolio.fresh(e.cfg)
-    state._hydrate_portfolio_from_mongo(restored, stored)
-    assert restored.dd_cut_dormant == e.portfolio.dd_cut_dormant
-    state._hydrate_portfolio_from_mongo(restored, {"cash": 1000.})     # an old document invents nothing
-    assert restored.dd_cut_dormant == {}
