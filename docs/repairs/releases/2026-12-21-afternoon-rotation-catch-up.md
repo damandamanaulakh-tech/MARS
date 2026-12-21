@@ -29,9 +29,16 @@ categories was simply lost.
   - journal `ROTATION_RESUME` with `slot: "14:30"` when it starts one;
   - from 15:00, an afternoon rotation still owed is journaled once as `ROTATION_AFTERNOON_SKIPPED` and not run;
     a rotation still running at 15:00 is not cut and not called skipped;
-  - when the morning rotation itself finished after 14:30 (a late catch-up) it already scanned at afternoon
-    prices, so no second rotation is added.
-- `/healthz` `rotation.afternoon`: date, status, segments done, complete today, owed, catch-up attempts.
+  - the morning resume keeps priority while it still has tries; once the morning has nothing left to try (or
+    never fired), the afternoon is considered, and past 15:00 the skip line is written whatever the morning's
+    state (review 1);
+  - the catch-up checks the clock again just before its scans start: after a restart the corporate-action
+    step can take minutes, and a catch-up never starts scanning at or after 15:00 (review 1);
+  - a skipped afternoon record is marked `skipped_after_cutoff`, so /healthz does not show a dead record as
+    running (review 1).
+- `/healthz` `rotation.afternoon`: date, status, segments done, complete today, owed, catch-up attempts; and
+  `rotation.running_now`: whether a rotation (either slot) holds the rotation lock right now - a stored status
+  can outlive a killed process, this cannot.
 
 ## Money impact
 
@@ -47,6 +54,14 @@ unchanged (they run on their own 30-minute timer and inside the rotation).
 - A catch-up holds the rotation lock like the 14:30 slot does; the 30-minute exit check runs inside the
   rotation between categories, as for the scheduled slot.
 
+## Review 1 (21 Dec)
+
+Two reviewers, skeptics and a critic. Fixed: a morning that could never finish shut the afternoon catch-up
+and its skip line off for the day; an exception for a late-finishing morning read the morning record's finish
+time, so a morning resume that re-ran one segment after 14:30 cancelled the 14:30 pass for the other four -
+the exception is removed (a late morning is followed by the afternoon pass if it can start before 15:00); the
+15:00 cut-off is checked again before the scans start; a skipped record no longer reads 'running'.
+
 ## Tests
 
 `web/tests/test_afternoon_catchup_2026_12_21.py`: a slept-through slot runs before 15:00 with a bounded lock
@@ -56,8 +71,11 @@ lock is held; a morning rotation that ran after 14:30 is not followed by another
 apart; an unfinished morning still comes first; the slot keeps and resumes its own record (and leaves the
 morning's alone); the slot stamps itself owed even on a busy lock; a catch-up does not stamp and a complete
 afternoon never re-runs; the catch-up re-runs only the unfinished segments (real rotation); `/healthz` shows
-the afternoon rotation. Existing tests: the 14:30 source pin now reads the slot label (stricter: it pins the
+the afternoon rotation; (review 1) a morning that finished after 14:30 does not cancel the afternoon; a morning
+that cannot finish, or never fired, does not block it; past 15:00 the skip line is written whatever the
+morning's state; a skipped record no longer reads running; a catch-up never starts its scans at or after
+15:00 (the scheduled slot is never stopped by the clock); `/healthz` says whether a rotation runs now. Existing tests: the 14:30 source pin now reads the slot label (stricter: it pins the
 default "14:30"); two tests that run the 14:30 job start from an empty rotation record; the bounded
 rotation-history test makes its distinct rotations with a non-slot label (same-day 14:30 runs now resume one
-record) and pins that three same-day 14:30 runs leave one entry. Mutation check: 17 of 17 guards caught (one
+record) and pins that three same-day 14:30 runs leave one entry. Mutation check: 22 of 22 guards caught (one
 duplicate guard removed first).

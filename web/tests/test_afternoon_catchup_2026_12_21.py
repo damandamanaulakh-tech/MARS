@@ -135,15 +135,58 @@ def test_nothing_starts_while_a_rotation_holds_the_lock(pm):
     assert runs == [] and p.decision_journal == []
 
 
-def test_a_morning_rotation_that_ran_after_1430_is_not_followed_by_another(pm):
+def test_a_morning_that_finished_after_1430_does_not_cancel_the_afternoon(pm):
+    """Review 1: the old exception read the morning record's finish time, so a
+    morning resume that re-ran ONE segment after 14:30 cancelled the 14:30
+    pass for the other four (and said nothing at 15:00)."""
     p, runs, clock = pm
-    p.rotation_report["daily"] = _done(finished="2026-12-21T09:12:00")    # 14:42 IST
-    clock["now"] = _ist(14, 50)
+    p.rotation_report["daily"] = _done(finished="2026-12-21T09:01:00")    # 14:31 IST
+    p.rotation_report["afternoon_owed"] = {"date": TODAY, "slot": "14:30"}
+    clock["now"] = _ist(14, 40)
     scheduler._rotation_resume_tick()
-    assert runs == []
-    clock["now"] = _ist(15, 10)
+    assert len(runs) == 1
+
+
+def _stuck_morning(p):
+    passes = {m: {"completed": True, "live": True} for m in scheduler._DAILY_MODE_ORDER}
+    passes["positional"] = {"completed": True, "live": True, "error": "RuntimeError: boom"}
+    p.rotation_report["daily"] = {"date": TODAY, "where": "09:20", "phase": "live",
+                                  "status": "partial", "passes": passes}
+    p.rotation_report["resume"] = {"date": TODAY, "attempts": scheduler.RESUME_MAX_ATTEMPTS_PER_DAY,
+                                   "last": "2026-12-21T05:00:00"}
+
+
+def test_a_morning_that_cannot_finish_no_longer_blocks_the_afternoon(pm):
+    p, runs, clock = pm
+    _stuck_morning(p)
+    p.rotation_report["afternoon"] = {"date": TODAY, "where": "14:30", "phase": "live",
+                                      "status": "running",
+                                      "passes": {"nifty200_momentum": {"completed": True, "live": True}}}
     scheduler._rotation_resume_tick()
-    assert p.decision_journal == []              # covered by the late morning pass, not "skipped"
+    assert len(runs) == 1 and "did not finish" in _rows(p, "ROTATION_RESUME")[-1]["why"]
+
+
+def test_past_1500_the_skip_line_is_written_whatever_the_morning_state(pm, monkeypatch):
+    p, runs, clock = pm
+    morning = []
+    monkeypatch.setattr(scheduler, "catchup_scan_if_missed",
+                        lambda reason="catchup", lock_wait=None: morning.append(reason) or True)
+    p.rotation_report["daily"] = {"date": TODAY, "where": "09:20", "phase": "live",
+                                  "status": "running", "passes": {}}      # morning still has tries
+    p.rotation_report["afternoon_owed"] = {"date": TODAY, "slot": "14:30"}
+    clock["now"] = _ist(15, 5)
+    scheduler._rotation_resume_tick()
+    assert runs == [] and len(_rows(p, "ROTATION_AFTERNOON_SKIPPED")) == 1
+    assert morning == ["resume"]                         # the morning resume is unchanged
+
+
+def test_a_skipped_afternoon_record_no_longer_reads_running(pm):
+    p, runs, clock = pm
+    p.rotation_report["afternoon"] = {"date": TODAY, "where": "14:30", "phase": "live",
+                                      "status": "running", "passes": {}}
+    clock["now"] = _ist(15, 5)
+    scheduler._rotation_resume_tick()
+    assert p.rotation_report["afternoon"]["status"] == "skipped_after_cutoff"
 
 
 def test_at_most_three_tries_ten_minutes_apart(pm):
@@ -221,6 +264,7 @@ def test_the_catch_up_does_not_stamp_and_a_complete_afternoon_never_reruns(monke
 
 
 def test_the_catch_up_reruns_only_the_unfinished_segments(monkeypatch):
+    monkeypatch.setattr("web.clock.ist_now", lambda: _ist(14, 40))   # before the cut-off
     monkeypatch.setattr("trading.calendars.is_trading_day", lambda *a, **k: True)
     monkeypatch.setattr("trading.calendars.is_market_open", lambda *a, **k: True)
     monkeypatch.setattr("web.clock.ist_today_iso", lambda: TODAY)
@@ -271,6 +315,7 @@ def test_the_catch_up_stands_down_when_the_mode_lock_stays_busy(monkeypatch):
     """The resume path never parks on the mode lock (other book work holds it):
     the catch-up gives up after its bounded wait and the next tick retries."""
     from trading.modes import MODE_LOCK
+    monkeypatch.setattr("web.clock.ist_now", lambda: _ist(14, 40))   # before the cut-off
     monkeypatch.setattr("trading.calendars.is_trading_day", lambda *a, **k: True)
     monkeypatch.setattr("trading.calendars.is_market_open", lambda *a, **k: True)
     monkeypatch.setattr("web.clock.ist_today_iso", lambda: TODAY)
@@ -293,8 +338,57 @@ def test_the_catch_up_stands_down_when_the_mode_lock_stays_busy(monkeypatch):
     try:
         import time
         t0 = time.monotonic()
+        reached = []
+        real = scheduler._run_category_rotation
+        monkeypatch.setattr(scheduler, "_run_category_rotation",
+                            lambda *a, **k: reached.append(k.get("lock_wait")) or real(*a, **k))
         scheduler._deployment_topup_scan(lock_wait=0.2, where="14:30 catch-up")
         assert time.monotonic() - t0 < 5
+        assert reached == [0.2]                          # the rotation was reached and stood down
     finally:
         release.set()
         th.join(5)
+
+
+def test_a_catch_up_never_starts_its_scans_at_or_after_1500(monkeypatch):
+    """Review 1: the corporate-action step after a restart can take minutes;
+    the catch-up checks the clock again just before the rotation."""
+    monkeypatch.setattr("trading.calendars.is_trading_day", lambda *a, **k: True)
+    monkeypatch.setattr("web.clock.ist_today_iso", lambda: TODAY)
+    monkeypatch.setattr("web.clock.ist_now", lambda: _ist(15, 1))
+    monkeypatch.setattr(scheduler, "_degraded_halt", lambda where: False)
+    adjusted = []
+    monkeypatch.setattr(scheduler, "apply_corporate_actions_job", lambda where: adjusted.append(where))
+    monkeypatch.setattr(scheduler, "_run_category_rotation",
+                        lambda *a, **k: pytest.fail("no scans start at or after 15:00"))
+    monkeypatch.setattr(scheduler, "_push_phone_alerts", lambda where: None)
+    monkeypatch.setattr(scheduler, "_check_pending_orders", lambda where: None)
+    monkeypatch.setattr(state.portfolio(), "rotation_report", {})
+    scheduler._deployment_topup_scan(lock_wait=1, where="14:30 catch-up")
+    assert adjusted == ["14:30 catch-up"]
+    # the scheduled slot itself is never stopped by the clock
+    ran = []
+    monkeypatch.setattr(scheduler, "_run_category_rotation", lambda *a, **k: ran.append(1) or [])
+    scheduler._deployment_topup_scan()
+    assert ran == [1]
+
+
+def test_healthz_says_whether_a_rotation_runs_now(monkeypatch):
+    from fastapi.testclient import TestClient
+    from web.main import app
+    c = TestClient(app)
+    assert c.get("/healthz").json()["rotation"]["running_now"] is False
+    assert scheduler._ROTATION_LOCK.acquire(blocking=False)
+    try:
+        assert c.get("/healthz").json()["rotation"]["running_now"] is True
+    finally:
+        scheduler._ROTATION_LOCK.release()
+
+
+def test_a_morning_that_never_fired_does_not_block_the_afternoon(pm):
+    """No morning record and no morning stamp (the morning slot never fired):
+    the afternoon catch-up is still considered."""
+    p, runs, clock = pm
+    p.rotation_report.pop("daily")
+    scheduler._rotation_resume_tick()
+    assert len(runs) == 1

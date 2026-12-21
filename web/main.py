@@ -283,6 +283,10 @@ def healthz() -> dict:
             "catchup_attempts": aresume.get("attempts"),
             "catchup_last": aresume.get("last"),
         }
+        # Row S31 (review 1): a stored status can outlive a killed process;
+        # this says whether a rotation (either slot) is running right now.
+        from .scheduler import _ROTATION_LOCK
+        rotation["running_now"] = _ROTATION_LOCK.locked()
     except Exception:
         pass
     mongo = stats.get("mongo")
