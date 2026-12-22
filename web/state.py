@@ -36,6 +36,10 @@ _PORTFOLIO_SAVE_PATCHED = False
 #: list, and writing THAT over the stored weekly list would shrink the scan
 #: after the next restart.
 UNIVERSE_UNSAVED: dict = {"on": False}
+#: Review 3: "put the list in use + store it + set the mark" is ONE step, for
+#: the weekly rebuild and for a Settings save alike - without it a save and a
+#: rebuild at the same moment could leave the older list stored, unmarked.
+UNIVERSE_LOCK = threading.Lock()
 
 
 def _hydrate_portfolio_from_mongo(p: Portfolio, doc: dict) -> None:

@@ -1198,7 +1198,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "web/tests/test_settings_saves_confirmed_2026_12_16.py (18); mutation 39 of 39; two independent reviews (22 Dec), every upheld finding fixed or stated as a known limit.",
+    "test_result": "web/tests/test_settings_saves_confirmed_2026_12_16.py (20); mutation 44 of 44; three independent reviews (22 Dec), every upheld finding fixed or stated as a known limit.",
     "deployment_revision": "",
     "source_sheet": "Flaws",
     "source_row": 47
@@ -2766,7 +2766,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "web/tests/test_settings_saves_confirmed_2026_12_16.py (18); mutation 39 of 39; two independent reviews (22 Dec), every upheld finding fixed or stated as a known limit.",
+    "test_result": "web/tests/test_settings_saves_confirmed_2026_12_16.py (20); mutation 44 of 44; three independent reviews (22 Dec), every upheld finding fixed or stated as a known limit.",
     "deployment_revision": "",
     "source_sheet": "Flaws",
     "source_row": 103

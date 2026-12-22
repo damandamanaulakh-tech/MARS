@@ -329,16 +329,55 @@ def test_an_unchanged_box_is_not_written_unless_the_list_in_use_is_known_unstore
 
 
 def test_the_unstored_mark_follows_the_scan_list_only(live):
+    in_use = list(state.cfg().custom_universe)
     live.hand_back = False
     assert sr._settings_stored({"mode": "swing"}) is False
     assert state.UNIVERSE_UNSAVED["on"] is False                # another key says nothing about the list
-    assert sr._settings_stored({"custom_universe": ["A.NS"]}) is False
+    assert sr._settings_stored({"custom_universe": in_use}) is False
     assert state.UNIVERSE_UNSAVED["on"] is True
     live.hand_back = True
     assert sr._settings_stored({"mode": "swing"}) is True
     assert state.UNIVERSE_UNSAVED["on"] is True                 # still unstored
-    assert sr._settings_stored({"custom_universe": ["A.NS"]}) is True
+    assert sr._settings_stored({"custom_universe": in_use}) is True
     assert state.UNIVERSE_UNSAVED["on"] is False
+
+
+def test_a_save_never_stores_a_list_the_weekly_rebuild_has_just_replaced(live):
+    """Third review: a Settings save and the weekly rebuild at the same moment.
+    The save read list U (box unchanged, list marked unstored); the rebuild then
+    put P in use and stored it. The save must not write U over P - the other
+    fields are still saved."""
+    cfg = state.cfg()
+    older = list(cfg.custom_universe)
+    rebuilt = older[:-1] + ["ZZREBUILT.NS"]
+    cfg.custom_universe = tuple(rebuilt)                        # the rebuild landed in between ...
+    live.docs["default"] = {"custom_universe": list(rebuilt)}   # ... and stored its list
+    assert sr._settings_stored({"custom_universe": older, "kelly_ic": 0.05}) is True
+    assert live.docs["default"] == {"custom_universe": rebuilt, "kelly_ic": 0.05}
+    assert state.UNIVERSE_UNSAVED["on"] is False                # the rebuild's own mark is left alone
+    assert sr._settings_stored({"custom_universe": older}) is True      # nothing else to write: nothing written
+    assert live.docs["default"]["custom_universe"] == rebuilt
+    # and a refused write of the other fields is still "not stored"
+    live.refuse = True
+    assert sr._settings_stored({"custom_universe": older, "kelly_ic": 0.07}) is False
+
+
+def test_the_list_is_stored_under_the_lock_the_rebuild_holds(live, monkeypatch):
+    in_use = list(state.cfg().custom_universe)
+    held = []
+    real = sr._settings_handed_back
+    monkeypatch.setattr(sr, "_settings_handed_back",
+                        lambda o: (held.append(state.UNIVERSE_LOCK.locked()), real(o))[1])
+    assert sr._settings_stored({"custom_universe": in_use}) is True
+    assert sr._settings_stored({"mode": "swing"}) is True
+    assert held == [True, False] and not state.UNIVERSE_LOCK.locked()   # only the list needs the lock
+    # a rebuild still storing its list (a stalled database): nothing is written, the screen says so
+    monkeypatch.setattr(sr, "UNIVERSE_LOCK_WAIT_S", 0.05)
+    before = dict(live.docs.get("default", {}))
+    with state.UNIVERSE_LOCK:
+        assert sr._settings_stored({"custom_universe": in_use, "kelly_ic": 0.09}) is False
+    assert live.docs.get("default", {}) == before and state.UNIVERSE_UNSAVED["on"] is True
+    assert not state.UNIVERSE_LOCK.locked()
 
 
 def test_a_weekly_rebuild_the_database_did_not_take_marks_the_list_unstored(monkeypatch):
@@ -347,10 +386,11 @@ def test_a_weekly_rebuild_the_database_did_not_take_marks_the_list_unstored(monk
     def _doc(ticker, close, vol, bars=20):
         return {"ticker": ticker,
                 "candles": [["2026-08-01", close, close, close, close, vol] for _ in range(bars)]}
-    answer = {"ok": False}
+    answer, held = {"ok": False}, []
     monkeypatch.setattr(db, "is_connected", lambda: True)
     monkeypatch.setattr(db, "mongo_expected", lambda: True)
-    monkeypatch.setattr(db, "save_settings", lambda d, doc_id="default": answer["ok"])
+    monkeypatch.setattr(db, "save_settings",
+                        lambda d, doc_id="default": (held.append(state.UNIVERSE_LOCK.locked()), answer["ok"])[1])
     monkeypatch.setattr(db, "history_tails", lambda rows: [_doc("BIG.NS", 500.0, 1_000_000),
                                                            _doc("MID.NS", 200.0, 1_000_000)])
     monkeypatch.setattr(state.portfolio(), "save", lambda *a, **k: True)
@@ -361,6 +401,7 @@ def test_a_weekly_rebuild_the_database_did_not_take_marks_the_list_unstored(monk
         state.UNIVERSE_UNSAVED["on"] = False
         scheduler.refresh_liquid_universe("test")
         assert state.UNIVERSE_UNSAVED["on"] is True             # refused: the list in use is ahead
+        assert held == [True] and not state.UNIVERSE_LOCK.locked()     # stored under the shared lock
         answer["ok"] = True
         scheduler.refresh_liquid_universe("test")
         assert state.UNIVERSE_UNSAVED["on"] is False            # taken: nothing left to write

@@ -420,21 +420,45 @@ def _norm_setting(v):
     return v
 
 
+#: how long a Settings save waits for a weekly rebuild that is storing its list
+UNIVERSE_LOCK_WAIT_S = 5.0
+
+
 def _settings_stored(overrides: dict) -> bool:
     """Row S44 (owner "OK"): write the keys and report True only when the
     database hands every one of them back. A run with no database configured
     at all (dev, tests) has nothing to confirm and reports True, exactly as
     before; on the live app a database that is down, refuses the write or
     hands back a different value reports False, and the screen says the change
-    holds for this run only."""
+    holds for this run only.
+
+    The scan list (review 3) is stored under state.UNIVERSE_LOCK, the lock the
+    weekly rebuild holds while it puts its own list in use and stores it, and
+    only while it is STILL the list in use: a rebuild that landed while this
+    save was being prepared has replaced it (as the weekly rebuild replaces any
+    hand-typed list) and stored its own - writing ours would put the older
+    list back for the next restart."""
     if not overrides:
         return True
-    ok = _settings_handed_back(overrides)
-    if "custom_universe" in overrides:
-        # the scan list in use is ahead of the stored one until a write of it
-        # is confirmed (read by the unchanged-box branch of the next save)
+    if "custom_universe" not in overrides:
+        return _settings_handed_back(overrides)
+    if not state.UNIVERSE_LOCK.acquire(timeout=UNIVERSE_LOCK_WAIT_S):
+        # a rebuild is still storing its list (a stalled database): nothing
+        # of this save is written, and the screen says so
+        state.UNIVERSE_UNSAVED["on"] = True
+        return False
+    try:
+        in_use = set(getattr(state.cfg(), "custom_universe", ()) or ())
+        if set(overrides["custom_universe"] or ()) != in_use:
+            rest = {k: v for k, v in overrides.items() if k != "custom_universe"}
+            return _settings_handed_back(rest) if rest else True
+        ok = _settings_handed_back(overrides)
+        # the list in use is ahead of the stored one until a write of it is
+        # confirmed (read by the unchanged-box branch of the next save)
         state.UNIVERSE_UNSAVED["on"] = not ok
-    return ok
+        return ok
+    finally:
+        state.UNIVERSE_LOCK.release()
 
 
 def _settings_handed_back(overrides: dict) -> bool:

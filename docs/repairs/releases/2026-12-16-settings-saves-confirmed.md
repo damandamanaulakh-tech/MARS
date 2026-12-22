@@ -85,12 +85,26 @@ the 172-name code default over the stored weekly list - it now writes only while
 to be unstored; the Settings read-back counted a key that did not come back as stored when its
 value was None; the record's test line overstated which tests fail on the earlier code.
 
+## Third review (22 Dec: a reviewer and a critic over the second review's fix)
+
+One upheld by both, fixed with tests: a Settings save with an unchanged box (list marked unstored) and
+the weekly rebuild at the same moment - the save read the list, the rebuild put its new list in use
+and stored it, the save then stored the older list and cleared the mark, so nothing repaired it and
+the next restart would scan the older list. "Put the list in use, store it, set the mark" is now one
+step under `state.UNIVERSE_LOCK` for the rebuild and for the Settings save, and the save writes the
+list only while it is still the list in use (a rebuild that landed meanwhile has replaced it, as the
+weekly rebuild replaces any hand-typed list, and stored its own; the other fields of the form are
+still saved). A save that cannot get the lock in 5 seconds (a rebuild whose write is stalled) writes
+nothing and says "not stored". The reviewer walked every other state on its list (start-up without
+settings, refused rebuild then refused edits, reset, mode switch, blank box): no other path stores a
+wrong list and none can raise.
+
 ## Tests
 
-`web/tests/test_settings_saves_confirmed_2026_12_16.py` (18). The first 7 fail on the code before
+`web/tests/test_settings_saves_confirmed_2026_12_16.py` (20). The first 7 fail on the code before
 the row. Of the first review's 7, five fail on the app code before that review, one adds coverage
 of the refused-write case (it passes on the earlier app code) and one checks the test fixture. The
-second review's 4 fail on the code before it. Covered: the db return value; stored means handed
+second review's 4 and the third review's 2 fail on the code before them. Covered: the db return value; stored means handed
 back (tuples, a different value, database down, nothing to store, a missing key); a run with no
 database keeps the old "saved"; a Settings save and a reset the database did not store say so; the
 Den 13 draft and the Den 11 target through their routes; the fixture leaves no Den copy behind;
@@ -98,4 +112,4 @@ saving again after an unstored universe edit writes the list; an unchanged box w
 unless the list in use is known to be unstored; the mark follows the scan list only; a weekly
 rebuild the database did not take sets it; a stored NaN reads back as stored; a refused Den 13
 clear and Den 11 removal say so; a failed read is never "cleared" or "stored"; a refused Den write
-with an older copy stored is not "stored"; a `nan` / `inf` target is refused. Mutation: 39 of 39.
+with an older copy stored is not "stored"; a `nan` / `inf` target is refused. Mutation: 44 of 44.
