@@ -6354,5 +6354,33 @@
     "deployment_revision": "c4ed90cf69b9e52e56734150d60cd34aeea93c94",
     "source_sheet": "",
     "source_row": ""
+  },
+  {
+    "id": "OWN-STOPRESET-01",
+    "priority": "P1",
+    "area": "Money path",
+    "finding": "Stops the danger layer tightened before row S25 went live (22 Dec 2026) can sit closer to the price than the stop width accepted at the buy: the old code read that width off the current stop, so a second tighten used the 2.5% / category floor. The danger layer never lowers a stop, so they stay narrow.",
+    "impact": "MONEY: an ordinary dip sells such a holding where the entry-width leash would have held it. The one-time reset moves each proven case DOWN to the entry-width leash; a reset holding that keeps falling is sold lower than its old (too tight) stop would have sold it. No stop is raised; nothing is sold by the step.",
+    "source_severity": "HIGH",
+    "source_status": "OWNER DECISION 22 Dec 2026 (\"Add a reset row\")",
+    "updated_state": "LOCAL_TESTED",
+    "review_note": "Row S53 of the upgrade table. The first design (infer the tighten history from the holding's stop-move log, category stops and the go-live clock) was attacked by three reviewers before any code: 23 of 25 findings upheld. Rebuilt on the journal lines themselves: prove by reproduction, replay with max(recorded leash, entry width), never raise.",
+    "draft_state": "BUILT",
+    "proposed_fix": "trading/stop_reset.py (pure rule: plan / may_write); web/stop_reset_apply.py (apply, one STOP_RESET journal line, stamp in portfolio.owner_orders); web.scheduler.stop_reset_job (one time, live book only, strict journal read, locks, retries, 16:05 slot); db.find_journal_archive_lines(since=); /healthz stop_reset counts; phone line.",
+    "effort": "S",
+    "source_evidence": "docs/repairs/releases/2026-12-16-danger-entry-width-and-bar.md (the stops the old code had already narrowed stay narrow)",
+    "source_origin": "Owner order, row S53",
+    "owner_decision": "22 Dec 2026: \"Add a reset row\".",
+    "owner_note": "Shown to the owner as a change list before it ships (standing rule).",
+    "current_evidence": "docs/repairs/releases/2026-12-22-stop-reset.md",
+    "related_id": "EXR-08, XR-060B",
+    "acceptance": "A holding whose danger lines reproduce its stop and whose later tighten was narrower than its entry width gets stop = price x (1 - entry width) of that tighten (never above its stop, never below its entry stop); every other tightened holding is listed with a reason or left as unaffected; the step runs once, on a book loaded from the database, and changes nothing when the journal cannot be read.",
+    "workflow": "IN_PROGRESS",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "trading/tests/test_stop_reset_2026_12_22.py (12), web/tests/test_stop_reset_job_2026_12_22.py (17); mutation 60 of 60.",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": ""
   }
 ]

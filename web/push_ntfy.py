@@ -77,6 +77,9 @@ PUSH_ACTIONS = {
     # arming and the summary of what it sold reach the phone.
     "OWNER_ORDER_ARMED": "💰",
     "OWNER_PROFIT_EXIT": "💰",
+    # Row S53 (owner 22 Dec, "Add a reset row"): the one-time stop reset says
+    # what it moved and what it left alone.
+    "STOP_RESET": "🧭",
 }
 
 
