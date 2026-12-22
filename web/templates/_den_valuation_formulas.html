@@ -16,6 +16,8 @@
   <div class="mb-4 px-4 py-3 border border-emerald-200 bg-emerald-50 text-emerald-800 text-sm">Draft stored — §12 above now reads it ({{ fml.n_edited }} number(s) differ from the defaults and change a result{% if fml.no_effect_keys %}; {{ fml.no_effect_keys | length }} more stored but with no effect yet: {{ fml.no_effect_keys | join(', ') }}{% endif %}). The live engine is unchanged.</div>
   {% elif fml.flag == 'memory' %}
   <div class="mb-4 px-4 py-3 border border-red-200 bg-red-50 text-red-800 text-sm"><!-- den_formulas_memory_marker -->⚠ Draft NOT stored: the database is down or did not hand it back. Section 12 may still read the copy stored before; save again once the database is back. The live engine is unchanged.</div>
+  {% elif fml.flag == 'clear_memory' %}
+  <div class="mb-4 px-4 py-3 border border-red-200 bg-red-50 text-red-800 text-sm"><!-- den_formulas_clear_memory_marker -->⚠ Draft NOT cleared in the database: it is down or did not hand the empty draft back. Section 12 may still read the draft stored before; clear it again once the database is back. The live engine is unchanged.</div>
   {% elif fml.flag == 'cleared' %}
   <div class="mb-4 px-4 py-3 border border-line bg-paper text-sm">Draft cleared — every number is back to its module default.</div>
   {% elif fml.flag == 'denied' %}

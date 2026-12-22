@@ -528,15 +528,25 @@ def save_assumptions(values: dict) -> bool:
         return False
 
 
-def clear_assumptions() -> None:
+def clear_assumptions() -> bool:
+    """Forget the draft. Row S44 review (22 Dec): returns True only when the
+    database hands back an empty draft (a run with no database configured has
+    nothing to confirm) - load_assumptions reads the stored doc first, so a
+    clear the database refused leaves section 12 on the old draft."""
     from datetime import datetime
     from . import db
     LAST_ASSUMPTIONS.clear()
     try:
         db.save_settings({"values": {}, "ts": datetime.utcnow().isoformat()},
                          doc_id=ASSUMPTIONS_DOC_ID)
+        if not db.mongo_expected():
+            return True
+        if not db.is_connected():
+            return False
+        return not db.load_settings(doc_id=ASSUMPTIONS_DOC_ID).get("values")
     except Exception:                                   # noqa: BLE001
         log.exception("valuation chain: assumption draft clear failed (in-memory copy cleared)")
+        return False
 
 
 def parse_assumptions_form(form) -> tuple[dict, list]:

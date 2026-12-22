@@ -111,7 +111,8 @@ def _store(doc: dict) -> bool:
             return True
         if not db.is_connected():
             return False
-        return db.load_settings(doc_id=DOC_ID).get("targets") == LAST["targets"]
+        # an absent card and an empty card are the same stored state
+        return (db.load_settings(doc_id=DOC_ID).get("targets") or {}) == LAST["targets"]
     except Exception:
         log.exception("valuation doc save failed (in-memory copy kept)")
         return False
@@ -128,7 +129,11 @@ def _f(v: Any) -> Optional[float]:
     try:
         if v is None or str(v).strip() == "":
             return None
-        return float(str(v).replace(",", ""))
+        x = float(str(v).replace(",", ""))
+        # Row S44 review (22 Dec): 'nan' and 'inf' are not numbers a target or
+        # an assumption can hold (a stored NaN never reads back equal, so every
+        # later save of the card said "NOT stored")
+        return x if x == x and abs(x) != float("inf") else None
     except (TypeError, ValueError):
         return None
 
@@ -178,10 +183,13 @@ def save_target(entry: dict, assumptions: dict) -> tuple[bool, str]:
     return True, ""
 
 
-def clear_target(ticker: str) -> None:
+def clear_target(ticker: str) -> bool:
+    """Row S44 review (22 Dec): returns whether the database handed the card
+    back without the target (load_doc reads the stored doc first, so a
+    removal the database refused leaves the target on the card)."""
     doc = load_doc()
     doc["targets"].pop(ticker, None)
-    _store(doc)
+    return _store(doc)
 
 
 # ----------------------------------------------------------------- inputs

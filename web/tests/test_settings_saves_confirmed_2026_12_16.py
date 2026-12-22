@@ -29,9 +29,11 @@ def _owner() -> TestClient:
 
 class _Store:
     def __init__(self, hand_back=True):
-        self.docs, self.hand_back = {}, hand_back
+        self.docs, self.hand_back, self.refuse = {}, hand_back, False
 
     def save(self, overrides, doc_id="default"):
+        if self.refuse:                         # a database that reads but refuses writes (quota)
+            return False
         self.docs.setdefault(doc_id, {}).update(overrides)
         return True
 
@@ -50,9 +52,16 @@ def live(monkeypatch):
     monkeypatch.setattr(db, "save_settings", st.save)
     monkeypatch.setattr(db, "load_settings", st.load)
     monkeypatch.setattr(state.portfolio(), "save", lambda *a, **k: True)
-    mode = state.cfg().mode
+    from web import valuation_chain_view as cv
+    from web import valuation_view as vv
+    mode, universe = state.cfg().mode, state.cfg().custom_universe
     yield st
+    # review 22 Dec: the in-process Den copies and the scan list are put back,
+    # so nothing a test stored here is read by a later test
+    vv.LAST["targets"], vv.LAST["assumptions"] = {}, {}
+    cv.LAST_ASSUMPTIONS.clear()
     state.cfg().mode = mode
+    state.cfg().custom_universe = universe
     state.reload_config()
 
 
@@ -150,3 +159,138 @@ def test_the_den_11_target_says_stored_only_when_handed_back(live):
     o = _owner()
     page = o.get("/den?val=memory#valuation").text
     assert "den_valuation_memory_marker" in page
+    # review 22 Dec: the ROUTE says so too (the notice is the point of the row)
+    live.hand_back = True
+    from web.routes import den_routes  # noqa: F401  (the route under test)
+    form = {"ticker": "tcs", "target": "4000", "asof": "2025-06-02", "basis": "typed",
+            "rate_now": "7.2", "erp": "5", "growth": "8", "infl_shift": "0"}
+    import web.valuation_view as _vv
+    orig = _vv.ensure_sector_depth
+    _vv.ensure_sector_depth = lambda asof: {}          # no store read, no network
+    try:
+        live.hand_back = False
+        r = o.post("/den/valuation", data=form, follow_redirects=False)
+        assert r.status_code == 303 and "val=memory" in r.headers["location"]
+        live.hand_back = True
+        r = o.post("/den/valuation", data=form, follow_redirects=False)
+        assert r.status_code == 303 and "val=saved" in r.headers["location"]
+    finally:
+        _vv.ensure_sector_depth = orig
+
+
+def test_the_fixture_leaves_no_den_copy_behind():
+    """Runs right after the Den 11 test above, which stores a TCS.NS target in
+    the process-wide copy: the fixture must have emptied it (review 22 Dec)."""
+    from web import valuation_chain_view as cv
+    from web import valuation_view as vv
+    assert vv.LAST["targets"] == {} and vv.LAST["assumptions"] == {} and cv.LAST_ASSUMPTIONS == {}
+
+
+# ---- review 22 Dec (two lenses, a skeptic per lens, a critic) ----
+
+def test_saving_again_after_an_unstored_universe_edit_writes_the_list(live):
+    """The red notice says "save again once the database is back". The box then
+    shows the list in use, unchanged - and that branch wrote every field but the
+    list, answered "saved", and the next restart put the older list back."""
+    cfg = state.cfg()
+    before = list(cfg.custom_universe)
+    assert len(before) > 3
+    edited = before[:-1]                                  # one name fewer, all known names
+    box = " ".join(n.replace(".NS", "") for n in edited)
+    c = _owner()
+    live.hand_back = False                                # the database does not store the edit
+    r = c.post("/settings", data={"custom_universe": box}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].endswith("saved=unsaved")
+    assert list(state.cfg().custom_universe) == edited    # in use for this run
+    live.docs.clear()                                     # nothing landed
+    live.hand_back = True                                 # the database is back: save again
+    r = c.post("/settings", data={"custom_universe": box}, follow_redirects=False)
+    assert r.headers["location"].endswith("saved=ok")
+    assert live.docs["default"]["custom_universe"] == edited
+
+
+def test_a_stored_nan_reads_back_as_stored(monkeypatch, live):
+    nan = float("nan")
+    assert sr._settings_stored({"a": nan, "po": {"swing": {"x": nan}}, "u": [nan, 1.0]}) is True
+    monkeypatch.setattr(db, "load_settings", lambda doc_id="default": {"a": 2.0})
+    assert sr._settings_stored({"a": nan}) is False       # NaN does not match another number
+    monkeypatch.setattr(db, "load_settings", lambda doc_id="default": {})
+    assert sr._settings_stored({"a": nan}) is False       # nor a key that is not there
+
+
+def test_a_den_13_clear_the_database_refused_says_so(live):
+    from web import valuation_chain_view as cv
+    o = _owner()
+    live.docs[cv.ASSUMPTIONS_DOC_ID] = {"values": {"range.long_run_growth_pct": 7.0}}
+    live.refuse = True                                    # reads, refuses the write
+    assert cv.clear_assumptions() is False
+    r = o.post("/den/valuation/assumptions/clear", follow_redirects=False)
+    assert r.status_code == 303 and "fa=clear_memory" in r.headers["location"]
+    assert "den_formulas_clear_memory_marker" in o.get("/den?fa=clear_memory#formulas").text
+    live.refuse = False
+    r = o.post("/den/valuation/assumptions/clear", follow_redirects=False)
+    assert "fa=cleared" in r.headers["location"]
+    assert live.docs[cv.ASSUMPTIONS_DOC_ID]["values"] == {}
+    assert "den_formulas_clear_memory_marker" not in o.get("/den?fa=cleared#formulas").text
+
+
+def test_a_den_11_removal_the_database_refused_says_so(live):
+    from web import valuation_view as vv
+    o = _owner()
+    card = {"TCS.NS": {"ticker": "TCS.NS", "target": 4200.0, "asof": "2026-05-01",
+                       "basis": "typed", "ts": "x"}}
+    live.docs[vv.DOC_ID] = {"targets": dict(card), "assumptions": {}}
+    live.refuse = True
+    assert vv.clear_target("TCS.NS") is False
+    r = o.post("/den/valuation/clear", data={"ticker": "TCS.NS"}, follow_redirects=False)
+    assert r.status_code == 303 and "val=clear_memory" in r.headers["location"]
+    assert "den_valuation_clear_memory_marker" in o.get("/den?val=clear_memory#valuation").text
+    assert "TCS.NS" in live.docs[vv.DOC_ID]["targets"]    # still stored
+    live.refuse = False
+    r = o.post("/den/valuation/clear", data={"ticker": "TCS.NS"}, follow_redirects=False)
+    assert "val=cleared" in r.headers["location"]
+    assert live.docs[vv.DOC_ID]["targets"] == {}
+    # a card that was never stored and an empty card are the same state
+    live.docs.pop(vv.DOC_ID)
+    live.refuse = True
+    assert vv.clear_target("TCS.NS") is True
+
+
+def test_a_refused_den_write_with_an_older_copy_stored_is_not_stored(live):
+    """The fault's real shape (the September quota): the database reads fine and
+    refuses the write, so the read-back hands back the OLDER draft / card."""
+    from web import valuation_chain_view as cv
+    from web import valuation_view as vv
+    o = _owner()
+    key = "range.long_run_growth_pct"
+    live.docs[cv.ASSUMPTIONS_DOC_ID] = {"values": {key: 7.5}}
+    live.refuse = True
+    assert cv.save_assumptions({key: 9.0}) is False       # 7.5 came back, not 9.0
+    r = o.post("/den/valuation/assumptions", data={key: "9"}, follow_redirects=False)
+    assert r.status_code == 303 and "fa=memory" in r.headers["location"]
+    older = {"INFY.NS": {"ticker": "INFY.NS", "target": 1500.0, "asof": "2026-05-01",
+                         "basis": "typed", "ts": "x"}}
+    live.docs[vv.DOC_ID] = {"targets": dict(older), "assumptions": {}}
+    entry = {"ticker": "TCS.NS", "target": 4200.0, "asof": "2026-05-01", "basis": "typed", "ts": "y"}
+    assert vv.save_target(entry, {}) == (True, "memory")  # the card came back without TCS
+    assert list(live.docs[vv.DOC_ID]["targets"]) == ["INFY.NS"]
+    live.refuse = False
+    assert vv.save_target(entry, {}) == (True, "")
+    assert cv.save_assumptions({key: 9.0}) is True
+
+
+def test_a_nan_or_inf_target_is_refused(live):
+    from web import valuation_view as vv
+    for bad in ("nan", "inf", "-inf", "NaN"):
+        entry, _assumptions, err = vv.parse_form({"ticker": "tcs", "target": bad, "asof": "2026-05-01"})
+        assert entry is None and "number above zero" in err, bad
+    entry, assumptions, err = vv.parse_form({"ticker": "tcs", "target": "4,200", "asof": "2026-05-01",
+                                             "rate_now": "nan", "erp": "5"})
+    assert err == "" and entry["target"] == 4200.0
+    assert "rate_now" not in assumptions and assumptions.get("erp") == 5.0   # a NaN box reads as blank
+    o = _owner()
+    r = o.post("/den/valuation", data={"ticker": "tcs", "target": "nan", "asof": "2026-05-01"},
+               follow_redirects=False)
+    assert r.status_code == 303 and "val=invalid" in r.headers["location"]
+    assert vv.DOC_ID not in live.docs
+

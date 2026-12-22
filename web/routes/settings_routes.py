@@ -415,10 +415,12 @@ def _norm_setting(v):
         return [_norm_setting(x) for x in v]
     if isinstance(v, dict):
         return {str(k): _norm_setting(x) for k, x in v.items()}
+    if isinstance(v, float) and v != v:
+        return "NaN"                             # a stored NaN is handed back as NaN
     return v
 
 
-def _settings_stored(overrides: dict, doc_id: str = "default") -> bool:
+def _settings_stored(overrides: dict) -> bool:
     """Row S44 (owner "OK"): write the keys and report True only when the
     database hands every one of them back. A run with no database configured
     at all (dev, tests) has nothing to confirm and reports True, exactly as
@@ -427,19 +429,14 @@ def _settings_stored(overrides: dict, doc_id: str = "default") -> bool:
     holds for this run only."""
     if not overrides:
         return True
-
-    def _save():                                 # the default doc the old way (one argument)
-        if doc_id == "default":
-            return db.save_settings(dict(overrides))
-        return db.save_settings(dict(overrides), doc_id=doc_id)
     try:
         if not db.mongo_expected():
-            _save()
+            db.save_settings(dict(overrides))
             return True
         if not db.is_connected():
             return False
-        _save()
-        stored = db.load_settings() if doc_id == "default" else db.load_settings(doc_id=doc_id)
+        db.save_settings(dict(overrides))
+        stored = db.load_settings()
     except Exception as e:                       # noqa: BLE001
         log.warning("settings save not confirmed: %s", e)
         return False
@@ -612,7 +609,13 @@ def _settings_save_body(form):
             # rebuild held 1,205 names (> 1,200) — every other field on the
             # form, the item 19 valuation-exit switch included, could not be
             # changed (review 2026-10-21; upload review ROOT-ROUTE-07).
-            pass
+            #
+            # Row S44 review (22 Dec): the running list is still WRITTEN, so
+            # the read-back covers it. After an edit the database did not
+            # store, the box shows the list in use; "save again" used to
+            # write every field but this one and answer "saved" while the
+            # database kept the older list for the next restart.
+            overrides["custom_universe"] = list(current)
         elif len(names) > _universe_paste_cap(cfg):
             # The cap exists because an unbounded paste once meant the scan
             # downloaded 2 years x every name daily (PR #68). That premise

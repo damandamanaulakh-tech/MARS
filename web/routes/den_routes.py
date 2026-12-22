@@ -1770,8 +1770,9 @@ async def den_assumptions_clear(request: Request):
         return RedirectResponse("/login", status_code=303)
     if user.get("role") != "owner":
         return RedirectResponse("/den?fa=denied#formulas", status_code=303)
-    cv.clear_assumptions()
-    return RedirectResponse("/den?fa=cleared#formulas", status_code=303)
+    stored = cv.clear_assumptions()               # row S44 review: read back
+    return RedirectResponse("/den?fa=" + ("cleared" if stored else "clear_memory") + "#formulas",
+                            status_code=303)
 
 
 @router.post("/den/valuation/inputs")
@@ -1909,9 +1910,11 @@ async def den_valuation_clear(request: Request):
         return RedirectResponse("/den?val=denied#valuation", status_code=303)
     form = await request.form()
     ticker = vv.normalise_symbol(str(form.get("ticker") or ""))
+    stored = True
     if ticker:
-        await run_in_threadpool(vv.clear_target, ticker)
-    return RedirectResponse("/den?val=cleared#valuation", status_code=303)
+        stored = await run_in_threadpool(vv.clear_target, ticker)   # row S44 review: read back
+    return RedirectResponse("/den?val=" + ("cleared" if stored else "clear_memory") + "#valuation",
+                            status_code=303)
 
 
 @router.post("/den/sandbox/clear")

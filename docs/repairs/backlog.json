@@ -1198,7 +1198,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "",
+    "test_result": "web/tests/test_settings_saves_confirmed_2026_12_16.py (14); mutation 31 of 31; one independent review (two lenses, skeptics, a critic, 22 Dec), nine findings fixed or stated as known limits.",
     "deployment_revision": "",
     "source_sheet": "Flaws",
     "source_row": 47
@@ -2766,7 +2766,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "",
+    "test_result": "web/tests/test_settings_saves_confirmed_2026_12_16.py (14); mutation 31 of 31; one independent review (two lenses, skeptics, a critic, 22 Dec), nine findings fixed or stated as known limits.",
     "deployment_revision": "",
     "source_sheet": "Flaws",
     "source_row": 103
