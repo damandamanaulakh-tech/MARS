@@ -3711,8 +3711,12 @@ class TradingEngine:
                             and tev.get("trade_id") == tid):
                         continue
                     exit_ = tev.get("exit") or {}
-                    if not (exit_.get("gates") or {}).get("danger"):
-                        continue                     # only a danger half sale
+                    # only a danger half sale: every exit record carries a danger
+                    # gate (finish() fills missing gates as "skipped"), so the
+                    # gate must have PASSED (review 3, 22 Dec)
+                    if (((exit_.get("gates") or {}).get("danger") or {})
+                            .get("state")) != "passed":
+                        continue
                     lb = (exit_.get("bar") or {}).get("last_bar")
                     if lb:
                         found = max(found, str(lb)[:10])

@@ -4978,7 +4978,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "trading/tests/test_danger_entry_width_and_bar_2026_12_16.py (24 new; the 5 from the second review fail on the code before it); test_danger_guard re-arm test feeds a new bar; mutation 28 of 28.",
+    "test_result": "trading/tests/test_danger_entry_width_and_bar_2026_12_16.py (24 new; the 5 from the second review fail on the code before it); test_danger_guard re-arm test feeds a new bar; mutation 29 of 29; three reviews; whole-queue suite 5,327 passed.",
     "deployment_revision": "",
     "source_sheet": "Review",
     "source_row": ""
@@ -5706,7 +5706,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "trading/tests/test_danger_entry_width_and_bar_2026_12_16.py (24 new; the 5 from the second review fail on the code before it); test_danger_guard re-arm test feeds a new bar; mutation 28 of 28.",
+    "test_result": "trading/tests/test_danger_entry_width_and_bar_2026_12_16.py (24 new; the 5 from the second review fail on the code before it); test_danger_guard re-arm test feeds a new bar; mutation 29 of 29; three reviews; whole-queue suite 5,327 passed.",
     "deployment_revision": "",
     "source_sheet": "Exit-rule audit 2026-12-01",
     "source_row": "U8"
@@ -5734,7 +5734,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "trading/tests/test_danger_entry_width_and_bar_2026_12_16.py (24 new; the 5 from the second review fail on the code before it); test_danger_guard re-arm test feeds a new bar; mutation 28 of 28.",
+    "test_result": "trading/tests/test_danger_entry_width_and_bar_2026_12_16.py (24 new; the 5 from the second review fail on the code before it); test_danger_guard re-arm test feeds a new bar; mutation 29 of 29; three reviews; whole-queue suite 5,327 passed.",
     "deployment_revision": "",
     "source_sheet": "Exit-rule audit 2026-12-01",
     "source_row": "U9"

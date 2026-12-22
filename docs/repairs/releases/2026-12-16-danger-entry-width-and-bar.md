@@ -68,7 +68,13 @@ that began after the first moves gives a lower-bound width labelled "first_recor
 is never narrower than the decided fallback (the label is the only thing that is off).
 Critic (listed under Known limits, not changed): a stop the old code already narrowed before this
 deploy stays where it is.
-Mutation: 28 of 28 guards caught.
+Mutation: 29 of 29 guards caught.
+
+Third review (22 Dec, of the second-review fixes; a skeptic per lens, a critic): no defect upheld. One
+cheap follow-up taken: "only a danger half sale counts" looked for a danger gate on the exit record, but
+every exit record carries one (missing gates are filled in as "skipped"), so the check filtered nothing.
+It now requires the danger gate to have PASSED, and its test sets the gate to "skipped" (a record the app
+does produce) instead of deleting it.
 
 ## Known limits
 

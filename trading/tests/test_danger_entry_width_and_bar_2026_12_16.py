@@ -342,7 +342,10 @@ def test_a_non_danger_partial_sale_does_not_count_as_the_bar(tmp_path):
     t = next(iter(p.positions))
     eng._danger_pass(prices, hist, datetime.utcnow())
     tr = p.trades[-1]
-    tr.trade_evidence["exit"]["gates"].pop("danger", None)
+    assert tr.trade_evidence["exit"]["gates"]["danger"]["state"] == "passed"
+    # review 3: every exit record carries a danger gate - another kind of sale
+    # has it "skipped" (finish() fills missing gates), not absent
+    tr.trade_evidence["exit"]["gates"]["danger"]["state"] = "skipped"
     _forget_the_bar(p)
     assert eng._danger_bar_on_record(p.positions[t]) == ""
 
