@@ -140,6 +140,11 @@ class PaperPosition:
     # last acted on for this holding. The same bar never causes a second
     # tighten or half sale; a new bar is new evidence.
     danger_bar: str = ""
+    # Row S27 part 1: cash dividends already credited to this holding
+    # ([{"key", "ex_date", "amount", ...}]). Kept APART from ca_applied: the
+    # split machinery (history basis, valuation re-mark, marks) reads every
+    # ca_applied key as a share action.
+    dividends_applied: List[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -179,6 +184,8 @@ class PaperPosition:
             d["entry_stop_width"] = 0.0
         d["entry_stop_width_source"] = str(d.get("entry_stop_width_source") or "")
         d["danger_bar"] = str(d.get("danger_bar") or "")
+        d["dividends_applied"] = [dict(x) for x in (d.get("dividends_applied") or [])
+                                  if isinstance(x, dict)]
         # A field a NEWER build wrote (ca_applied, val_target, the next one) must
         # not stop an older build from loading the book after a rollback: keys
         # this version does not know are dropped, never fatal (2026-10-21).

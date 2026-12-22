@@ -136,6 +136,109 @@ def parse_subject(subject: str) -> dict:
     return {"kind": "other", "ratio": None, "detail": detail}
 
 
+# Row S27 part 1 (EXR-12, owner "OK"; the owner's S7 rule: the company's own
+# announcement decides). A cash dividend is not a share action: holders get
+# cash, the price drops by about the dividend on the ex-date. The amount that
+# follows each "dividend" word, in rupees per share ("Rs 10", "Rs.4.50",
+# "Re.0.75", "Rs 10/-"); a row naming several (final + special) is their sum.
+# A dividend with no rupee amount (an old "50%" row, "Nil") is not parsed -
+# never a guessed number.
+_DIV_AMOUNT = re.compile(r"(?:dividend|divdend|dividned|divident)\s*(?:-|:)?\s*(?:of\s*)?"
+                         r"(?:rs|re|inr)\.?\s*-?\s*(\d+(?:\.\d+)?)")
+
+
+_DIV_TYPES = re.compile(r"\b(interim|final|special)\b")
+
+
+def _div_kind(subject: str) -> str:
+    """A dividend's type words ("final", "interim+special", "" for none), with
+    revision notes and an AGM prefix ignored - used to tell a revised ex-date
+    of the SAME dividend from a second dividend of the same amount."""
+    return "+".join(sorted(set(_DIV_TYPES.findall(str(subject or "").lower()))))
+
+
+def parse_dividend(subject: str) -> Optional[float]:
+    """NSE subject text -> rupees per share of cash dividend, or None."""
+    s = re.sub(r"\s+", " ", str(subject or "")).strip().lower()
+    if not re.search(r"divid|divdend", s):
+        return None
+    total = 0.0
+    for m in _DIV_AMOUNT.finditer(s):
+        v = _f(m.group(1))
+        if v is None or not math.isfinite(v) or v <= 0:
+            continue
+        total += v
+    return round(total, 4) if total > 0 else None
+
+
+def dividend_key(div: dict) -> str:
+    return f"DIV|{div['symbol']}|{div['ex_date']}"
+
+
+def parse_dividends(rows) -> list:
+    """Raw CA rows -> [{symbol, ex_date, amount, subject, source}], one per
+    symbol|ex_date. Review 16 Dec: NSE lists one dividend under several rows
+    (a book-closure and a record-date row; a row reworded in place, which the
+    store keeps beside the old one), so the amount is the LARGEST single row,
+    never a sum of rows - a row naming a final and a special already sums them
+    itself. Two separate rows that really are two dividends on one day are
+    under-credited by the smaller one (stated in the release record)."""
+    seen: dict = {}
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        subj = re.sub(r"\s+", " ", str(r.get("subject") or "")).strip()
+        ex = iso_date(r.get("exDate") or r.get("ex_date"))
+        sym = str(r.get("symbol") or "").strip().upper()
+        amt = parse_dividend(subj)
+        if not subj or not ex or not sym or amt is None:
+            continue
+        seen.setdefault((sym, ex), {})[subj.lower()] = (amt, subj, str(r.get("source") or ""))
+    out = []
+    for (sym, ex), subs in seen.items():
+        # Second review, 16 Dec: rows of DIFFERENT dividend types (a final and
+        # a special listed apart - NESTLEIND, LT) are two dividends and are
+        # added; rows of the same type, or with no type word, are one dividend
+        # listed again (a book-closure and a record-date row, a reworded row)
+        # and count once - the row marked "revised" if any (a rate revised
+        # down), else the largest.
+        groups: list = []                       # [[types, [(amt, subj, src), ...]], ...]
+        for amt, subj, src in subs.values():
+            types = set(_DIV_TYPES.findall(subj.lower()))
+            for g in groups:
+                if (not types and not g[0]) or (types & g[0]):
+                    g[0] |= types
+                    g[1].append((amt, subj, src))
+                    break
+            else:
+                groups.append([set(types), [(amt, subj, src)]])
+        total, subjects = 0.0, []
+        for _, rows in groups:
+            revised = [r for r in rows if "revised" in r[1].lower() and "date revised" not in r[1].lower()]
+            amt, subj, _ = max(revised or rows, key=lambda t: t[0])
+            total += amt
+            subjects.append(subj)
+        out.append({"symbol": sym, "ex_date": ex, "amount": round(total, 4),
+                    "subject": " + ".join(subjects), "rows": len(subs),
+                    "source": ",".join(sorted({src for _, _, src in subs.values() if src}))})
+    return sorted(out, key=lambda d: (d["ex_date"], d["symbol"]))
+
+
+def dividends_for_many(symbols) -> dict:
+    """{SYMBOL: dividends} from the daily NSE fetch (the store) and this
+    process's own fetch; ONE store read. The committed file is not read: its
+    index keeps only share actions."""
+    syms = sorted({bare(s) for s in symbols or [] if s})
+    if not syms:
+        return {}
+    stored: dict = {}
+    for r in store_rows(syms):
+        if isinstance(r, dict):
+            stored.setdefault(str(r.get("symbol") or "").strip().upper(), []).append(r)
+    return {sym: [d for d in parse_dividends(stored.get(sym, []) + remembered_rows(sym))
+                  if d["symbol"] == sym] for sym in syms}
+
+
 def iso_date(s) -> Optional[str]:
     """'06-Oct-2026' / '2026-10-06' / '06-10-2026' → '2026-10-06'; None otherwise."""
     s = str(s or "").strip()

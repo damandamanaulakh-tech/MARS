@@ -99,6 +99,12 @@ def collect(portfolio, quotes, history, fallback, now):
                 action_day = _date(str(action).partition("|")[2])
                 if action_day is not None:
                     entry_day = max(entry_day, action_day)
+            # Row S27: the same for a credited dividend - a close from before
+            # its ex-date is on the cum-dividend price while the cash is booked
+            for div in getattr(pos, "dividends_applied", []) or []:
+                div_day = _date((div or {}).get("ex_date")) if isinstance(div, dict) else None
+                if div_day is not None:
+                    entry_day = max(entry_day, div_day)
             old_day = _date(previous.get("asof") or previous.get("received_at"))
             # Row S20: while a split/bonus is neither applied nor ruled out,
             # stored history is on an unknown basis (a top-up can merge

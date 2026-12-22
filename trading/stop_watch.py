@@ -267,6 +267,24 @@ def needs_bar(position, frame, now, cfg, is_trading_day=None) -> Optional[date]:
     return day if can_judge(position, now, cfg, is_trading_day) else None
 
 
+def dividend_drop_after(position, day) -> float:
+    """Row S27: the rupees per share the stop was lowered by for cash
+    dividends whose ex-date is after `day` (pos.dividends_applied). 0.0 when
+    none, or a record that cannot be read."""
+    total = 0.0
+    for d in getattr(position, "dividends_applied", None) or []:
+        if not isinstance(d, dict) or not d.get("credited"):
+            continue
+        try:
+            ex = date.fromisoformat(str(d.get("ex_date")))
+            amt = float(d.get("amount") or 0.0) / float(d.get("ratio") or 1.0)
+        except (TypeError, ValueError, ZeroDivisionError):
+            continue
+        if ex > day and amt > 0:
+            total += amt
+    return total
+
+
 def overdue(position, frame, now, cfg, is_trading_day=None) -> Optional[dict]:
     """{"date", "close", "stop", "stop_then", "stop_now"} when the last
     completed session closed at or under the stop in force then AND now, else
@@ -287,6 +305,10 @@ def overdue(position, frame, now, cfg, is_trading_day=None) -> Optional[dict]:
     stop_then = stop_at(position, close_at, cfg)
     if stop_now is None or stop_then is None or stop_now <= 0 or stop_then <= 0:
         return None
+    # Row S27 (review, 16 Dec): a cash dividend credited AFTER the judged close
+    # lowered today's stop by the dividend; the judged close is on the
+    # cum-dividend price, so it is compared with the stop on that same basis.
+    stop_now = stop_now + dividend_drop_after(position, day)
     level = min(stop_now, stop_then)
     if close > level:
         return None
@@ -313,4 +335,7 @@ def still_due(position, line: dict, now, cfg, is_trading_day=None) -> bool:
     if entered is not None and close_at <= entered:
         return False
     stop_now = stop_level(position, cfg)
-    return stop_now is not None and close <= level and close <= stop_now
+    if stop_now is None:
+        return False
+    stop_now = stop_now + dividend_drop_after(position, day)     # row S27, as in overdue()
+    return close <= level and close <= stop_now

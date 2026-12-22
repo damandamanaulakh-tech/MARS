@@ -14,6 +14,14 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **22 DEC 15:03 IST (read first; supersedes the 12:04 bullet below for "what is live"). MAIN = `b17221d` = S25+S26
+  (PR #266, EXR-08 / XR-060B / EXR-09), LIVE 15:03 IST 22 Dec** (`/healthz build_commit`, first save by the new
+  process 15:02:53 IST = 09:32:53 UTC, write_error None, pending 0). Merged 15:01:40 IST right after the 15:00
+  exit check saved (owner 22 Dec: market-hours merges allowed; "One at a time"). **`S25_LIVE_AT` for row S53 =
+  2026-12-22T09:33:00Z** (stops narrowed by the danger layer before that used the old leash rule). Queue after
+  it, one PR at a time: S27 part 1 -> S44 -> S40+S41 -> S30 -> S31 -> S39 -> S46 -> S53. The scratchpad stack
+  survived a container resume at 14:53 IST. S53's design review (workflow wf_6c202cc5-dc4) died on the owner's
+  5-hour usage limit at ~12:35 IST - resume it with `resumeFromRunId`, do not restart it.
 - **22 DEC 12:04 IST (read first; supersedes the 16 Dec bullet for "what is live"). MAIN = `c4ed90c` = S10 part 1b,
   LIVE 12:03:52 IST (`/healthz build_commit`, save 12:03:24, write_error None, pending 0, `drawdown_deep_steps`
   false).** Shipped 16-22 Dec on the owner's words, each after all 12 checks + clean health: OWN-EXIT5 #262 (one-time
