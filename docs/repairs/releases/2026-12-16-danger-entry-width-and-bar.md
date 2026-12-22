@@ -103,3 +103,17 @@ does produce) instead of deleting it.
   day); same bar tightens no second time, a new bar does; a waiting half exit does not mark the bar.
 - `trading/tests/test_danger_guard_2026_11_27.py::test_a_new_day_re_arms_the_layer` now feeds a new
   bar on the new day (it pinned the re-firing on the same bar, which is the fault).
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#266 squash-merged 15:01 IST 22 Dec 2026 on the owner's orders ("ship S25 after
+S10 part 1b once all 12 checks pass"; 22 Dec: "do not wait for 3:30 or market off hours, proceed for pending"),
+after all 12 CI checks passed on faf99b0 and with live health clean (save confirmed 15:01:17 IST, right after
+the 15:00 exit check; write_error None, pending exports 0). Main = `b17221d3a282268626a0878204a40b8e2a30d29d`.
+Live 15:03 IST: `/healthz` `build_commit` = `b17221d3a282268626a0878204a40b8e2a30d29d`, book save confirmed 15:02:53 IST by the new process,
+write_error None, pending exports 0.
+
+Runtime proof owed: the next `DANGER_TIGHTEN` journal line on a holding bought with a wide stop (a Momentum
+volatility-based stop or an owner ticket), whose `leash` is not narrower than the entry width; and no second
+`DANGER_TIGHTEN` or `SELL_PARTIAL` for one holding on one price bar. Stops the old code narrowed before
+15:03 IST 22 Dec stay as they are until row S53 (shown to the owner first).
