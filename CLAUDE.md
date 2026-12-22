@@ -14,6 +14,18 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **23 DEC 02:20 IST (read first; supersedes the 22 Dec 23:23 bullet below for "what is live"). MAIN = `0187b67` =
+  S40+S41 (PR #269, XR-056 / XR-057: Ocean judges one year's health numbers; its danger veto reads the sector and
+  index tripwires, "Buy and record why"), LIVE 02:20 IST 23 Dec** (`/healthz build_commit`, save 02:20:33 IST,
+  write_error None, pending 0). Queue after it, one PR at a time: S30 -> S31 -> S39 -> S46 -> S53. XR-056 is
+  PART-shipped: `engines/ocean._fund_cache` is filled once per process, so a monthly fundamentals refresh reaches
+  Ocean only after a restart (one line in the scheduler would clear it; not built, not ordered). **S53 state:**
+  local/s53 has THREE reviews applied (9 + 6 + 7 findings): `SAME = 0.004` (a paisa is a paisa), corrected buy
+  prices are read from TRADE_PRICE_CORRECTED journal lines and such holdings are listed, and the
+  "first_recorded_move" width is NOT trusted any more - every non-ticket holding bought before 12 Nov is LISTED,
+  not reset. 41 tests, mutation 86 of 86. Review 4 (`wf_358e6b4b-bbc`) died at once on the owner's 5-hour limit at
+  ~23:57 IST 22 Dec - resume it, do not restart. The owner's limit stopped the session a third time on 22 Dec; a
+  container restart at 02:17 IST 23 Dec kept the scratchpad stack.
 - **22 DEC 23:23 IST (read first; supersedes the 21:16 bullet below for "what is live"). MAIN = `f25153a` = S44
   (PR #268, ROOT-ROUTE-10 / NEW-14: Settings and Den saves say saved only when the database hands the values
   back), LIVE 23:23 IST 22 Dec** (`/healthz build_commit`, save 23:23:38 IST, write_error None, pending 0).

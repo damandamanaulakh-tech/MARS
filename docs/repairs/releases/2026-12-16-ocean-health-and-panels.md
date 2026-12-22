@@ -94,3 +94,20 @@ would block nearly every Ocean buy: put to the owner, who chose "Buy and record 
 (3) the accepted pick's record called the danger veto "passed" without the two abstentions: fixed,
 `evaluate_stock` now runs inside the candidate's record and the readings' context is attached, the
 way the held book's danger record does.
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#269 squash-merged 02:19 IST 23 Dec 2026 on the owner's order ("ship S40 and S41
+after S44 once all 12 checks pass"; 22 Dec: "One at a time"), after two independent review rounds, all 12 CI
+checks passed on 5b07da7, the full local suite passed (5,256) and with live health clean (market closed, no
+job running; last book save 23:23 IST 22 Dec, write_error None, pending exports 0). Main = `0187b671df55d683d4e3728bda5d7310e6db59c1`.
+Live 02:20 IST 23 Dec: `/healthz` `build_commit` = `0187b671df55d683d4e3728bda5d7310e6db59c1`, book save confirmed 02:20:33 IST by the new
+process, write_error None, pending exports 0.
+
+Open part of XR-056, not in this change: Ocean's health numbers are loaded once per process
+(`engines/ocean._fund_cache`), so a monthly fundamentals refresh reaches Ocean only after the next restart.
+XR-056 is recorded as part-shipped for that reason.
+
+Runtime proof owed: an Ocean BUY journal line whose reason names a check that did not run (or an
+`ocean_danger` refusal naming T12W_0094 / T12W_0095), and an Ocean candidate refused for a missing or
+mixed-year health number. Ocean buys are rare by design, so this may take weeks.
