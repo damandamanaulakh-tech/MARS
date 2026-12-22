@@ -16,7 +16,7 @@ from trading import stop_reset as sr
 log = logging.getLogger(__name__)
 REASON = "STOP_RESET"
 ACTION = "STOP_RESET"
-SHOWN = 15                    # names printed in the journal / phone text; all are in the fields
+SHOWN = 15                    # names printed in the journal line's words; ALL are in its "detail" text
 
 WORDS = {
     "stop_moved_no_danger_line_on_record": "its stop was moved but no danger line is on record",
@@ -34,9 +34,7 @@ WORDS = {
     "stop_moved_by_something_else": "something other than the danger layer moved its stop",
     "record_does_not_reproduce_the_stop": "its danger lines do not add up to today's stop",
     "alert_line_unreadable": "a danger alert line cannot be read",
-    "replay_not_a_price": "the replay did not give a price",
     "record_and_rule_disagree": "the replay came out above today's stop",
-    "replay_below_entry_stop": "the replay came out below the entry stop",
     "stop_changed_meanwhile": "its stop changed while the reset ran",
     "could_not_be_judged": "it could not be judged",
     "could_not_be_applied": "the change could not be applied",
@@ -52,9 +50,9 @@ def _undo(portfolio, pos, snap, ticker) -> None:
                 and isinstance(e.get("evidence"), dict) and e["evidence"].get("reason") == REASON)]
 
 
-def _names(rows, fmt) -> str:
+def _names(rows, fmt, more=" (every name is in this line's detail, Reports > Journal)") -> str:
     shown = ", ".join(fmt(r) for r in rows[:SHOWN])
-    return shown + (f" and {len(rows) - SHOWN} more" if len(rows) > SHOWN else "")
+    return shown + (f" and {len(rows) - SHOWN} more{more}" if len(rows) > SHOWN else "")
 
 
 def apply(portfolio, lines, now, width_of=None) -> dict:
@@ -112,13 +110,21 @@ def apply(portfolio, lines, now, width_of=None) -> dict:
     # the phone shows a short line: counts first, then as many names as fit
     phone = (f"{len(reset)} stop(s) moved down, {len(listed)} left alone, {unaffected} unchanged."
              + " Nothing sold."
-             + (" Moved: " + _names(reset[:6], lambda r: f"{r['ticker']} {r['old_stop']:.2f}->{r['new_stop']:.2f}")
+             + (" Moved: " + _names(reset[:6], lambda r: f"{r['ticker']} {r['old_stop']:.2f}->{r['new_stop']:.2f}", "")
                 + (" and more" if len(reset) > 6 else "") + "." if reset else "")
              + " Full list: Reports > Journal.")
+    # Review 4: the words above print 15 names; the journal download has no
+    # column for the "reset" / "listed" fields, so the rest could be read
+    # nowhere. EVERY name goes into "detail", a column of the download.
+    detail = ("Moved down: "
+              + ("; ".join(f"{r['ticker']} {r['old_stop']:.2f} -> {r['new_stop']:.2f}" for r in reset) or "none")
+              + ". Left as they are: "
+              + ("; ".join(f"{r['ticker']} ({WORDS.get(r['reason'], r['reason'])})" for r in listed) or "none")
+              + ".")
     stamp = now.isoformat()
     portfolio.decision_journal.append({
         "ts": stamp, "action": ACTION, "order": sr.ORDER_ID, "reset": reset, "listed": listed,
-        "unaffected": unaffected, "why": why, "phone": phone})
+        "unaffected": unaffected, "why": why, "phone": phone, "detail": detail})
     orders = dict(getattr(portfolio, "owner_orders", None) or {})
     orders[sr.ORDER_ID] = {"state": "done", "at": stamp,
                            "reset": [[r["ticker"], r["old_stop"], r["new_stop"]] for r in reset],

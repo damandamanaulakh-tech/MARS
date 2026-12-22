@@ -339,3 +339,109 @@ def test_the_replay_equals_the_fixed_code_on_random_paths_and_never_goes_up():
         else:
             assert abs(old - fixed) <= sr.MIN_CHANGE + 0.011 + entry * 0.0003, (old, fixed)
     assert resets > 50
+
+
+# ------------------------------------------------- fourth review (23 Dec) --
+def _ticket_holding():
+    """The third review's holding: an owner ticket bought before entry records
+    at 100 with a -10% stop (90), buy price corrected to 104."""
+    pos = _pos(entry_price=104.0, stop_price=115.9, reasoning="OWNER BUY. Custom levels: stop -10% (Rs 90.0)")
+    pos.trade_evidence = {"schema": 1, "trade_id": "t", "entry": {"status": "unavailable"}, "amendments": []}
+    lines = [_t(9, 130.0, 13.46, 112.5), _t(14, 122.0, 5.0, 115.9)]
+    return pos, lines
+
+
+def test_a_correction_of_the_held_stock_is_not_folded_into_one_of_a_closed_trade_made_in_the_same_tap():
+    """Fourth review: "Correct all flagged" writes the closed trade's line and
+    the held one's with ONE time stamp, and correction lines carry no price,
+    so the second was dropped as a copy of the first. When the closed one came
+    first (always in memory, about half the time from the archive) the holding
+    was 'reset' 115.90 -> 112.50, Rs 4.50 under the 117.00 the fixed code holds."""
+    pos, lines = _ticket_holding()
+    at = (BUY + timedelta(days=3, microseconds=123456)).isoformat()
+    opened = {"ts": at, "action": "TRADE_PRICE_CORRECTED", "ticker": "AAA.NS", "kind": "open", "id": "r2",
+              "before": {"entry": 100.0}, "after": {"entry": 104.0}}
+    closed = dict(opened, kind="closed", id="r1", before={"entry": 96.0}, after={"entry": 97.0})
+    for order in ([closed, opened], [opened, closed]):
+        own = sr.lines_for(pos, order + lines)
+        assert [r.get("kind") for r in own if r["action"] == "TRADE_PRICE_CORRECTED"] == [r["kind"] for r in order]
+        out = sr.plan(pos, order + lines, 0.10, "owner_ticket_note")
+        assert (out["status"], out["reason"]) == ("listed", "buy_price_changed_since_entry"), order
+    # the same line read from two copies of the journal is still one fact: listed, no crash
+    assert sr.plan(pos, [opened, dict(opened)] + lines, 0.10, "owner_ticket_note")["status"] == "listed"
+
+
+def test_a_category_floor_a_hair_above_the_entry_width_is_kept_on_an_alert():
+    """Fourth review: positional buy 59.2296, entry stop 53.31 = 9.9943% wide;
+    the category floor is 10%. Tightens at 63.00 and 64.05 (leash 10.0) ->
+    56.70, 57.64; then an 'already tighter' alert at 64.05, leash 10.0. That
+    10.0 is the floor, not the width rounded (9.99): replayed with the width
+    it gave 57.65, one paisa ABOVE the stop, and a healthy holding was listed."""
+    pos = _pos(entry_price=59.2296, stop_price=57.64, mode="positional")
+    pos.trade_evidence["entry"]["fill"] = {"price": 59.2296, "stop": 53.31}
+    w = (59.2296 - 53.31) / 59.2296
+    lines = [_t(4, 63.00, 10.0, 56.70), _t(9, 64.05, 10.0, 57.64)]
+    healthy = {"status": "unaffected", "ticker": "AAA.NS", "stop": 57.64}
+    assert sr.plan(pos, lines, w, "entry_record") == healthy
+    assert sr.plan(pos, lines + [_a(10, 64.05, 10.0)], w, "entry_record") == healthy
+    # a leash BELOW the width (an old-code alert at its narrow 5%) is still replayed with the width
+    assert sr.plan(_pos(), OLD + [_a(11, 125.0, 5.0)], 0.12, "entry_record")["new_stop"] == 110.0
+
+
+def test_a_replay_above_todays_stop_is_listed_never_written():
+    """The one answer no healthy record gives: the stop now sits BELOW the
+    entry stop on record (something lowered it that no line shows). The step
+    only ever lowers a stop, so this holding is listed."""
+    out = sr.plan(_pos(stop_price=85.0), [_t(4, 100.0, 15.0, 85.0)], 0.12, "entry_record")
+    assert (out["status"], out["reason"]) == ("listed", "record_and_rule_disagree")
+    assert (out["replay"], out["stop"]) == (88.0, 85.0)
+
+
+def test_the_holdings_amendment_rows_are_a_witness_too():
+    """Fourth review (critic): buy 67.33, entry stop 60.60. Old code: 71.15 at
+    the 10% floor -> 64.04; 73.80 at 10% -> 66.42; then the category stop was
+    cut to 5%: 70.30 -> 66.78. With the middle line lost the chain passes (the
+    5% leash covers the 4.9% between 67.33 and 64.04) and the replay lands at
+    64.04, Rs 2.38 under the fixed code's 66.42. The holding's amendment rows
+    (kept since 12 Nov) show the lost tighten: listed."""
+    t1, t2, t3 = _t(3, 71.15, 10.0, 64.04), _t(6, 73.80, 10.0, 66.42), _t(9, 70.30, 5.0, 66.78)
+
+    def holding(rows):
+        pos = _pos(entry_price=67.33, stop_price=66.78, mode="positional")
+        pos.trade_evidence["entry"]["fill"] = {"price": 67.33, "stop": 60.60}
+        pos.trade_evidence["amendments"] = rows
+        return pos
+    w = (67.33 - 60.60) / 67.33
+    rows = [dict(_move(3, "DANGER_TIGHTEN", 60.60, 64.04), id="a1"),
+            dict(_move(6, "DANGER_TIGHTEN", 64.04, 66.42), id="a2"),
+            dict(_move(9, "DANGER_TIGHTEN", 66.42, 66.78), id="a3")]
+    assert sr.plan(holding(rows), [t1, t2, t3], w, "entry_record")["new_stop"] == 66.42
+    out = sr.plan(holding(rows), [t1, t3], w, "entry_record")
+    assert (out["status"], out["reason"]) == ("listed", "a_tighten_line_is_missing")
+    # another writer of the stop in the amendment rows, once the tightening began
+    other = rows + [dict(_move(7, "RETAG_EXITS", 66.42, 66.0), id="a4")]
+    assert sr.plan(holding(other), [t1, t2, t3], w, "entry_record")["reason"] == "stop_moved_by_something_else"
+    # a target-only amendment (a valuation re-mark) is not a stop move
+    remark = rows + [dict(_move(7, "VALUATION_REMARK", 66.42, 66.42), id="a5")]
+    assert sr.plan(holding(remark), [t1, t2, t3], w, "entry_record")["new_stop"] == 66.42
+    # THE STATED LIMIT, pinned: with the lost line in neither log, nothing can see it
+    assert sr.plan(holding([]), [t1, t3], w, "entry_record")["new_stop"] == 64.04
+
+
+def test_five_paise_is_five_paise_whatever_the_floats_say():
+    """Fourth review: 108.05 - 108.00 is 0.0499999 in floats, so a stop exactly
+    5 paise above the replay was 'unaffected' at some prices and reset at
+    others. Compared to the paisa: 5 paise is written, 4 is not."""
+    def holding(stop):
+        pos = _pos(stop_price=stop)
+        pos.trade_evidence["entry"]["fill"] = {"price": 100.0, "stop": 90.0}
+        return pos
+    five = [_t(4, 120.0, 10.0, 108.0), _t(9, 113.74, 5.0, 108.05)]
+    out = sr.plan(holding(108.05), five, 0.10, "entry_record")
+    assert (out["status"], out["old_stop"], out["new_stop"]) == ("reset", 108.05, 108.0)
+    assert sr.may_write(out, 108.05) is True
+    four = [_t(4, 120.0, 10.0, 108.0), _t(9, 113.73, 5.0, 108.04)]
+    assert sr.plan(holding(108.04), four, 0.10, "entry_record") == {
+        "status": "unaffected", "ticker": "AAA.NS", "stop": 108.04}
+    assert sr.may_write(dict(out, old_stop=108.04), 108.04) is False
+    assert sr.may_write(dict(out, new_stop=0.0), 108.05) is False          # never to a price of nothing

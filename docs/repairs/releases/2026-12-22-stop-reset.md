@@ -21,24 +21,31 @@ A ONE-TIME step, on the live book only.
      the stop now), and the first tighten must not be narrower than the entry width on record. THE
      CHAIN: no tighten may use a leash narrower than the width between the buy price and the stop of the
      line before it (neither the old nor the fixed code ever did) - a narrower one means a tighten in
-     between is missing from what was read. THE SECOND WITNESS: the holding's own stop-move log (kept
-     since 9 Dec) must agree - every danger tighten in it has its journal line, and nothing else moved
-     the stop once the tightening began. A split or bonus, a dividend, a pyramid add or a corrected buy
-     price = not replayed (a corrected buy price is read from the fill record and from the owner's
-     TRADE_PRICE_CORRECTED journal lines of the holding). The entry width must come from a record of the
+     between is missing from what was read. THE SECOND WITNESS: the holding's own two logs - the
+     stop-move log (kept since 9 Dec, newest 64 rows) and the amendment rows (kept since 12 Nov, newest
+     32 rows / 8 KB) - must agree: every danger tighten in them has its journal line, and nothing else
+     moved the stop once the tightening began. A split or bonus, a dividend, a pyramid add or a
+     corrected buy price = not replayed (a corrected buy price is read from the fill record and from
+     the owner's TRADE_PRICE_CORRECTED journal lines of the holding; those lines are never folded as
+     copies of one another). The entry width must come from a record of the
      entry itself: the fill, or the owner's ticket. Two prices are "the same" only when they are the same
      to the paisa (114.00 is not 114.01).
   2. REPLAY with the fixed leash: at each tighten that WAS narrower than the entry width, the stop the
      fixed code would have set is price x (1 - entry width); a tighten that was not narrower keeps its own
      recorded stop; an "existing stop already tighter" alert is replayed with max(its leash, entry width)
-     (a leash that is the entry width rounded to two decimals is replayed with the width itself).
-  3. WRITE only when the replay is below today's stop by 5 paise or more and not below the entry stop.
+     (a leash that is the entry width rounded to two decimals is replayed with the width itself; a
+     category floor a hair above the width is kept as the floor).
+  3. WRITE only when the replay is below today's stop by 5 paise or more, compared to the paisa. A
+     replay that comes out above today's stop is never written: the holding is listed. (The replay
+     starts at the entry stop and only rises, so it is never below the entry stop.)
 - A holding that fails any proof is LISTED with its reason and left exactly as it is.
 - Apply (`web/stop_reset_apply.py`): stop lowered, `custom_levels` kept, target / trail peak / quantity
   untouched; one STOP_RESET amendment on the holding's record (and its stop-move log; the Trade check
   words it "the one-time stop reset of 22 Dec moved the stop down to the entry-width leash"); ONE journal
-  line `STOP_RESET` in plain words with every reset (old -> new) and every listed holding with its
-  reason; the phone gets a short line of its own (counts, then the first holdings moved, "Nothing sold").
+  line `STOP_RESET`: its words name the first 15 resets (old -> new) and the first 15 listed holdings
+  with their reasons, and its `detail` text - a column of the journal download (Reports > Journal) -
+  names EVERY one; the phone gets a short line of its own (counts, then the first holdings moved,
+  "Nothing sold").
   The order is stamped on the book (`owner_orders["stop_reset_2026_12_22"]`), so the
   changes and the "done" mark are saved together or not at all.
 - Job (`web.scheduler.stop_reset_job`): 15 minutes after start-up, off the start-up path; reads the danger
@@ -69,16 +76,26 @@ no target, no size, no other exit.
   that price. An alert line that never reached the journal (an archive write refused and the overflow
   file lost in a restart) cannot be detected - the stop is then written lower than the fixed rule would
   have, never below the entry-width leash of the last recorded tighten. A missing TIGHTEN line is caught
-  wherever it could change the result (it breaks the reproduction, the chain, or the holding's own stop
-  log), with one exception: a lost middle line between two stops already above the buy price, from before
-  the stop log began on 9 Dec. While the category floor is the same on every line such a line cannot
-  change the replay (the later, higher price decides; checked on 60,000 random histories by the second
-  reviewer: no case differed from the fixed code). If the floor on the LOST line was different from its
-  neighbours' (the category stop was edited between two tightens, or - before 4 Oct - the app's live mode
-  was another one), the replay can land lower than the fixed code would hold (Rs 44 on a Rs 1,187 stop in
-  the critic's example). It needs a lost journal line and a floor change at that very line.
+  wherever it could change the result (it breaks the reproduction, the chain, or one of the holding's
+  own two logs), with one exception: a lost MIDDLE line that is in neither log (the amendment rows keep
+  the newest 32 changes since 12 Nov, the stop log the newest 64 since 9 Dec), when the NEXT line's
+  leash still covers the gap between the buy price and the stop before the lost line - a stop at or
+  above the buy price is the plain case of that, but the stops may also sit below it (fourth review).
+  While the category floor is the same on every line such a line cannot change the replay (the later,
+  higher price decides; checked on 60,000 random histories by the second reviewer and again on 150,000
+  by the fourth: no case differed from the fixed code). If the floor on the LOST line was larger than
+  on the next one (the category stop was edited between two tightens, or - before 4 Oct - the app's
+  live mode was another one), the replay can land lower than the fixed code would hold (Rs 44 on a
+  Rs 1,187 stop in the second critic's example; Rs 2.38 on a Rs 66.78 stop in the fourth's). It needs a
+  lost journal line, a floor change at that very line, and that line gone from both of the holding's
+  own logs.
+- A healthy holding can, rarely, be listed "the replay came out above today's stop": an "already
+  tighter" alert whose rounded leash equals the entry width's own rounding although the leash was a
+  category floor a hair above the width, at the price of the deciding tighten. Nothing is changed for
+  it (the fourth reviewer met the wider form of this 9 times in 510,000 histories; the common form is
+  fixed).
 - Holdings with a split / bonus, dividend, pyramid add or corrected buy price are listed, not replayed.
-  They keep their narrow stop until the owner decides (the journal line names each).
+  They keep their narrow stop until the owner decides (the journal line's detail names each).
 - HOLDINGS BOUGHT BEFORE 12 NOV (before the app recorded each buy's stop) WITH NO OWNER TICKET ARE ALL
   LISTED "its entry stop width is not on record" and keep their stop - how many, the journal line says.
   The live danger code reads a width for them off the stop before their first recorded move; that is
@@ -87,8 +104,9 @@ no target, no size, no other exit.
   review and taken out after the third: in a model of such holdings it reset about 1 in 100, and it
   could reset on a width that was not the entry width. Reading the entry stop of older holdings from
   their BUY journal line would be its own row.
-- The holding's own stop-move log exists since 9 Dec and keeps its newest rows; for older tightens the
-  journal lines and the chain are the only witnesses.
+- The holding's own stop-move log exists since 9 Dec and its amendment rows since 12 Nov, each keeping
+  its newest rows; for tightens older than both, or trimmed out of both, the journal lines and the
+  chain are the only witnesses.
 
 ## Independent review (22 Dec: a rule lens, a job/apply lens, then a skeptic-critic)
 
@@ -132,22 +150,49 @@ limits). The critic's walk of the apply step found no gap: after a reset the liv
 same width, neither re-narrows nor lowers the stop, and the overdue-stop watchdog cannot sell on the
 lowered stop.
 
+## Fourth review (23 Dec: a reviewer and a skeptic-critic on the third review's fixes)
+
+Fifteen points (5 + 10, several the same case from two sides), every one reproduced; none a raise or a
+second run. Fixed with tests that fail on the code before: (1) HIGH - the third review's correction
+lines were folded "one per time, action, price", and a correction line has no price: when the owner's
+one tap corrected a closed trade and the held one of the same stock, the held one's line was dropped as
+a copy whenever the closed one came first (always in memory, about half the time from the archive), and
+the ticket holding of review 3 was again reset Rs 4.50 under the fixed code (correction lines are never
+folded now; the job test sends both orders through the real job); (2) a category floor a hair above the
+entry width on an alert line was read as the width and a healthy holding was listed (the leash is the
+width only when it is the width's own rounding); (3) the amendment rows on the holding were a witness
+only when the journal had no tighten line at all - they are read in every case now, which closes the
+lost-middle-line exception for every tighten still in them; (4) a stop exactly 5 paise above the replay
+was written at some prices and not at others (compared to the paisa now); (5) the journal words name 15
+holdings and the rest could be read nowhere (every name is in the line's detail, a column of the
+download). Removed: two guards no input could reach ("replay below the entry stop", "replay not a
+price"). Corrected in this record: the wording of the lost-middle-line limit (the stops around it may
+also sit below the buy price), "5 paise or more", "the journal line names each", the witnesses for older
+tightens, and the Tests section. Checked and found clean by both: every writer of a stop or a buy price
+is covered by a listed reason; no path to a raised stop or a second run; the archive's time bound is
+right for correction lines; the lock order matches the owner's correction route.
+
 ## Tests
 
-`trading/tests/test_stop_reset_2026_12_22.py` (21): the reset; an untouched holding; rounding of the
+`trading/tests/test_stop_reset_2026_12_22.py` (26): the reset; an untouched holding; rounding of the
 recorded leash; skips; owner tickets; every "listed" reason; untrusted widths; records that do not
 reproduce the stop; a missing middle tighten (the chain); the holding's own stop log as second witness;
 alerts of the old code, of alert week and of the fixed code since 22 Dec; an alert whose rounded leash is
 the entry width; a cheap share on a ticket note; a holding bought before entry records (listed); one
 paisa is not the same stop; a corrected buy price read from the journal; a ticket holding with an
-unexplained tighten in either of its own logs; the holding's own lines only; the write check; and 600 random price paths on which the
-replay is compared with a simulation of the fixed code (never above the old stop, never below the entry
-stop). `web/tests/test_stop_reset_job_2026_12_22.py` (20): apply (the holding, its record, the journal
+unexplained tighten in either of its own logs; the holding's own lines only; the write check; 600 random
+price paths on which the replay is compared with a simulation of the fixed code (never above the old
+stop, never below the entry stop); and (fourth review) a held stock's correction line beside a closed
+trade's at the same time, in both orders; a category floor a hair above the width on an alert; a replay
+above today's stop is listed, never written; the amendment rows as a witness (and the stated limit,
+pinned); 5 paise to the paisa. Every "listed" reason of the rule has a behaviour test.
+`web/tests/test_stop_reset_job_2026_12_22.py` (23): apply (the holding, its record, the journal
 line, the stamp); a holding that cannot be judged or applied is left whole; a stop that moved meanwhile;
 the job reads the three journal copies, applies once and saves; nothing to do; unreadable journal / no
 database / book not from the database / recovery pending / busy book change nothing and try again; no
 database configured; a refused save; a tighten written during the read; lines moved out of memory during
 the read; a second run arriving meanwhile; the start-up slot; `/healthz`; the phone line through the
-real push and the Trade check words; the archive's time bound.
-Mutation check: 86 of 86 guards caught. Whole queue (S40 to S53) full suite: 5,382 passed on the commit
-before the third review's fixes.
+real push and the Trade check words; the archive's time bound; (fourth review) correction lines through
+the real job in both orders; every name readable in the journal download with 17 resets and 18 listed.
+Mutation check: 98 of 98 guards caught. Whole queue (S30 to S53) full suite: 5,384 passed on the third
+review's code (23 Dec); the run on the fourth review's code is recorded on the backlog row.

@@ -21,10 +21,11 @@ danger journal lines. It writes nothing. The rule:
     already tighter" alert, the fixed code's leash is max(the leash that line
     recorded, the entry width) - the recorded leash already holds the 2.5% and
     category floors of that day, so neither is read again here.
-  * The result can only be at or below today's stop (each replay step is at or
-    below the recorded one). It is written only when it is lower by 5 paise or
-    more and not below the entry stop. The step never raises a stop, so it
-    cannot cause a sale.
+  * The result is written only when it is below today's stop by 5 paise or
+    more (to the paisa). A replay that comes out ABOVE today's stop is not
+    written: the holding is listed. The step never raises a stop, so it cannot
+    cause a sale. (The replay starts at the entry stop and only rises, so it
+    is never below the entry stop.)
 
 Not replayed (said in the release record): row S26's "same bar never acts
 twice" (old lines carry no bar; the full fixed code would have skipped a
@@ -32,9 +33,11 @@ repeat and may have acted later that day at another price, so its stop could
 sit a little above or below the replay) and an alert line that never reached
 the journal (the replay may then sit lower than the fixed code would have).
 A missing tighten line is caught wherever it could change the replay, with
-one exception said in the record: a lost line between two stops already above
-the buy price, from before the holding's stop log began (9 Dec), on which the
-category floor was different from its neighbours'.
+one exception said in the record: a lost MIDDLE line that is in neither of the
+holding's own logs (the amendment rows kept since 12 Nov, newest 32; the stop
+log since 9 Dec), when the next line's leash still covers the gap between the
+buy price and the stop before the lost line, and the category floor on the
+lost line was larger than on the next one.
 """
 from __future__ import annotations
 
@@ -104,7 +107,10 @@ def lines_for(position, lines) -> list:
     """The holding's own danger lines since it was bought, oldest first, one
     per (time, action, price) - the journal is read from three places that can
     overlap. A line with an unreadable time is kept out. Also returns the
-    owner's price-correction lines of the stock (plan() lists on them)."""
+    owner's price-correction lines of the stock (plan() lists on them); those
+    are NEVER folded: they carry no price, and one tap that corrects a closed
+    trade and the held one of the same stock writes both at the same time
+    (review 4: the held one was dropped as a copy of the closed one)."""
     since = entered_at(position)
     seen, out = set(), []
     for row in lines or ():
@@ -115,10 +121,11 @@ def lines_for(position, lines) -> list:
         at = _utc(row.get("ts"))
         if at is None or (since is not None and at < since):
             continue
-        key = (at, row.get("action"), row.get("price"))
-        if key in seen:
-            continue
-        seen.add(key)
+        if row.get("action") != CORRECTED:
+            key = (at, row.get("action"), row.get("price"))
+            if key in seen:
+                continue
+            seen.add(key)
         out.append((at, row))
     out.sort(key=lambda pair: pair[0])
     return [row for _, row in out]
@@ -218,11 +225,13 @@ def plan(position, lines, width: float, width_source: str) -> dict:
     if abs(prev - stop_now) > SAME:
         return _listed(position, "record_does_not_reproduce_the_stop",
                        recorded=round(prev, 2), stop=round(stop_now, 2))
-    # The holding's OWN log of stop moves (kept since 9 Dec, newest rows) must
-    # agree with the journal: every danger tighten in it has its journal line,
-    # and nothing else moved the stop once the tightening began.
+    # The holding's OWN logs must agree with the journal: every danger tighten
+    # in them has its journal line, and nothing else moved the stop once the
+    # tightening began. Two logs: the stop-move log (since 9 Dec, newest 64)
+    # and the amendment rows (since 12 Nov, newest 32 / 8 KB) - review 4: the
+    # second was read only when the journal had no tighten line at all.
     first_at = _utc(tightens[0].get("ts"))
-    for move in _rows(position, "stop_moves"):
+    for move in _rows(position, "stop_moves") + _rows(position, "amendments"):
         if not isinstance(move, dict):
             continue
         before = _num((move.get("before") or {}).get("stop")) if isinstance(move.get("before"), dict) else None
@@ -252,23 +261,29 @@ def plan(position, lines, width: float, width_source: str) -> dict:
             pct = _num(row.get("leash_pct"))
             if not price or price <= 0 or pct is None or not 0.0 < pct < 100.0:
                 return _listed(position, "alert_line_unreadable")
-            # the line's leash is rounded to 0.01 of a percent: one that IS
-            # the entry width (a fixed-code line) is replayed with the width
-            leash = w if pct / 100.0 <= w + 0.00006 else pct / 100.0
+            # The fixed code's leash is max(the line's leash, the entry width).
+            # The line's leash is rounded to 0.01 of a percent: one that IS the
+            # entry width so rounded (a fixed-code line) is replayed with the
+            # width itself. Review 4: a leash a hair ABOVE the width that is
+            # not the width's own rounding (a 10% category floor over a 9.9943%
+            # width) is that floor, and is kept.
+            leash = w if abs(pct - round(w * 100.0, 2)) < 1e-9 else max(pct / 100.0, w)
             step = round(price * (1.0 - leash), 2)
         fixed = max(fixed, step)
-    if not math.isfinite(fixed) or fixed <= 0:
-        return _listed(position, "replay_not_a_price")
     if fixed > stop_now + SAME:
         return _listed(position, "record_and_rule_disagree", replay=fixed, stop=round(stop_now, 2))
-    if stop_now - fixed < MIN_CHANGE:
+    if not _lower_by_enough(stop_now, fixed):
         return {"status": "unaffected", "ticker": ticker, "stop": round(stop_now, 2)}
-    if fixed < entry_stop - SAME:
-        return _listed(position, "replay_below_entry_stop")
     return {"status": "reset", "ticker": ticker, "old_stop": round(stop_now, 2), "new_stop": fixed,
             "entry": round(entry, 2), "entry_width_pct": round(w * 100.0, 2),
             "width_source": str(width_source), "tightens": len(tightens),
             "lines": len(own)}
+
+
+def _lower_by_enough(stop_now: float, new_stop: float) -> bool:
+    """Is the new stop below today's by 5 paise or more? Compared to the paisa:
+    108.05 - 108.00 is 0.0499999 in floats, and it is 5 paise (review 4)."""
+    return round(stop_now - new_stop, 2) >= MIN_CHANGE
 
 
 def may_write(result: dict, stop_now) -> bool:
@@ -277,4 +292,4 @@ def may_write(result: dict, stop_now) -> bool:
     new, now = _num(result.get("new_stop")), _num(stop_now)
     return bool(result.get("status") == "reset" and new and now and new > 0
                 and abs(now - float(result.get("old_stop") or 0.0)) <= SAME
-                and new <= now - MIN_CHANGE)
+                and _lower_by_enough(now, new))

@@ -377,3 +377,74 @@ def test_the_archive_read_takes_a_time_bound(monkeypatch):
     asked.clear()
     db.find_journal_archive_lines(sr.ACTIONS)
     assert asked == {"action": {"$in": list(sr.ACTIONS)}}                # no bound: the whole archive
+
+
+# ------------------------------------------------- fourth review (23 Dec) --
+def _ticket(ticker="TKT.NS"):
+    """An owner ticket bought before entry records at 100 with a -10% stop
+    (90); the buy price was corrected to 104 before the first tighten."""
+    pos = _pos(ticker, entry_price=104.0, stop_price=115.9,
+               reasoning="OWNER BUY. Custom levels: stop -10% (Rs 90.0)")
+    pos.trade_evidence = {"schema": 1, "trade_id": "t-" + ticker, "amendments": [], "amendments_omitted": 0,
+                          "entry": {"status": "unavailable"}}
+    lines = [_t(9, 130.0, 13.46, 112.5, ticker), _t(14, 122.0, 5.0, 115.9, ticker)]
+    return pos, lines
+
+
+@pytest.mark.parametrize("closed_first", [True, False])
+def test_a_buy_price_corrected_in_the_same_tap_as_a_closed_trade_reaches_the_rule(tmp_path, monkeypatch, closed_first):
+    """Fourth review: the owner's "Correct all flagged" writes the closed
+    trade's line and the held one's with one time stamp; the archive hands
+    equal times back in either order. The holding is listed both ways - on the
+    old fold it was reset Rs 4.50 under the fixed code whenever the closed
+    line came first."""
+    from trading.engine import TradingEngine
+    pos, lines = _ticket()
+    assert TradingEngine._entry_stop_width(pos) == (pytest.approx(0.10), "owner_ticket_note")
+    at = (BUY + timedelta(days=3, microseconds=123456)).isoformat()
+    opened = {"ts": at, "action": "TRADE_PRICE_CORRECTED", "ticker": pos.ticker, "kind": "open", "id": "r2",
+              "before": {"entry": 100.0}, "after": {"entry": 104.0}}
+    closed = dict(opened, kind="closed", id="r1", where="book")
+    book = _book(tmp_path, pos)
+    pair = [closed, opened] if closed_first else [opened, closed]
+    _wire(monkeypatch, book, archive=pair + lines)
+    res = scheduler.stop_reset_job()
+    assert res["status"] == "done" and res["reset"] == []
+    assert res["listed"] == [{"ticker": pos.ticker, "reason": "buy_price_changed_since_entry"}]
+    assert pos.stop_price == 115.9
+    # without the correction lines the same holding IS reset: the lines are what stops it
+    again, lines2 = _ticket("TK2.NS")
+    assert sr.plan(again, lines2, 0.10, "owner_ticket_note")["status"] == "reset"
+
+
+def test_every_name_can_be_read_in_the_journal_download_however_many_there_are(tmp_path, monkeypatch):
+    """Fourth review (critic): the journal words print 15 names and said
+    "and N more"; the download has no column for the line's lists, so the
+    rest could be read nowhere while the phone said "Full list: Reports >
+    Journal". Every name is now in the line's detail, a column of the download."""
+    import csv
+
+    from trading import reports
+    moved = [_pos(f"MOV{i:02d}.NS") for i in range(17)]
+    left = [_pos(f"DIV{i:02d}.NS", dividends_applied=[{"key": "k", "amount": 1.0}]) for i in range(18)]
+    book = _book(tmp_path, *moved, *left)
+    rows = [r for pos in moved + left for r in _old(pos.ticker)]
+    out = stop_reset_apply.apply(book, rows, NOW)
+    assert (len(out["reset"]), len(out["listed"])) == (17, 18)
+    line = book.decision_journal[-1]
+    assert "MOV14.NS 114.00 -> 105.60 and 2 more (every name is in this line's detail, Reports > Journal)" in line["why"]
+    assert "MOV16.NS" not in line["why"] and "DIV17.NS" not in line["why"]
+    assert "and 3 more (every name is in this line's detail, Reports > Journal)" in line["why"]
+    for pos in moved:
+        assert f"{pos.ticker} 114.00 -> 105.60" in line["detail"]
+    for pos in left:
+        assert f"{pos.ticker} (a dividend was credited to it)" in line["detail"]
+    assert line["phone"].endswith(" and more. Full list: Reports > Journal.") and "every name" not in line["phone"]
+    # the download: the detail column of the STOP_RESET row holds them all
+    with open(reports.write_journal_csv(book), newline="") as f:
+        got = [r for r in csv.DictReader(f) if r["action"] == "STOP_RESET"]
+    assert len(got) == 1 and "MOV16.NS 114.00 -> 105.60" in got[0]["detail"] and "DIV17.NS (" in got[0]["detail"]
+    # nothing to name: the text says so, in words
+    quiet = _book(tmp_path, _pos(custom_levels=False, stop_price=88.0))
+    stop_reset_apply.apply(quiet, [], NOW)
+    assert quiet.decision_journal[-1]["detail"] == "Moved down: none. Left as they are: none."
