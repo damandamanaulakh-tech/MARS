@@ -39,8 +39,10 @@
 </div>
 {% elif saved == 'universe_unreadable' %}
 <div class="mb-6 px-4 py-3 border border-red-200 bg-red-50 text-red-800 text-sm" data-settings-universe-unreadable>
-  ✕ Custom universe NOT saved — the NSE stock-list file could not be read, so the typed names cannot be
-  checked. Nothing was changed; try again in a minute. <a href="/den#algo-settings" class="underline">Back to MARS Den</a>
+  ✕ Custom universe NOT saved — the NSE stock-list file is missing, empty or damaged, so new names cannot be
+  checked. Nothing was changed. List edits that add names are refused until the file is refreshed (the 08:50
+  daily refresh, or the next deploy); removing names, and every other field with the list left as it is,
+  still save. <a href="/den#algo-settings" class="underline">Back to MARS Den</a>
 </div>
 {% elif saved == 'invalid_number' %}
 <div class="mb-6 px-4 py-3 border border-red-200 bg-red-50 text-red-800 text-sm" data-settings-invalid-number>

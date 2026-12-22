@@ -679,17 +679,25 @@ def _settings_save_body(form):
                 f"&cap={_universe_paste_cap(cfg)}",
                 status_code=303)
         else:
+            # Row S46 review: only names NOT already in the running list are
+            # checked. The weekly rebuild stores held / watched / owner-list
+            # names without checking them against the stock-list file, so a
+            # name that has since left that file used to refuse every edit of
+            # the list (a guard must never refuse the state the app runs).
+            new_names = [n for n in names if n not in set(current)]
             try:
                 from trading.universes import load_full_universe
-                known = set(load_full_universe())
+                # strict: a missing file used to answer with the built-in
+                # Nifty-200 list, so real NSE names read as "not on NSE"
+                known = set(load_full_universe(strict=True)) if new_names else set()
             except Exception:
                 known = set()
-            if not known:
+            if new_names and not known:
                 # Row S46: the stock-list file could not be read, so no typed
                 # name can be checked; every one used to be accepted unchecked.
                 return RedirectResponse("/settings?saved=universe_unreadable",
                                         status_code=303)
-            bad = [n for n in names if n not in known]
+            bad = [n for n in new_names if n not in known]
             if bad:
                 return RedirectResponse(
                     "/settings?saved=universe_unknown&bad=" + ",".join(

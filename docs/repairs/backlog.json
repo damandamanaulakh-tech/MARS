@@ -722,7 +722,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "",
     "fix_commit": "",
-    "test_result": "web/tests/test_settings_check_first_2026_12_21.py (16; 13 fail on the old code, 3 pin unchanged behaviour); mutation 10 of 10; full suite and review pending.",
+    "test_result": "web/tests/test_settings_check_first_2026_12_21.py (19; 13 of the first 16 fail on the old code); mutation 14 of 14; review fixed (missing file unreadable, running names not re-checked, banner); full suite pending.",
     "deployment_revision": "",
     "source_sheet": "Flaws",
     "source_row": 30

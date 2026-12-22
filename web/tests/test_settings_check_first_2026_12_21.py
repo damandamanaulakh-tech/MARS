@@ -73,7 +73,8 @@ def test_a_too_long_list_leaves_everything_as_it_was(snap):
 def test_an_unreadable_stock_list_refuses_typed_names(snap, monkeypatch, broken):
     cfg, keep = snap
 
-    def load():
+    def load(*a, strict=False, **k):
+        assert strict is True, "the typed names must be checked against the file itself"
         if broken == "raise":
             raise OSError("file gone")
         return []
@@ -90,7 +91,7 @@ def test_the_unchanged_list_is_not_checked_against_the_file(snap, monkeypatch):
     cfg, keep = snap
     cfg.custom_universe = ("TCS.NS", "INFY.NS")
     monkeypatch.setattr("trading.universes.load_full_universe",
-                        lambda: (_ for _ in ()).throw(OSError("file gone")))
+                        lambda *a, **k: (_ for _ in ()).throw(OSError("file gone")))
     r = _post(_client(), custom_universe="INFY TCS", kelly_ic="0.04")
     assert "saved=universe_unreadable" not in r.headers["location"]
     assert cfg.kelly_ic == 0.04
@@ -127,7 +128,7 @@ def test_unparseable_text_is_still_skipped_as_before(snap):
 
 
 @pytest.mark.parametrize("saved,marker,text", [
-    ("universe_unreadable", "data-settings-universe-unreadable", "could not be read"),
+    ("universe_unreadable", "data-settings-universe-unreadable", "refused until the file is refreshed"),
     ("invalid_number&field=kelly_fraction", "data-settings-invalid-number", "kelly_fraction")])
 def test_the_page_says_why(saved, marker, text):
     html = _client().get(f"/settings?saved={saved}").text
@@ -136,8 +137,57 @@ def test_the_page_says_why(saved, marker, text):
 
 def test_a_valid_list_edit_with_a_nan_is_not_half_applied(snap):
     cfg, keep = snap
-    cfg.custom_universe = ("TCS.NS",)
-    keep["custom_universe"] = cfg.custom_universe
+    cfg.custom_universe = ("TCS.NS",)      # the fixture restores the real list afterwards
     r = _post(_client(), custom_universe="TCS INFY", kelly_fraction="nan")
     assert "saved=invalid_number" in r.headers["location"]
     assert cfg.custom_universe == ("TCS.NS",)             # the list edit was not applied either
+
+
+
+# ------------------------------------------------------------ review (22 Dec)
+
+def test_a_missing_stock_list_file_is_unreadable_not_nifty_200(snap, monkeypatch):
+    """Review: a missing file used to answer with the built-in Nifty-200 list,
+    so real NSE names outside it were refused as 'not on NSE'."""
+    cfg, keep = snap
+    from trading import universes
+    def gone(*a, **k):
+        raise FileNotFoundError("data/upstox_nse_equities.csv")
+    monkeypatch.setattr(universes, "load_universe_from_csv", gone)
+    assert len(universes.load_full_universe()) == len(universes.NIFTY_200_TICKERS)   # the old fallback stays
+    with pytest.raises(OSError):
+        universes.load_full_universe(strict=True)
+    cfg.custom_universe = ("INFY.NS",)    # the three typed names are new to the list
+    keep_list = cfg.custom_universe
+    r = _post(_client(), custom_universe="INFY TCS COCHINSHIP MAZDOCK", kelly_fraction="0.2")
+    assert "saved=universe_unreadable" in r.headers["location"]
+    assert cfg.custom_universe == keep_list
+    assert "universe_unknown" not in r.headers["location"]
+    assert cfg.kelly_fraction == keep["kelly_fraction"]
+
+
+def test_a_running_name_that_left_the_file_does_not_block_an_edit(snap, monkeypatch):
+    """Review: the weekly rebuild stores held / watched names without checking
+    the file; one that has since left it refused every edit of the list."""
+    cfg, keep = snap
+    cfg.custom_universe = ("GONEFROMFILE.NS", "TCS.NS")
+    monkeypatch.setattr("trading.universes.load_full_universe",
+                        lambda *a, **k: ["TCS.NS", "INFY.NS"])
+    r = _post(_client(), custom_universe="GONEFROMFILE TCS INFY")
+    assert "universe_unknown" not in r.headers["location"]
+    assert set(cfg.custom_universe) == {"GONEFROMFILE.NS", "TCS.NS", "INFY.NS"}
+    # a NEW name that is not on the file is still refused
+    r = _post(_client(), custom_universe="GONEFROMFILE TCS INFY NOTREAL")
+    assert "saved=universe_unknown" in r.headers["location"] and "NOTREAL" in r.headers["location"]
+    assert "GONEFROMFILE" not in r.headers["location"]
+
+
+def test_removing_names_saves_even_when_the_file_cannot_be_read(snap, monkeypatch):
+    """Nothing new to check: a shorter list saves with the file unreadable."""
+    cfg, keep = snap
+    cfg.custom_universe = ("TCS.NS", "INFY.NS", "BEL.NS")
+    monkeypatch.setattr("trading.universes.load_full_universe",
+                        lambda *a, **k: (_ for _ in ()).throw(OSError("file gone")))
+    r = _post(_client(), custom_universe="TCS INFY")
+    assert "universe_unreadable" not in r.headers["location"]
+    assert cfg.custom_universe == ("TCS.NS", "INFY.NS")
