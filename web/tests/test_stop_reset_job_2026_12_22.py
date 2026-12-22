@@ -328,7 +328,7 @@ def test_the_phone_line_names_what_moved_and_the_trade_check_has_words(tmp_path,
     stop_reset_apply.apply(book, _old() + _old("DDD.NS"), NOW)
     line = book.decision_journal[-1]
     assert line["phone"] == ("1 stop(s) moved down, 1 left alone, 0 unchanged. Nothing sold. "
-                             "Moved: AAA.NS 114.00->105.60. Full list: Reports > Journal.")
+                             "Moved: AAA.NS 114.00->105.60. Full list: Reports > Stop reset.")
     # the longest line the text can be (six 13-letter names at five-digit prices) fits the phone's cut
     big = [_pos(f"BAJAJHLDNG{i}.NS", entry_price=10000.0, stop_price=11400.0) for i in range(9)]
     for i, pos in enumerate(big):
@@ -337,7 +337,7 @@ def test_the_phone_line_names_what_moved_and_the_trade_check_has_words(tmp_path,
     rows = [r for pos in big for r in (_t(4, 11000.0, 12.0, 9680.0, pos.ticker), _t(9, 12000.0, 5.0, 11400.0, pos.ticker))]
     stop_reset_apply.apply(wide, rows, NOW)
     text = wide.decision_journal[-1]["phone"]
-    assert text.endswith(" and more. Full list: Reports > Journal.") and len(text) <= 400 and text.count("->") == 6
+    assert text.endswith(" and more. Full list: Reports > Stop reset.") and len(text) <= 400 and text.count("->") == 6
     fake = _FakeDB()
     _wire_push(monkeypatch, fake)
     push_ntfy.enable()
@@ -432,14 +432,14 @@ def test_every_name_can_be_read_in_the_journal_download_however_many_there_are(t
     out = stop_reset_apply.apply(book, rows, NOW)
     assert (len(out["reset"]), len(out["listed"])) == (17, 18)
     line = book.decision_journal[-1]
-    assert "MOV14.NS 114.00 -> 105.60 and 2 more (every name is in this line's detail, Reports > Journal)" in line["why"]
+    assert "MOV14.NS 114.00 -> 105.60 and 2 more (every name is in Reports > Stop reset)" in line["why"]
     assert "MOV16.NS" not in line["why"] and "DIV17.NS" not in line["why"]
-    assert "and 3 more (every name is in this line's detail, Reports > Journal)" in line["why"]
+    assert "and 3 more (every name is in Reports > Stop reset)" in line["why"]
     for pos in moved:
         assert f"{pos.ticker} 114.00 -> 105.60" in line["detail"]
     for pos in left:
         assert f"{pos.ticker} (a dividend was credited to it)" in line["detail"]
-    assert line["phone"].endswith(" and more. Full list: Reports > Journal.") and "every name" not in line["phone"]
+    assert line["phone"].endswith(" and more. Full list: Reports > Stop reset.") and "every name" not in line["phone"]
     # the download: the detail column of the STOP_RESET row holds them all
     with open(reports.write_journal_csv(book), newline="") as f:
         got = [r for r in csv.DictReader(f) if r["action"] == "STOP_RESET"]
@@ -448,3 +448,43 @@ def test_every_name_can_be_read_in_the_journal_download_however_many_there_are(t
     quiet = _book(tmp_path, _pos(custom_levels=False, stop_price=88.0))
     stop_reset_apply.apply(quiet, [], NOW)
     assert quiet.decision_journal[-1]["detail"] == "Moved down: none. Left as they are: none."
+
+
+def test_the_full_list_stays_on_the_reports_page_after_the_journal_line_is_gone(tmp_path, monkeypatch):
+    """Fifth review: the journal download holds memory plus the newest 20,000
+    archived lines - at about 12,800 lines a trading day the STOP_RESET line
+    is out of it within two days, and the list of holdings "left as they are
+    until the owner decides" was then on no screen. It is written from the
+    stamp saved with the book: Reports > Stop reset."""
+    import csv
+
+    from fastapi.testclient import TestClient
+
+    from web import auth, main
+    from web.routes import reports_routes
+    moved = [_pos(f"MOV{i:02d}.NS") for i in range(17)]
+    left = [_pos(f"DIV{i:02d}.NS", dividends_applied=[{"key": "k", "amount": 1.0}]) for i in range(18)]
+    book = _book(tmp_path, *moved, *left)
+    assert stop_reset_apply.write_csv(book) is None                        # not run yet: no file, no row
+    monkeypatch.setattr(state, "portfolio", lambda: book)
+    monkeypatch.setattr(db, "iter_journal_archive", lambda *a, **k: iter(()))
+    monkeypatch.setattr(db, "list_trades", lambda *a, **k: [])
+    assert "stop_reset" not in reports_routes._generate_all(only="stop_reset")
+    stop_reset_apply.apply(book, [r for pos in moved + left for r in _old(pos.ticker)], NOW)
+    book.decision_journal.clear()                                          # the journal line has moved on
+    path = reports_routes._generate_all(only="stop_reset")["stop_reset"]
+    with open(path, newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 35
+    assert rows[16] == {"ticker": "MOV16.NS", "result": "stop moved down", "old_stop": "114.00", "new_stop": "105.60",
+                        "reason": "the old danger rule had set it narrower than the stop width accepted at the buy",
+                        "done_at_utc": NOW.isoformat()}
+    assert rows[-1] == {"ticker": "DIV17.NS", "result": "left as it is", "old_stop": "", "new_stop": "",
+                        "reason": "a dividend was credited to it", "done_at_utc": NOW.isoformat()}
+    # the owner's Reports page lists it and serves it (login required like every other download)
+    client = TestClient(main.app)
+    assert client.get("/reports/download/stop_reset", follow_redirects=False).status_code == 303
+    monkeypatch.setattr(auth, "current_user", lambda request: {"email": "owner@sourceborn.in", "role": "owner"})
+    got = client.get("/reports/download/stop_reset")
+    assert got.status_code == 200 and "MOV16.NS,stop moved down,114.00,105.60" in got.text
+    assert "DIV17.NS,left as it is,,,a dividend was credited to it" in got.text

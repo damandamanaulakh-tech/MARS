@@ -16,7 +16,7 @@ from trading import stop_reset as sr
 log = logging.getLogger(__name__)
 REASON = "STOP_RESET"
 ACTION = "STOP_RESET"
-SHOWN = 15                    # names printed in the journal line's words; ALL are in its "detail" text
+SHOWN = 15                    # names printed in the journal line's words; ALL are in Reports > Stop reset
 
 WORDS = {
     "stop_moved_no_danger_line_on_record": "its stop was moved but no danger line is on record",
@@ -50,7 +50,7 @@ def _undo(portfolio, pos, snap, ticker) -> None:
                 and isinstance(e.get("evidence"), dict) and e["evidence"].get("reason") == REASON)]
 
 
-def _names(rows, fmt, more=" (every name is in this line's detail, Reports > Journal)") -> str:
+def _names(rows, fmt, more=" (every name is in Reports > Stop reset)") -> str:
     shown = ", ".join(fmt(r) for r in rows[:SHOWN])
     return shown + (f" and {len(rows) - SHOWN} more{more}" if len(rows) > SHOWN else "")
 
@@ -112,10 +112,12 @@ def apply(portfolio, lines, now, width_of=None) -> dict:
              + " Nothing sold."
              + (" Moved: " + _names(reset[:6], lambda r: f"{r['ticker']} {r['old_stop']:.2f}->{r['new_stop']:.2f}", "")
                 + (" and more" if len(reset) > 6 else "") + "." if reset else "")
-             + " Full list: Reports > Journal.")
+             + " Full list: Reports > Stop reset.")
     # Review 4: the words above print 15 names; the journal download has no
     # column for the "reset" / "listed" fields, so the rest could be read
-    # nowhere. EVERY name goes into "detail", a column of the download.
+    # nowhere. EVERY name goes into "detail", a column of the download - and,
+    # review 5, into Reports > Stop reset (write_csv below), because a journal
+    # line leaves the download once 20,000 newer lines are archived.
     detail = ("Moved down: "
               + ("; ".join(f"{r['ticker']} {r['old_stop']:.2f} -> {r['new_stop']:.2f}" for r in reset) or "none")
               + ". Left as they are: "
@@ -132,3 +134,28 @@ def apply(portfolio, lines, now, width_of=None) -> dict:
                            "unaffected": unaffected}
     portfolio.owner_orders = orders
     return {"reset": reset, "listed": listed, "unaffected": unaffected, "skipped": skipped}
+
+
+def write_csv(portfolio):
+    """Reports > Stop reset: every holding the one-time reset moved or left
+    alone, from the stamp saved with the book (review 5: the journal line
+    drops out of the journal download within a day or two; the stamp does
+    not). Returns the file's path, or None while the reset has not run."""
+    import csv
+    import os
+
+    from trading.reports import _ensure_dir
+    rec = (getattr(portfolio, "owner_orders", None) or {}).get(sr.ORDER_ID)
+    if not isinstance(rec, dict):
+        return None
+    path = os.path.join(_ensure_dir(portfolio), "stop_reset.csv")
+    with open(path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["ticker", "result", "old_stop", "new_stop", "reason", "done_at_utc"])
+        for row in rec.get("reset") or []:
+            w.writerow([row[0], "stop moved down", f"{float(row[1]):.2f}", f"{float(row[2]):.2f}",
+                        "the old danger rule had set it narrower than the stop width accepted at the buy",
+                        rec.get("at", "")])
+        for row in rec.get("listed") or []:
+            w.writerow([row[0], "left as it is", "", "", WORDS.get(row[1], row[1]), rec.get("at", "")])
+    return path

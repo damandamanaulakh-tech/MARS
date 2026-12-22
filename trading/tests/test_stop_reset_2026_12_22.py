@@ -384,8 +384,10 @@ def test_a_category_floor_a_hair_above_the_entry_width_is_kept_on_an_alert():
     healthy = {"status": "unaffected", "ticker": "AAA.NS", "stop": 57.64}
     assert sr.plan(pos, lines, w, "entry_record") == healthy
     assert sr.plan(pos, lines + [_a(10, 64.05, 10.0)], w, "entry_record") == healthy
-    # a leash BELOW the width (an old-code alert at its narrow 5%) is still replayed with the width
-    assert sr.plan(_pos(), OLD + [_a(11, 125.0, 5.0)], 0.12, "entry_record")["new_stop"] == 110.0
+    # a leash BELOW the width (an old-code alert at its narrow 5%: 119 x 0.95 = 113.05, under the
+    # 114.00 it held) is still replayed with the width: 119 x 0.88 = 104.72, below the 105.60 of
+    # the second tighten, so 105.60 stands - with its own 5% the replay would say 113.05
+    assert sr.plan(_pos(), OLD + [_a(11, 119.0, 5.0)], 0.12, "entry_record")["new_stop"] == 105.6
 
 
 def test_a_replay_above_todays_stop_is_listed_never_written():
@@ -445,3 +447,4 @@ def test_five_paise_is_five_paise_whatever_the_floats_say():
         "status": "unaffected", "ticker": "AAA.NS", "stop": 108.04}
     assert sr.may_write(dict(out, old_stop=108.04), 108.04) is False
     assert sr.may_write(dict(out, new_stop=0.0), 108.05) is False          # never to a price of nothing
+    assert sr.may_write(dict(out, new_stop=-5.0), 108.05) is False         # nor to a negative one

@@ -188,6 +188,13 @@ def _generate_all(only: str | None = None) -> Dict[str, Optional[str]]:
         ("decision_journal", lambda: write_journal_csv(
             portfolio, archived=db.iter_journal_archive())),
     ]
+    # Row S53 (review 5): once the one-time stop reset has run, its full list
+    # (every holding moved or left alone, with the reason) is a download of
+    # its own, written from the stamp saved with the book. Not listed before.
+    from trading.stop_reset import ORDER_ID as _stop_reset_id
+    if (getattr(portfolio, "owner_orders", None) or {}).get(_stop_reset_id):
+        from web import stop_reset_apply
+        writers.append(("stop_reset", lambda: stop_reset_apply.write_csv(portfolio)))
     for name, fn in writers:
         if only is not None and name != only:
             continue

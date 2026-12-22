@@ -11,6 +11,11 @@ was above the buy price - and the next tighten's leash fell to the 2.5% / catego
 Those holdings carry a stop closer to the price than the risk accepted at the buy, so an ordinary dip sells
 them where the entry-width leash would have held.
 
+This row repairs THAT rule's narrowing (5 Oct - 22 Dec: a first tighten at the entry width, a later one
+narrower). The still older leash rules (2.5% until 16 Sep, then the live mode's stop until 4 Oct) could
+narrow a stop at its FIRST tighten; such a holding fails the first-tighten proof and is listed, not reset
+(Known limits).
+
 ## Change
 
 A ONE-TIME step, on the live book only.
@@ -22,8 +27,9 @@ A ONE-TIME step, on the live book only.
      CHAIN: no tighten may use a leash narrower than the width between the buy price and the stop of the
      line before it (neither the old nor the fixed code ever did) - a narrower one means a tighten in
      between is missing from what was read. THE SECOND WITNESS: the holding's own two logs - the
-     stop-move log (kept since 9 Dec, newest 64 rows) and the amendment rows (kept since 12 Nov, newest
-     32 rows / 8 KB) - must agree: every danger tighten in them has its journal line, and nothing else
+     stop-move log (kept since 9 Dec, newest 64 rows) and the amendment rows (kept since 12 Nov; their
+     8 KB cap leaves the newest one or two danger tightens) - must agree: every danger tighten in them
+     has its journal line, and nothing else
      moved the stop once the tightening began. A split or bonus, a dividend, a pyramid add or a
      corrected buy price = not replayed (a corrected buy price is read from the fill record and from
      the owner's TRADE_PRICE_CORRECTED journal lines of the holding; those lines are never folded as
@@ -41,11 +47,15 @@ A ONE-TIME step, on the live book only.
 - A holding that fails any proof is LISTED with its reason and left exactly as it is.
 - Apply (`web/stop_reset_apply.py`): stop lowered, `custom_levels` kept, target / trail peak / quantity
   untouched; one STOP_RESET amendment on the holding's record (and its stop-move log; the Trade check
-  words it "the one-time stop reset of 22 Dec moved the stop down to the entry-width leash"); ONE journal
-  line `STOP_RESET`: its words name the first 15 resets (old -> new) and the first 15 listed holdings
-  with their reasons, and its `detail` text - a column of the journal download (Reports > Journal) -
-  names EVERY one; the phone gets a short line of its own (counts, then the first holdings moved,
-  "Nothing sold").
+  words it "the one-time stop reset of 22 Dec moved the stop down to the entry-width leash"), which also
+  writes one TRADE_AMENDMENT journal line per reset holding; ONE journal line `STOP_RESET`: its words
+  name the first 15 resets (old -> new) and the first 15 listed holdings with their reasons, and its
+  `detail` text names EVERY one; the phone gets a short line of its own (counts, "Nothing sold.", the
+  first six holdings moved, "Full list: Reports > Stop reset.").
+- Reports page: once the reset has run, one more download, `stop_reset.csv` - every holding moved (old
+  stop, new stop) or left as it is (with the reason in words), written from the stamp saved with the
+  book. It stays for good; the journal line itself leaves the journal download once 20,000 newer lines
+  are archived (a day or two of trading - fifth review).
   The order is stamped on the book (`owner_orders["stop_reset_2026_12_22"]`), so the
   changes and the "done" mark are saved together or not at all.
 - Job (`web.scheduler.stop_reset_job`): 15 minutes after start-up, off the start-up path; reads the danger
@@ -77,8 +87,10 @@ no target, no size, no other exit.
   file lost in a restart) cannot be detected - the stop is then written lower than the fixed rule would
   have, never below the entry-width leash of the last recorded tighten. A missing TIGHTEN line is caught
   wherever it could change the result (it breaks the reproduction, the chain, or one of the holding's
-  own two logs), with one exception: a lost MIDDLE line that is in neither log (the amendment rows keep
-  the newest 32 changes since 12 Nov, the stop log the newest 64 since 9 Dec), when the NEXT line's
+  own two logs), with one exception: a lost MIDDLE line that is in neither log (the stop log keeps the
+  newest 64 moves since 9 Dec; the amendment rows exist since 12 Nov but their 8 KB cap leaves only the
+  newest one or two danger tightens, so for a middle line from before 9 Dec the chain is in practice
+  the only witness - fifth review), when the NEXT line's
   leash still covers the gap between the buy price and the stop before the lost line - a stop at or
   above the buy price is the plain case of that, but the stops may also sit below it (fourth review).
   While the category floor is the same on every line such a line cannot change the replay (the later,
@@ -95,7 +107,18 @@ no target, no size, no other exit.
   it (the fourth reviewer met the wider form of this 9 times in 510,000 histories; the common form is
   fixed).
 - Holdings with a split / bonus, dividend, pyramid add or corrected buy price are listed, not replayed.
-  They keep their narrow stop until the owner decides (the journal line's detail names each).
+  They keep their narrow stop until the owner decides (Reports > Stop reset names each, with the reason).
+- A holding whose FIRST tighten was made before 5 Oct under the older leash rules (see Problem), ticket
+  or not, is listed "the entry width on record does not match its first tighten" and keeps its stop.
+  Expected few: the book was nearly empty in mid-September.
+- An alert line keeps its leash to 0.01 of a percent. A category stop typed to a THIRD decimal of a
+  percent (12.126%; not possible from the Settings box, which steps by 0.5) could make the replay of an
+  alert land up to 0.005% of the price below the fixed code (Rs 1 at Rs 20,000) with no line lost.
+- If the job's own book save does not land and the app restarts before a later save does, the job runs
+  again from the old stops - as designed - but a holding it had reset, and which the danger layer
+  tightened in between, is then listed (its journal now shows that extra tighten) and keeps its narrow
+  stop; the owner may also see the reset's journal line and phone message twice. It needs a refused
+  save at the job, a tighten on a reset holding and a restart before the next good save.
 - HOLDINGS BOUGHT BEFORE 12 NOV (before the app recorded each buy's stop) WITH NO OWNER TICKET ARE ALL
   LISTED "its entry stop width is not on record" and keep their stop - how many, the journal line says.
   The live danger code reads a width for them off the stop before their first recorded move; that is
@@ -172,6 +195,23 @@ tightens, and the Tests section. Checked and found clean by both: every writer o
 is covered by a listed reason; no path to a raised stop or a second run; the archive's time bound is
 right for correction lines; the lock order matches the owner's correction route.
 
+## Fifth review (23 Dec: a reviewer and a skeptic-critic on the fourth review's fixes)
+
+No finding that raises a stop, runs the step twice or writes a stop below the fixed code's without a lost
+line. Fifteen points again (6 + 9), all coverage or wording; every one checked. Done: the full list no
+longer depends on the journal download (Reports > Stop reset, from the stamp saved with the book; the
+phone line and the journal words point there); a negative price is refused by a test of its own; one
+unrealistic test line replaced. Stated under Problem / Known limits: narrowings made by the leash rules
+from before 5 Oct are listed, not reset; the failed-save-and-restart case; a category stop with a third
+decimal; and the true reach of the amendment rows (one or two tightens, not 32 - the fourth review's
+fix (3) is harmless but closes little). Both reviewers re-ran wide random searches on the round-4 code:
+120,000 complete histories (18,291 resets, none above the old stop, none more than a paisa per Rs 100
+from a simulation of the fixed code), 951,445 alert lines (no step more than a paisa below the fixed
+code with floors of up to two decimals), one line dropped at a time over 866,996 runs (no reset below
+the fixed code outside the stated limit). The critic's proposal for a wider cover - read the entry stop
+of holdings bought before 12 Nov from their own BUY journal line, so they can be reset too - changes
+who is reset and is its own row.
+
 ## Tests
 
 `trading/tests/test_stop_reset_2026_12_22.py` (26): the reset; an untouched holding; rounding of the
@@ -186,13 +226,15 @@ stop, never below the entry stop); and (fourth review) a held stock's correction
 trade's at the same time, in both orders; a category floor a hair above the width on an alert; a replay
 above today's stop is listed, never written; the amendment rows as a witness (and the stated limit,
 pinned); 5 paise to the paisa. Every "listed" reason of the rule has a behaviour test.
-`web/tests/test_stop_reset_job_2026_12_22.py` (23): apply (the holding, its record, the journal
+`web/tests/test_stop_reset_job_2026_12_22.py` (19 functions, 24 cases): apply (the holding, its record, the journal
 line, the stamp); a holding that cannot be judged or applied is left whole; a stop that moved meanwhile;
 the job reads the three journal copies, applies once and saves; nothing to do; unreadable journal / no
 database / book not from the database / recovery pending / busy book change nothing and try again; no
 database configured; a refused save; a tighten written during the read; lines moved out of memory during
 the read; a second run arriving meanwhile; the start-up slot; `/healthz`; the phone line through the
 real push and the Trade check words; the archive's time bound; (fourth review) correction lines through
-the real job in both orders; every name readable in the journal download with 17 resets and 18 listed.
-Mutation check: 98 of 98 guards caught. Whole queue (S30 to S53) full suite: 5,384 passed on the third
-review's code (23 Dec); the run on the fourth review's code is recorded on the backlog row.
+the real job in both orders; every name readable in the journal download with 17 resets and 18 listed;
+(fifth review) the Reports download: absent before the reset, all 35 rows after it with the journal line
+gone, served only to a signed-in owner.
+Mutation check: 105 of 105 guards caught. Whole queue (S30 to S53) full suite: 5,392 passed on the fourth
+review's code (23 Dec); the run on the fifth review's code is on the backlog row.

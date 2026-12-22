@@ -34,10 +34,11 @@ sit a little above or below the replay) and an alert line that never reached
 the journal (the replay may then sit lower than the fixed code would have).
 A missing tighten line is caught wherever it could change the replay, with
 one exception said in the record: a lost MIDDLE line that is in neither of the
-holding's own logs (the amendment rows kept since 12 Nov, newest 32; the stop
-log since 9 Dec), when the next line's leash still covers the gap between the
-buy price and the stop before the lost line, and the category floor on the
-lost line was larger than on the next one.
+holding's own logs (the stop log since 9 Dec, newest 64; the amendment rows
+since 12 Nov, which an 8 KB cap cuts to the newest one or two danger
+tightens), when the next line's leash still covers the gap between the buy
+price and the stop before the lost line, and the category floor on the lost
+line was larger than on the next one.
 """
 from __future__ import annotations
 
@@ -228,8 +229,9 @@ def plan(position, lines, width: float, width_source: str) -> dict:
     # The holding's OWN logs must agree with the journal: every danger tighten
     # in them has its journal line, and nothing else moved the stop once the
     # tightening began. Two logs: the stop-move log (since 9 Dec, newest 64)
-    # and the amendment rows (since 12 Nov, newest 32 / 8 KB) - review 4: the
-    # second was read only when the journal had no tighten line at all.
+    # and the amendment rows (since 12 Nov; the 8 KB cap keeps the newest one
+    # or two danger tightens) - review 4: the second was read only when the
+    # journal had no tighten line at all.
     first_at = _utc(tightens[0].get("ts"))
     for move in _rows(position, "stop_moves") + _rows(position, "amendments"):
         if not isinstance(move, dict):

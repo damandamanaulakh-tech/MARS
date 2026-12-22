@@ -6366,7 +6366,7 @@
     "updated_state": "LOCAL_TESTED",
     "review_note": "Row S53 of the upgrade table. The first design (infer the tighten history from the holding's stop-move log, category stops and the go-live clock) was attacked by three reviewers before any code: 23 of 25 findings upheld. Rebuilt on the journal lines themselves: prove by reproduction, replay with max(recorded leash, entry width), never raise. Known limit put to the owner in the change list: holdings bought before 12 Nov with no owner ticket are listed, not reset (their entry stop is not on record).",
     "draft_state": "BUILT",
-    "proposed_fix": "trading/stop_reset.py (pure rule: plan / may_write); web/stop_reset_apply.py (apply, one STOP_RESET journal line, stamp in portfolio.owner_orders); web.scheduler.stop_reset_job (one time, live book only, strict journal read, locks, retries, 16:05 slot); db.find_journal_archive_lines(since=); /healthz stop_reset counts; phone line.",
+    "proposed_fix": "trading/stop_reset.py (pure rule: plan / may_write); web/stop_reset_apply.py (apply, one STOP_RESET journal line, stamp in portfolio.owner_orders); web.scheduler.stop_reset_job (one time, live book only, strict journal read, locks, retries, 16:05 slot); db.find_journal_archive_lines(since=); /healthz stop_reset counts; phone line; Reports > Stop reset download (web/stop_reset_apply.write_csv).",
     "effort": "S",
     "source_evidence": "docs/repairs/releases/2026-12-16-danger-entry-width-and-bar.md (the stops the old code had already narrowed stay narrow)",
     "source_origin": "Owner order, row S53",
@@ -6378,7 +6378,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "trading/tests/test_stop_reset_2026_12_22.py (26), web/tests/test_stop_reset_job_2026_12_22.py (23); mutation 98 of 98; four independent reviews on the built code (9 + 6 + 7 + 15 findings, all fixed or stated), after a design review; whole queue 5,384 passed on the third review's code.",
+    "test_result": "trading/tests/test_stop_reset_2026_12_22.py (26), web/tests/test_stop_reset_job_2026_12_22.py (24 cases); mutation 105 of 105; five independent reviews on the built code (9 + 6 + 7 + 15 + 15 findings, all fixed or stated; the fifth found no wrong-way write), after a design review; whole queue 5,392 passed on the fourth review's code.",
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""
