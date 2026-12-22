@@ -194,47 +194,58 @@ def test_an_alert_the_fixed_code_wrote_since_22_dec_decides_the_replay():
     assert sr.plan(_pos(), OLD + [_a(11, 119.0, 5.0)], 0.12, "entry_record")["new_stop"] == 105.6
 
 
-def _old_holding(first_reason="DANGER_TIGHTEN", first_after=96.8, first_day=4, **kw):
-    """Bought before entry records: no fill on file, the first recorded move
-    carries the stop before it."""
-    pos = _pos(**kw)
-    pos.trade_evidence = {"schema": 1, "trade_id": "t", "amendments_omitted": 0,
-                          "entry": {"status": "unavailable"},
-                          "amendments": [dict(_move(first_day, first_reason, 88.0, first_after), id="a1")]}
-    return pos
+def test_a_holding_bought_before_entry_records_is_listed_whatever_its_first_recorded_move_says():
+    """Third review: accepting the stop before the first recorded move (the
+    live code's own reading for holdings bought before 12 Nov) reset holdings
+    whose earlier tighten line was lost, on a width that was not the entry
+    width. It is not a record of the entry: listed."""
+    pos = _pos()
+    pos.trade_evidence = {"schema": 1, "trade_id": "t", "amendments_omitted": 0, "entry": {"status": "unavailable"},
+                          "amendments": [dict(_move(4, "DANGER_TIGHTEN", 88.0, 96.8), id="a1")]}
+    out = sr.plan(pos, OLD, 0.12, "first_recorded_move")
+    assert (out["status"], out["reason"], out["width_source"]) == (
+        "listed", "entry_width_not_on_record", "first_recorded_move")
 
 
-def test_a_holding_bought_before_entry_records_is_reset_when_the_journal_confirms_its_width():
-    """Second review (critic): everything bought before 12 Nov was listed
-    'entry width not on record', although the live danger code reads the width
-    off the stop before the first recorded move and uses it. That width IS the
-    entry width when no tighten came before that move - the journal settles it."""
-    # the first recorded move is the first tighten line itself
-    assert sr.plan(_old_holding(), OLD, 0.12, "first_recorded_move")["new_stop"] == 105.6
-    # the first recorded move is an earlier target re-mark: every tighten came after it
-    remark = _old_holding(first_reason="VALUATION_REMARK", first_after=88.0, first_day=2)
-    assert sr.plan(remark, OLD, 0.12, "first_recorded_move")["new_stop"] == 105.6
-    # NOT confirmed: a tighten line older than the first recorded move (tightened before records began)
-    late = _old_holding(first_reason="VALUATION_REMARK", first_after=88.0, first_day=6)
-    assert sr.plan(late, OLD, 0.12, "first_recorded_move")["reason"] == "entry_width_not_on_record"
-    # NOT confirmed: the first recorded move is a tighten that is not the journal's first line
-    other = _old_holding(first_after=114.0)
-    assert sr.plan(other, OLD, 0.12, "first_recorded_move")["reason"] == "entry_width_not_on_record"
-    # NOT confirmed: rows were dropped from the record, the buy price changed since, or no record at all
-    cut = _old_holding()
-    cut.trade_evidence["amendments_omitted"] = 2
-    assert sr.plan(cut, OLD, 0.12, "first_recorded_move")["reason"] == "entry_width_not_on_record"
-    moved = _old_holding()
-    moved.trade_evidence["amendments"][0]["before"]["entry"] = 98.0
-    assert sr.plan(moved, OLD, 0.12, "first_recorded_move")["reason"] == "entry_width_not_on_record"
-    bare = _old_holding()
-    bare.trade_evidence = {}
-    assert sr.plan(bare, OLD, 0.12, "first_recorded_move")["reason"] == "entry_width_not_on_record"
-    # with the full record trimmed, the stop log (when complete) is the witness, as in the engine
-    log = _old_holding()
-    log.trade_evidence["amendments_omitted"] = 1
-    log.trade_evidence["stop_moves"] = [_move(4, "DANGER_TIGHTEN", 88.0, 96.8), _move(9, "DANGER_TIGHTEN", 96.8, 114.0)]
-    assert sr.plan(log, OLD, 0.12, "first_recorded_move")["new_stop"] == 105.6
+def test_one_paisa_is_not_the_same_stop():
+    """Third review: 114.00 and 114.01 were 'equal'. A fixed-code tighten that
+    lifted the stop by one paisa and whose journal line is lost then passed the
+    reproduction AND was skipped in the stop log as 'a target-only change':
+    the stop was written Rs 8.41 under what the fixed code itself had set."""
+    pos = _pos(stop_price=114.01)
+    pos.trade_evidence["stop_moves"] = [_move(15, "DANGER_TIGHTEN", 114.0, 114.01)]
+    out = sr.plan(pos, OLD, 0.12, "entry_record")                         # the 129.56 -> 114.01 line is lost
+    assert (out["status"], out["reason"]) == ("listed", "record_does_not_reproduce_the_stop")
+    full = OLD + [_t(15, 129.56, 12.0, 114.01)]
+    assert sr.plan(pos, full, 0.12, "entry_record") == {"status": "unaffected", "ticker": "AAA.NS", "stop": 114.01}
+    # the stop log alone: a one-paisa tighten is a stop move, and it needs its journal line
+    pos2 = _pos()
+    pos2.trade_evidence["stop_moves"] = [_move(8, "DANGER_TIGHTEN", 113.99, 114.01)]
+    assert sr.plan(pos2, OLD, 0.12, "entry_record")["reason"] == "a_tighten_line_is_missing"
+    res = sr.plan(_pos(), OLD, 0.12, "entry_record")
+    assert sr.may_write(res, 114.01) is False                             # judged at 114.00, now 114.01
+
+
+def test_a_corrected_buy_price_is_read_from_the_journal_when_there_is_no_fill_record():
+    """Third review (critic): owner ticket bought before entry records at 100
+    with a -10% stop (90); buy price corrected to 104; the first tighten read
+    13.46% off 90 against 104 -> 130 x 0.8654 = 112.50; then 120 at 5% ->
+    114.00. On the typed 10% the rule 'reset' 114.00 to 112.50 although the
+    fixed code would hold 117.00. The correction line lists it."""
+    pos = _pos(entry_price=104.0, reasoning="OWNER BUY. Custom levels: stop -10% (Rs 90.0)")
+    pos.trade_evidence = {"schema": 1, "trade_id": "t", "entry": {"status": "unavailable"}, "amendments": []}
+    lines = [_t(9, 130.0, 13.46, 112.5), _t(14, 120.0, 5.0, 114.0)]
+    fix = {"ts": (BUY + timedelta(days=3)).isoformat(), "action": "TRADE_PRICE_CORRECTED", "ticker": "AAA.NS",
+           "kind": "open", "before": {"entry": 100.0}, "after": {"entry": 104.0}}
+    out = sr.plan(pos, lines + [fix], 0.10, "owner_ticket_note")
+    assert (out["status"], out["reason"]) == ("listed", "buy_price_changed_since_entry")
+    # a correction of an earlier, CLOSED trade of the same stock, or one before this buy, says nothing about this holding
+    closed = dict(fix, kind="closed")
+    early = dict(fix, ts=(BUY - timedelta(days=5)).isoformat())
+    healthy = _pos()
+    assert sr.plan(healthy, OLD + [closed, early], 0.12, "entry_record")["status"] == "reset"
+    assert sr.plan(healthy, OLD + [fix], 0.12, "entry_record")["reason"] == "buy_price_changed_since_entry"
+    assert "TRADE_PRICE_CORRECTED" in sr.ACTIONS                           # the job asks the archive for them
 
 
 def test_a_ticket_holding_whose_own_log_shows_a_tighten_the_journal_lacks_is_listed():
@@ -242,6 +253,10 @@ def test_a_ticket_holding_whose_own_log_shows_a_tighten_the_journal_lacks_is_lis
     owner.trade_evidence["stop_moves"] = [_move(9, "DANGER_TIGHTEN", 96.8, 114.0)]
     out = sr.plan(owner, [], 0.12, "owner_ticket_note")
     assert (out["status"], out["reason"]) == ("listed", "a_tighten_line_is_missing")
+    # third review: a tighten from before the stop log began (9 Dec) is in the full record only
+    older = _pos(reasoning="OWNER BUY. Custom levels: stop -12% (Rs 88)")
+    older.trade_evidence["amendments"] = [dict(_move(4, "DANGER_TIGHTEN", 88.0, 96.8), id="a1")]
+    assert sr.plan(older, [], 0.12, "owner_ticket_note")["reason"] == "a_tighten_line_is_missing"
 
 
 def test_an_alert_whose_rounded_leash_is_the_entry_width_is_replayed_with_the_width():
@@ -318,7 +333,7 @@ def test_the_replay_equals_the_fixed_code_on_random_paths_and_never_goes_up():
         if out["status"] == "reset":
             resets += 1
             assert out["new_stop"] <= old - sr.MIN_CHANGE
-            assert out["new_stop"] >= entry_stop - sr.PAISA
+            assert out["new_stop"] >= entry_stop - sr.SAME
             # the recorded leash is rounded to 0.01 of a percent: a paisa per Rs 100 of price
             assert abs(out["new_stop"] - fixed) <= 0.011 + entry * 0.0003, (out, fixed)
         else:

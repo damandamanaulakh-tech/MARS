@@ -60,7 +60,7 @@ def _wire(monkeypatch, book, archive=(), save_ok=True, archive_error=None, conne
     monkeypatch.setattr(db, "recovered_pending", lambda: False)
 
     def find(actions, limit=20000, max_time_ms=180000, since=""):
-        assert set(actions) == {"DANGER_TIGHTEN", "DANGER_ALERT"}
+        assert set(actions) == {"DANGER_TIGHTEN", "DANGER_ALERT", "TRADE_PRICE_CORRECTED"}
         seen["since"].append(since)
         if archive_error:
             raise archive_error
