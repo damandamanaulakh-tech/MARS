@@ -14,6 +14,18 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **22 DEC 23:23 IST (read first; supersedes the 21:16 bullet below for "what is live"). MAIN = `f25153a` = S44
+  (PR #268, ROOT-ROUTE-10 / NEW-14: Settings and Den saves say saved only when the database hands the values
+  back), LIVE 23:23 IST 22 Dec** (`/healthz build_commit`, save 23:23:38 IST, write_error None, pending 0).
+  Queue after it, one PR at a time: S40+S41 -> S30 -> S31 -> S39 -> S46 -> S53. **S53 (OWN-STOPRESET-01) IS BUILT**
+  on local/s53 (top of the stack; scratchpad worktree s53): `trading/stop_reset.py` (pure rule), 
+  `web/stop_reset_apply.py`, `web.scheduler.stop_reset_job` (one time, 15 min after start-up, live book only,
+  stamp `owner_orders["stop_reset_2026_12_22"]`), `/healthz stop_reset`. Two reviews on the built code (9 + 6
+  findings, all fixed or stated), a third running; mutation 85 of 85. THE OWNER MUST SEE ITS CHANGE LIST BEFORE IT
+  SHIPS (shown 22 Dec ~22:35 IST in chat; show again with the final rule). **Test-order trap (pre-existing, not
+  fixed):** `test_restated_reason...::test_the_archive_relabel_keeps_the_booked_reason_once` fails with an import
+  `_DeadlockError` when it runs right after the healthz tests in a SMALL subset (the health-stats thread and the
+  test import pymongo at the same moment); the full suite passes.
 - **22 DEC 21:16 IST (read first; supersedes the 15:03 bullet below for "what is live"). MAIN = `1271351` = S27
   part 1 (PR #267, EXR-12 cash dividends), LIVE 21:16 IST 22 Dec** (`/healthz build_commit`, save 21:16:15 IST,
   write_error None, pending 0). Queue after it, one PR at a time: S44 -> S40+S41 -> S30 -> S31 -> S39 -> S46 ->

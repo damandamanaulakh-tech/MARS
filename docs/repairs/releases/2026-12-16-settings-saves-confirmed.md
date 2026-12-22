@@ -113,3 +113,16 @@ unless the list in use is known to be unstored; the mark follows the scan list o
 rebuild the database did not take sets it; a stored NaN reads back as stored; a refused Den 13
 clear and Den 11 removal say so; a failed read is never "cleared" or "stored"; a refused Den write
 with an older copy stored is not "stored"; a `nan` / `inf` target is refused. Mutation: 44 of 44.
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#268 squash-merged 23:22 IST 22 Dec 2026 on the owner's order ("ship S44 after
+S27 once its review is clean"; 22 Dec: "One at a time"), after three independent reviews, all 12 CI checks
+passed on 34c3bdc, the full local suite passed (5,237) and with live health clean (market closed, no job
+running; last book save 21:29 IST, write_error None, pending exports 0). Main = `f25153a8282133e2781ff5b984393de3eab3c3e2`.
+Live 23:23 IST: `/healthz` `build_commit` = `f25153a8282133e2781ff5b984393de3eab3c3e2`, book save confirmed 23:23:38 IST by the new process,
+write_error None, pending exports 0.
+
+Runtime proof owed: a Settings save on the live app answering "saved" (the owner's login), and - only if
+the database ever refuses one - the red "in use for this run, NOT stored" notice.
+

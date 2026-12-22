@@ -748,10 +748,14 @@ def _ocean_block(cfg) -> dict:
                       "the prior bar's high — buy the turn, never the fall"),
              "source": "engines/ocean.py crash_guard_stock"},
             {"id": "R4", "name": "Danger veto",
-             "rule": ("a danger tripwire the layer can count firing on the name's own "
-                      "price history blocks it (the two panel-fed tripwires do not run "
-                      "here; see §4 for which ones the layer can count today)"),
-             "source": "engines/ocean.py crash_guard_stock · trading/danger.py"},
+             "rule": ("a danger tripwire firing blocks it: the ten "
+                      "price tripwires on the name's own history, plus the sector-contagion "
+                      "and index-overlay tripwires (row S41). When either of those two cannot "
+                      "run (no verified peers, no exact index window, no 2027 calendar yet), "
+                      "the candidate is judged on the checks that did run and the buy reason "
+                      "names the check and why (your order 21 Dec, 'Buy and record why'); "
+                      "see §4 for which ones the layer can count today"),
+             "source": "engines/ocean.py crash_guard_stock · trading/danger.py · engine._ocean_picks"},
         ],
         "exempt": ["breadth band (a dip engine exists for fallen markets)",
                    "candle confirmation (the reclaim rail is the confirmation)",

@@ -1722,8 +1722,7 @@ class TradingEngine:
         skip_reasons = {r["ticker"]: r["reason"] for r in skipped}
         for d in decisions.values():
             ticker = d["ticker"]
-            failures = [k for k, v in d["gates"].items() if v["state"] == "failed"]
-            unavailable = [k for k, v in d["gates"].items() if v["state"] == "unavailable"]
+            failures, unavailable = de.refusals(d)     # second review of S41
             reason = skip_reasons.get(ticker) or (failures[0] if failures else unavailable[0] if unavailable else "not selected")
             bought_here = ticker in opened and opened_entry.get(ticker, {}).get("id") == d["id"]
             outcome = "bought" if bought_here else "blocked" if ticker in skip_reasons or failures else "unavailable" if unavailable else "not_selected"
@@ -1923,8 +1922,7 @@ class TradingEngine:
         reasons: Dict[str, int] = {}
         for d in decisions.values():
             ticker = d["ticker"]
-            failures = [k for k, v in d["gates"].items() if v["state"] == "failed"]
-            unavailable = [k for k, v in d["gates"].items() if v["state"] == "unavailable"]
+            failures, unavailable = de.refusals(d)     # second review of S41
             reason = skip_reasons.get(ticker) or (
                 failures[0] if failures else unavailable[0] if unavailable else "not selected")
             # Row S12 review (round 2): the entry record captured at the open
@@ -5966,10 +5964,36 @@ class TradingEngine:
             picks: List[dict] = []
             blocked: list[str] = []
             from . import danger
-            for c in candidates[:free * 2]:      # bounded work per scan
-                df = hist_map.get(c.ticker)
+            work = candidates[:free * 2]         # bounded work per scan
+            # Row S41 (XR-057): the sector-contagion and index-overlay
+            # tripwires the held book gets, from the same builder over the
+            # scan's own history; a fire blocks the dip buy like any other
+            # tripwire. Owner 21 Dec, "Buy and record why": when either check
+            # cannot run (no verified peers, no exact index window, a builder
+            # failure), the candidate is judged on the checks that did run and
+            # the abstention is written into its buy reason and its record.
+            # The review measured why blocking was not chosen: the sector
+            # check could judge 0 of the 191 panel names live, and the index
+            # check can never refuse a candidate the reclaim rail R3 passes.
+            ext_map = None
+            if danger.PANEL_FED:
                 try:
-                    fired = danger.evaluate_stock(df)
+                    ext_map = danger.externals_for([c.ticker for c in work], history, now)
+                except Exception:               # noqa: BLE001
+                    ext_map = None
+            for c in work:
+                df = hist_map.get(c.ticker)
+                ext = (ext_map or {}).get(c.ticker) if danger.PANEL_FED else None
+                # Review of S41: the candidate's record carries the panel
+                # readings' own context and every tripwire's verdict, the way
+                # the held book's danger record does, so an accepted pick whose
+                # sector or index check abstained says so instead of reading
+                # as a plain "passed".
+                if ext is not None:
+                    catalog[c.ticker]["external_context"] = de.clean(getattr(ext, "context", {}))
+                try:
+                    with de.capture(catalog[c.ticker]):
+                        fired = danger.evaluate_stock(df, ext=ext)
                 except Exception:
                     fired = ["danger_unverifiable"]
                 with de.capture(catalog[c.ticker]):
@@ -5979,6 +6003,12 @@ class TradingEngine:
                     blocked.append(f"{c.ticker}:{why_stk}")
                     continue
                 accepted.add(c.ticker)
+                not_run = []
+                if danger.PANEL_FED:
+                    for tid, what in (("T12W_0094", "sector check"), ("T12W_0095", "index check")):
+                        g = (catalog[c.ticker].get("gates") or {}).get("danger:" + tid) or {}
+                        if g.get("state") != "passed" and g.get("state") != "failed":
+                            not_run.append(f"{what} not run ({g.get('reason') or 'no reading'})")
                 picks.append({
                     "decision": catalog[c.ticker],
                     "ticker": c.ticker,
@@ -5991,6 +6021,7 @@ class TradingEngine:
                         f"weekly RSI {c.weekly_rsi:.1f}, "
                         f"climax vol {c.climax_volume_ratio:.1f}x; rails ok "
                         f"({why_mkt})"
+                        + ("; " + "; ".join(not_run) if not_run else "")
                     ),
                     "last_close": c.price,
                     "ocean": True,
@@ -6009,8 +6040,7 @@ class TradingEngine:
             for ticker, trace in catalog.items():
                 self._strategy_batch_decision(trace, "ocean")
                 if ticker not in accepted:
-                    failed = [k for k, g in trace["gates"].items() if g["state"] == "failed"]
-                    missing = [k for k, g in trace["gates"].items() if g["state"] == "unavailable"]
+                    failed, missing = de.refusals(trace)      # second review of S41
                     de.journal_decision(self.portfolio, trace, "blocked" if failed else "unavailable" if missing else "not_selected",
                         failed[0] if failed else missing[0] if missing else "Ocean selection or per-scan work limit")
 

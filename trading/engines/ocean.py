@@ -31,6 +31,7 @@ avoid lookahead bias.
 
 from __future__ import annotations
 
+import math
 import logging
 from dataclasses import dataclass
 from typing import Optional
@@ -147,8 +148,19 @@ def survival_check(ticker: str) -> tuple[bool, list[str]]:
                     "All three series required", state="passed" if debt and eq and fcf else "unavailable")
     if not debt or not eq or not fcf:
         return False, ["fundamentals missing from store"]
-    d_latest = debt[max(debt)]
-    e_latest = eq[max(eq)]
+    # Row S40 (XR-056, owner "OK"): debt, equity and cash flow from the SAME
+    # year (each series used to take its own newest date), and a missing
+    # number fails - a NaN failed none of the tests below and passed.
+    common = sorted(set(debt) & set(eq) & set(fcf))
+    evidence.record("ocean_fundamentals_year", common[-1] if common else None,
+                    "debt, equity and cash flow for one year", passed=bool(common))
+    if not common:
+        return False, ["fundamentals not for one common year"]
+    year = common[-1]
+    d_latest, e_latest, fcf_latest = debt[year], eq[year], fcf[year]
+    if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in (d_latest, e_latest, fcf_latest)):
+        evidence.record("ocean_fundamentals_finite", None, "every number present", passed=False)
+        return False, [f"a fundamentals number is missing for {year}"]
     evidence.record("ocean_equity", e_latest, "> 0", passed=e_latest > 0)
     if e_latest <= 0:
         return False, ["negative/zero equity"]
@@ -156,11 +168,10 @@ def survival_check(ticker: str) -> tuple[bool, list[str]]:
     evidence.record("ocean_debt_equity", de, "< 0.5", passed=de < 0.5)
     if de >= 0.5:
         return False, [f"D/E {de:.2f} >= 0.5"]
-    fcf_latest = fcf[max(fcf)]
     evidence.record("ocean_fcf", fcf_latest, "> 0", passed=fcf_latest > 0)
     if fcf_latest <= 0:
         return False, [f"latest FCF {fcf_latest:.0f} not positive"]
-    return True, [f"D/E {de:.2f} ok", f"FCF positive ({max(fcf)})"]
+    return True, [f"D/E {de:.2f} ok", f"FCF positive ({year})"]
 
 
 # ---------------- Crash guard (owner-approved 2026-08-26) ---------------------
