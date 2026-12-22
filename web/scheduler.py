@@ -1359,7 +1359,7 @@ def _deployment_topup_scan(lock_wait=None, where: str = "14:30") -> None:
     if not _ROTATION_LOCK.acquire(blocking=False):
         log.warning("[%s] a category rotation is still running — skipped", where)
         _check_pending_orders("top-up-skip")
-        return
+        return "stood_down"
     try:
         from .clock import ist_today_iso
         from .rotation_progress import complete
@@ -1381,6 +1381,11 @@ def _deployment_topup_scan(lock_wait=None, where: str = "14:30") -> None:
                 return
         summary = _run_category_rotation(state.engine(), state.cfg(), "14:30",
                                          lock_wait=lock_wait)
+        if any("standing down" in str(x) for x in summary or []):
+            # Row S31 (review 1 critic): the mode lock stayed busy (the
+            # 5-minute Intraday pass at 14:35/14:40) - nothing ran; the
+            # catch-up gives this try back so the next check retries.
+            return "stood_down"
         if (state.portfolio().rotation_report.get("active") or {}).get("status") == "save_failed":
             return
         log.info("[%s] Top-up rotation complete: %s", where, " · ".join(summary))
@@ -3866,6 +3871,10 @@ def _rotation_resume_tick() -> None:
 # the cut-off is for starting one.
 AFTERNOON_CATCHUP_FROM = (14, 35)
 AFTERNOON_CUTOFF = (15, 0)
+# Just under 10 minutes, so with checks exactly 5 minutes apart the tries land
+# on fixed slots (14:35, 14:45, 14:55) and scheduler jitter cannot push one
+# out of the window (review 1 critic: a strict 600 s against 600 s apart did).
+AFTERNOON_COOLDOWN_S = 590.0
 
 
 def _afternoon_catchup_tick(p, report: dict, now_ist, today: str) -> None:
@@ -3918,7 +3927,7 @@ def _afternoon_catchup_tick(p, report: dict, now_ist, today: str) -> None:
     last = ares.get("last")
     if last:
         try:
-            if (_dt.utcnow() - _dt.fromisoformat(last)).total_seconds() < RESUME_TICK_COOLDOWN_S:
+            if (_dt.utcnow() - _dt.fromisoformat(last)).total_seconds() < AFTERNOON_COOLDOWN_S:
                 return
         except (TypeError, ValueError):
             pass
@@ -3944,9 +3953,16 @@ def _afternoon_catchup_tick(p, report: dict, now_ist, today: str) -> None:
 
     def _run():
         try:
-            _deployment_topup_scan(lock_wait=MODE_LOCK_WAIT_S, where="14:30 catch-up")
+            out = _deployment_topup_scan(lock_wait=MODE_LOCK_WAIT_S, where="14:30 catch-up")
         except Exception:
             log.exception("[14:30 catch-up] failed")
+            return
+        if out == "stood_down":
+            # nothing ran (a lock stayed busy): this try does not count, and
+            # the next 5-minute check may retry (review 1 critic)
+            ares["attempts"] = max(0, int(ares.get("attempts") or 1) - 1)
+            ares.pop("last", None)
+            log.info("[14:30 catch-up] a lock stayed busy — nothing ran; the next check retries")
     threading.Thread(target=_run, daemon=True, name="afternoon-catchup").start()
 
 

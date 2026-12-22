@@ -392,3 +392,53 @@ def test_a_morning_that_never_fired_does_not_block_the_afternoon(pm):
     p.rotation_report.pop("daily")
     scheduler._rotation_resume_tick()
     assert len(runs) == 1
+
+
+
+def test_a_try_that_found_the_lock_busy_does_not_count(pm, monkeypatch):
+    """Review 1 critic: at 14:35/14:40 the 5-minute Intraday pass can hold the
+    mode lock; the catch-up stands down after its bounded wait. That try is
+    given back, so the next check (5 minutes later) retries."""
+    p, runs, clock = pm
+    outcome = ["stood_down"]
+    monkeypatch.setattr(scheduler, "_deployment_topup_scan",
+                        lambda lock_wait=None, where="14:30": runs.append(where) or outcome[0])
+    scheduler._rotation_resume_tick()                    # 14:40: the lock was busy
+    ares = p.rotation_report["resume"]["afternoon"]
+    assert ares["attempts"] == 0 and "last" not in ares
+    clock["now"] = _ist(14, 45)
+    outcome[0] = None
+    scheduler._rotation_resume_tick()                    # retried at once, not after 10 minutes
+    assert len(runs) == 2 and ares["attempts"] == 1
+
+
+def test_the_cooldown_fixes_the_slots_against_scheduler_jitter(pm):
+    p, runs, clock = pm
+    assert scheduler.AFTERNOON_COOLDOWN_S == 590.0
+    scheduler._rotation_resume_tick()
+    ares = p.rotation_report["resume"]["afternoon"]
+    ares["last"] = (datetime.utcnow() - timedelta(seconds=599.99)).isoformat()   # a tick a hair early
+    clock["now"] = _ist(14, 50)
+    scheduler._rotation_resume_tick()
+    assert len(runs) == 2
+
+
+def test_the_job_says_when_it_stood_down(monkeypatch):
+    monkeypatch.setattr("trading.calendars.is_trading_day", lambda *a, **k: True)
+    monkeypatch.setattr("web.clock.ist_today_iso", lambda: TODAY)
+    monkeypatch.setattr("web.clock.ist_now", lambda: _ist(14, 40))
+    monkeypatch.setattr(scheduler, "_degraded_halt", lambda where: False)
+    monkeypatch.setattr(scheduler, "apply_corporate_actions_job", lambda where: None)
+    monkeypatch.setattr(scheduler, "_check_pending_orders", lambda where: None)
+    monkeypatch.setattr(scheduler, "_push_phone_alerts", lambda where: None)
+    monkeypatch.setattr(state.portfolio(), "rotation_report", {})
+    monkeypatch.setattr(scheduler, "_run_category_rotation",
+                        lambda *a, **k: ["14:30: another scan holds the mode lock — standing down"])
+    assert scheduler._deployment_topup_scan(lock_wait=1, where="14:30 catch-up") == "stood_down"
+    assert scheduler._ROTATION_LOCK.acquire(blocking=False)
+    try:
+        assert scheduler._deployment_topup_scan(where="14:30 catch-up") == "stood_down"
+    finally:
+        scheduler._ROTATION_LOCK.release()
+    monkeypatch.setattr(scheduler, "_run_category_rotation", lambda *a, **k: ["momentum=1 opened/0 skipped"])
+    assert scheduler._deployment_topup_scan(lock_wait=1, where="14:30 catch-up") is None

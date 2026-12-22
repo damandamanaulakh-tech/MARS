@@ -21,8 +21,11 @@ categories was simply lost.
   before anything can stop it; a complete afternoon record is never re-run; it takes `lock_wait` and a slot
   label for the catch-up.
 - `_afternoon_catchup_tick` (called by the 5-minute resume tick once the morning rotation is complete):
-  - acts from 14:35 (the slot itself owns 14:30) to before 15:00 IST, at most 3 attempts 10 minutes apart,
-    never while a rotation holds the rotation lock;
+  - acts from 14:35 (the slot itself owns 14:30) to before 15:00 IST, at most 3 attempts on fixed slots
+    (14:35, 14:45, 14:55: a 590-second cooldown against checks 5 minutes apart, so scheduler jitter cannot push
+    one out), never while a rotation holds the rotation lock; a try that found a lock busy (the 5-minute
+    Intraday pass holds the mode lock at 14:35 and 14:40) ran nothing and is given back, so the next check
+    retries (review 1 critic);
   - a slot slept through (no record, no stamp), a slot skipped on a busy lock (stamp) and a rotation cut short
     (record) are all caught up; the run is the same 14:30 job with the mode-lock wait bounded (the resume path
     never parks on the lock);
@@ -60,7 +63,10 @@ Two reviewers, skeptics and a critic. Fixed: a morning that could never finish s
 and its skip line off for the day; an exception for a late-finishing morning read the morning record's finish
 time, so a morning resume that re-ran one segment after 14:30 cancelled the 14:30 pass for the other four -
 the exception is removed (a late morning is followed by the afternoon pass if it can start before 15:00); the
-15:00 cut-off is checked again before the scans start; a skipped record no longer reads 'running'.
+15:00 cut-off is checked again before the scans start; a skipped record no longer reads 'running'. The critic
+added two: a try that met the busy mode lock (the Intraday pass at 14:35/14:40) used up an attempt and the
+10-minute cooldown, and a strict 600-second cooldown against checks 600 seconds apart let jitter drop a slot -
+both fixed.
 
 ## Tests
 
@@ -74,8 +80,10 @@ afternoon never re-runs; the catch-up re-runs only the unfinished segments (real
 the afternoon rotation; (review 1) a morning that finished after 14:30 does not cancel the afternoon; a morning
 that cannot finish, or never fired, does not block it; past 15:00 the skip line is written whatever the
 morning's state; a skipped record no longer reads running; a catch-up never starts its scans at or after
-15:00 (the scheduled slot is never stopped by the clock); `/healthz` says whether a rotation runs now. Existing tests: the 14:30 source pin now reads the slot label (stricter: it pins the
+15:00 (the scheduled slot is never stopped by the clock); `/healthz` says whether a rotation runs now; a try
+that found the lock busy does not count; the cooldown fixes the slots against jitter; the job says when it
+stood down. Existing tests: the 14:30 source pin now reads the slot label (stricter: it pins the
 default "14:30"); two tests that run the 14:30 job start from an empty rotation record; the bounded
 rotation-history test makes its distinct rotations with a non-slot label (same-day 14:30 runs now resume one
-record) and pins that three same-day 14:30 runs leave one entry. Mutation check: 22 of 22 guards caught (one
+record) and pins that three same-day 14:30 runs leave one entry. Mutation check: 25 of 25 guards caught (one
 duplicate guard removed first).
