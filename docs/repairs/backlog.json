@@ -5286,7 +5286,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "",
     "fix_commit": "",
-    "test_result": "web/tests/test_afternoon_catchup_2026_12_21.py (22); mutation 22 of 22; full suite 5,145 passed (S30+S31 stack, before review 1 fixes); review 1 done, fixes in; review 2 pending.",
+    "test_result": "web/tests/test_afternoon_catchup_2026_12_21.py (25); mutation 25 of 25; reviews: review 1 fixed, critic fixed (a try that stood down on a busy lock does not count; checks land on fixed slots); full suite pending.",
     "deployment_revision": "",
     "source_sheet": "Owner request",
     "source_row": ""
