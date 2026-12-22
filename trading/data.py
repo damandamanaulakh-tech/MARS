@@ -66,6 +66,57 @@ MAX_NETWORK_FALLBACK = 120
 # journal can state its own coverage instead of implying it saw everything.
 LAST_FETCH_STATS: Dict[str, object] = {}
 
+# ---------- a time limit on the network part of a fetch (row S30) ----------
+# Owner order 2026-12-21 ("10 min scan, 25 min top-up"): one scan pass may
+# spend at most 10 minutes fetching prices it does not have stored. Before
+# this, a network drop held the pass for up to ~60 minutes (120 names x a
+# 30-second timeout, then Yahoo) while the 30-minute exit check waited for the
+# mode lock. The limit is a DEADLINE set by the caller for its own thread
+# (`network_time_limit`), read before each Upstox name and each small Yahoo
+# batch, so one request can overrun it by at most its own timeout. Names not
+# reached are left out of that fetch and listed in LAST_FETCH_STATS - the
+# caller names them in the journal. No caller sets one = no limit, exactly as
+# before (backtests, studies, pages, the Friday pull).
+_NET_LIMIT = threading.local()
+
+
+class network_time_limit:
+    """`with network_time_limit(600): fetch_daily(...)` - a deadline for the
+    network fallback of every fetch_daily made by THIS thread inside the
+    block. seconds <= 0 or None = no limit. Nests: the inner block keeps the
+    earlier deadline when that one comes sooner."""
+
+    def __init__(self, seconds):
+        self.seconds = seconds
+        self._prev = None
+
+    def __enter__(self):
+        import time as _t
+        self._prev = getattr(_NET_LIMIT, "deadline", None)
+        at = None
+        if self.seconds is not None and self.seconds > 0:
+            at = _t.monotonic() + float(self.seconds)
+            if self._prev is not None:
+                at = min(at, self._prev)
+        else:
+            at = self._prev
+        _NET_LIMIT.deadline = at
+        return self
+
+    def __exit__(self, *exc):
+        _NET_LIMIT.deadline = self._prev
+        return False
+
+
+def _net_deadline():
+    return getattr(_NET_LIMIT, "deadline", None)
+
+
+def _net_time_up() -> bool:
+    import time as _t
+    at = _net_deadline()
+    return at is not None and _t.monotonic() >= at
+
 # AUDIT FIX B12 (2026-08-09): this module kept its own PRIVATE copy of the
 # index-key map and it had already drifted — ^CNX200 and ^BSESN were missing,
 # which is the structural reason the Nifty-200 backtest benchmark could never
@@ -209,13 +260,18 @@ def _period_to_from_date(period: str) -> str:
 
 
 def _fetch_daily_upstox(tickers: list[str], period: str) -> Dict[str, pd.DataFrame]:
-    """History for every ticker Upstox can serve. Missing ones fall through."""
+    """History for every ticker Upstox can serve. Missing ones fall through.
+    Under a `network_time_limit` the loop stops before the next name once the
+    deadline has passed; fetch_daily's Yahoo step then finds the deadline
+    passed too and lists every name not served as not reached."""
     if _HISTORY_BROKER is None:
         return {}
     from_date = _period_to_from_date(period)
     to_date = pd.Timestamp.today().strftime("%Y-%m-%d")
     out: Dict[str, pd.DataFrame] = {}
     for t in tickers:
+        if _net_time_up():
+            break
         ik = _instrument_key(t)
         if not ik:
             continue
@@ -271,6 +327,7 @@ def fetch_daily(tickers: list[str], period: str = "6mo") -> Dict[str, pd.DataFra
         missing = missing[:MAX_NETWORK_FALLBACK]
 
     from_upstox = from_yahoo = 0
+    not_reached: list = []
     if missing:
         up = _fetch_daily_upstox(missing, period)
         for frame in up.values():
@@ -280,22 +337,35 @@ def fetch_daily(tickers: list[str], period: str = "6mo") -> Dict[str, pd.DataFra
         out.update(up)
         rest = [t for t in missing if t not in up]
         if rest:
-            raw = yf.download(
-                rest, period=period, interval="1d", progress=False,
-                auto_adjust=True, group_by="ticker", threads=YF_THREADS,
-            )
-            yh = _parse_yf_multi(raw, rest)
-            for frame in yh.values():
-                frame.attrs.update(interval='1d', source='yahoo_daily', price_basis='auto_adjusted',
-                                   received_at=pd.Timestamp.now(tz='UTC').isoformat())
-            from_yahoo = len(yh)
-            out.update(yh)
-            del raw
+            # Without a time limit: one Yahoo call, exactly as before. Under a
+            # limit: small batches (one pool's worth), the deadline read
+            # before each, so a dead network costs one batch's timeout past
+            # the limit, not a whole 120-name download.
+            limited = _net_deadline() is not None
+            step = max(1, int(YF_THREADS) if YF_THREADS else 1) if limited else len(rest)
+            for j in range(0, len(rest), step):
+                batch = rest[j:j + step]
+                if limited and _net_time_up():
+                    not_reached.extend(rest[j:])
+                    break
+                raw = yf.download(
+                    batch, period=period, interval="1d", progress=False,
+                    auto_adjust=True, group_by="ticker", threads=YF_THREADS,
+                )
+                yh = _parse_yf_multi(raw, batch)
+                for frame in yh.values():
+                    frame.attrs.update(interval='1d', source='yahoo_daily', price_basis='auto_adjusted',
+                                       received_at=pd.Timestamp.now(tz='UTC').isoformat())
+                from_yahoo += len(yh)
+                out.update(yh)
+                del raw
 
     LAST_FETCH_STATS = {
         "asked": len(asked), "covered": len(out),
         "from_store": from_store, "from_upstox": from_upstox,
         "from_yahoo": from_yahoo, "not_fetched_cap": capped,
+        "not_fetched_time": len(not_reached),
+        "time_limited": list(not_reached)[:50],
         "uncovered": [t for t in asked if t not in out][:50],
     }
     return out

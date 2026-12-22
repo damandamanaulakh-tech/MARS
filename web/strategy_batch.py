@@ -273,6 +273,11 @@ def _run(engine, request_id, rotation_lock):
         if not acquired_mode:
             _update(portfolio, record, status="busy", reason="Another scan holds the mode lock", completed_at=_stamp())
             return
+        # Row S30 (review 3): like a rotation, the batch runs engine.refresh()
+        # before every pass, so the 30-minute exit check may stand down after
+        # 60 s instead of waiting 810 s and logging a false "NOT checked".
+        from web.scheduler import _ROTATION_HOLDS_MODE
+        _ROTATION_HOLDS_MODE["on"] = True
         cfg_snapshot = deepcopy(vars(engine.cfg))
         with portfolio._lock:
             record.update(status="running", reason="Saving request checkpoint", started_at=_stamp())
@@ -374,6 +379,8 @@ def _run(engine, request_id, rotation_lock):
                             "execution": "paper"})
         finally:
             if acquired_mode:
+                from web.scheduler import _ROTATION_HOLDS_MODE
+                _ROTATION_HOLDS_MODE["on"] = False
                 MODE_LOCK.release()
             with _LOCK:
                 _ACTIVE = None

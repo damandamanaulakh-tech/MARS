@@ -207,4 +207,8 @@ def top_up_history(broker, ticker_to_key: dict[str, str],
     return {"ok": ok, "skipped_fresh": skipped, "failed": failed,
             "total": len(ticker_to_key), "remaining": remaining,
             "stopped": stopped,
+            # row S30: WHICH names a bounded run did not reach, in order, so
+            # the daily top-up can start with them next time and name them
+            "remaining_tickers": ([t for t, _ in items[len(items) - remaining:]]
+                                  if remaining else []),
             "elapsed_s": round(time.monotonic() - started, 1)}

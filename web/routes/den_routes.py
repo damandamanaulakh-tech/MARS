@@ -102,7 +102,8 @@ SEQUENCE: list[tuple[str, str, str, str]] = [
      "always-include list; no written mandate per batch"),
     ("02", "Capture + validate raw scan inputs", "partly",
      "store-first fetch_daily, stale docs refetched, SCAN_COVERAGE_SHORT "
-     "journaled; Intraday's 5-minute bars are checked before scoring — each "
+     "journaled; the network part of one pass stops at 10 minutes and the "
+     "names left out are journaled (SCAN_FETCH_TIME_LIMIT); Intraday's 5-minute bars are checked before scoring — each "
      "stock gets one status, a reason and a count of rejected bars "
      "(trading/intraday_bars.validate); the daily bars of the other segments "
      "get no such check"),
