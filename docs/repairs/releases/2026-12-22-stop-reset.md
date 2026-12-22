@@ -67,7 +67,10 @@ no target, no size, no other exit.
   that price. An alert line that never reached the journal (an archive write refused and the overflow
   file lost in a restart) cannot be detected - the stop is then written lower than the fixed rule would
   have, never below the entry-width leash of the last recorded tighten. A missing TIGHTEN line is caught
-  (it breaks the reproduction, the chain, or the holding's own stop log).
+  wherever it could change the result (it breaks the reproduction, the chain, or the holding's own stop
+  log); a missing middle line that cannot change the replay - both stops around it already above the buy
+  price, before the stop log began on 9 Dec - passes, and the result is the same as with it (checked on
+  60,000 random histories by the second reviewer: no case differed from the fixed code).
 - Holdings with a split / bonus, dividend, pyramid add or corrected buy price are listed, not replayed.
   They keep their narrow stop until the owner decides (the journal line names each).
 - A holding whose entry width is not on record (bought before entry records, 12 Nov, with no owner ticket)

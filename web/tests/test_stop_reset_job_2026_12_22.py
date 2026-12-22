@@ -327,8 +327,17 @@ def test_the_phone_line_names_what_moved_and_the_trade_check_has_words(tmp_path,
     book = _book(tmp_path, _pos(), _pos("DDD.NS", dividends_applied=[{"key": "k", "amount": 1.0}]))
     stop_reset_apply.apply(book, _old() + _old("DDD.NS"), NOW)
     line = book.decision_journal[-1]
-    assert line["phone"] == ("1 stop(s) moved down, 1 left alone, 0 unchanged. Moved: AAA.NS 114.00->105.60 "
-                             "Nothing sold. Full list: Reports > Journal.")
+    assert line["phone"] == ("1 stop(s) moved down, 1 left alone, 0 unchanged. Nothing sold. "
+                             "Moved: AAA.NS 114.00->105.60. Full list: Reports > Journal.")
+    # the longest line the text can be (six 13-letter names at five-digit prices) fits the phone's cut
+    big = [_pos(f"BAJAJHLDNG{i}.NS", entry_price=10000.0, stop_price=11400.0) for i in range(9)]
+    for i, pos in enumerate(big):
+        pos.trade_evidence["entry"]["fill"] = {"price": 10000.0, "stop": 8800.0}
+    wide = _book(tmp_path, *big)
+    rows = [r for pos in big for r in (_t(4, 11000.0, 12.0, 9680.0, pos.ticker), _t(9, 12000.0, 5.0, 11400.0, pos.ticker))]
+    stop_reset_apply.apply(wide, rows, NOW)
+    text = wide.decision_journal[-1]["phone"]
+    assert text.endswith(" and more. Full list: Reports > Journal.") and len(text) <= 400 and text.count("->") == 6
     fake = _FakeDB()
     _wire_push(monkeypatch, fake)
     push_ntfy.enable()

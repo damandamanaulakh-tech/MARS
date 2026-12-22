@@ -111,9 +111,10 @@ def apply(portfolio, lines, now, width_of=None) -> dict:
            + f" {unaffected} tightened holding(s) needed no change. No stop was raised and nothing was sold.")
     # the phone shows a short line: counts first, then as many names as fit
     phone = (f"{len(reset)} stop(s) moved down, {len(listed)} left alone, {unaffected} unchanged."
+             + " Nothing sold."
              + (" Moved: " + _names(reset[:6], lambda r: f"{r['ticker']} {r['old_stop']:.2f}->{r['new_stop']:.2f}")
-                + (" ..." if len(reset) > 6 else "") if reset else "")
-             + " Nothing sold. Full list: Reports > Journal.")
+                + (" and more" if len(reset) > 6 else "") + "." if reset else "")
+             + " Full list: Reports > Journal.")
     stamp = now.isoformat()
     portfolio.decision_journal.append({
         "ts": stamp, "action": ACTION, "order": sr.ORDER_ID, "reset": reset, "listed": listed,

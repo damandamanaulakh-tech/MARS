@@ -60,6 +60,19 @@ def test_a_leash_recorded_to_two_decimals_is_not_read_as_narrower():
     assert sr.plan(pos, lines, w, "entry_record") == {"status": "unaffected", "ticker": "AAA.NS", "stop": first}
 
 
+def test_a_cheap_share_on_an_owner_ticket_note_is_not_listed_on_paisa_rounding():
+    """Second review: buy 39.65, ticket stop -10% -> the ticket set 35.69 (really
+    9.987% wide); the first tighten at 39.80 used that width -> 35.83. The note
+    says 10%: without room for the ticket stop's own rounding the holding was
+    listed 'entry width does not match its first tighten'."""
+    pos = _pos(entry_price=39.65, stop_price=35.83, reasoning="OWNER BUY. Custom levels: stop -10% (Rs 35.69)")
+    pos.trade_evidence["entry"]["fill"] = {"price": 39.65, "stop": 37.67}
+    lines = [_t(4, 39.80, 9.99, 35.83)]
+    assert sr.plan(pos, lines, 0.10, "owner_ticket_note") == {"status": "unaffected", "ticker": "AAA.NS", "stop": 35.83}
+    # the same line against a width from the fill record gets no such room
+    assert sr.plan(pos, lines, 0.10, "entry_record")["reason"] == "entry_width_disagrees_with_first_tighten"
+
+
 def test_never_tightened_and_intraday_holdings_are_skipped():
     assert sr.plan(_pos(custom_levels=False), OLD, 0.12, "entry_record")["status"] == "skip"
     assert sr.plan(_pos(mode="intraday"), OLD, 0.12, "entry_record")["status"] == "skip"

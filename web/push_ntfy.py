@@ -214,7 +214,7 @@ def push_journal_events() -> int:
         if label == "STOP_RESET":
             # row S53: the reset's own short text (counts, then what moved);
             # the 60-character cut would stop before the first holding
-            label, extra, cut = "Stop reset (one time):", e.get("phone") or extra, 300
+            label, extra, cut = "Stop reset (one time):", e.get("phone") or extra, 400
         lines.append(f"{icon} {label} {tic} {str(extra)[:cut]}".strip())
     if len(fresh) > 12:
         lines.append(f"…and {len(fresh) - 12} more (see journal)")

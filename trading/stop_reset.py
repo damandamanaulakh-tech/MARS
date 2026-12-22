@@ -160,6 +160,11 @@ def plan(position, lines, width: float, width_source: str) -> dict:
     if w is None or not 0.0 < w < 1.0 or str(width_source or "") not in TRUSTED_WIDTH_SOURCES:
         return _listed(position, "entry_width_not_on_record", width_source=str(width_source or ""))
     entry_stop = round(entry * (1.0 - w), 2)
+    # A width read from the owner's ticket NOTE is the percent as typed; the
+    # stop the ticket really set was rounded to the paisa, so the width the
+    # old code read off it can be smaller by up to half a paisa on the buy
+    # price (review 2: it listed healthy tickets on shares under Rs 40).
+    w_cmp = w - (0.006 / entry if str(width_source) == "owner_ticket_note" else 0.0)
 
     # 1. the record must reproduce today's stop
     prev = None
@@ -169,7 +174,7 @@ def plan(position, lines, width: float, width_source: str) -> dict:
             return _listed(position, "tighten_line_unreadable")
         if abs(new_stop - price * (1.0 - pct / 100.0)) > price * 0.00006 + PAISA:
             return _listed(position, "tighten_line_inconsistent")
-        if i == 0 and _narrower(price, new_stop, w):
+        if i == 0 and _narrower(price, new_stop, w_cmp):
             # the first tighten read the width off the ENTRY stop: a narrower
             # leash there means the width on record is not the one it had
             return _listed(position, "entry_width_disagrees_with_first_tighten")
@@ -216,7 +221,7 @@ def plan(position, lines, width: float, width_source: str) -> dict:
             new_stop = _num(row.get("new_stop"))
             # a tighten that was NOT narrower than the entry width is what the
             # fixed code would have set too: its own recorded stop, to the paisa
-            step = round(price * (1.0 - w), 2) if _narrower(price, new_stop, w) else new_stop
+            step = round(price * (1.0 - w), 2) if _narrower(price, new_stop, w_cmp) else new_stop
         else:
             if ALREADY_TIGHTER not in str(row.get("why") or ""):
                 continue                    # an alert-week line: no tighten was due
