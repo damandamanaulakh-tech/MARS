@@ -409,6 +409,76 @@ INTRADAY_SWITCH_STATES = ("on", "off", "already_on", "already_off",
                           "on_not_saved", "off_not_saved", "bad_request")
 
 
+def _norm_setting(v):
+    """A stored value as the database hands it back (tuples come back as lists)."""
+    if isinstance(v, (list, tuple)):
+        return [_norm_setting(x) for x in v]
+    if isinstance(v, dict):
+        return {str(k): _norm_setting(x) for k, x in v.items()}
+    if isinstance(v, float) and v != v:
+        return "NaN"                             # a stored NaN is handed back as NaN
+    return v
+
+
+#: how long a Settings save waits for a weekly rebuild that is storing its list
+UNIVERSE_LOCK_WAIT_S = 5.0
+
+
+def _settings_stored(overrides: dict) -> bool:
+    """Row S44 (owner "OK"): write the keys and report True only when the
+    database hands every one of them back. A run with no database configured
+    at all (dev, tests) has nothing to confirm and reports True, exactly as
+    before; on the live app a database that is down, refuses the write or
+    hands back a different value reports False, and the screen says the change
+    holds for this run only.
+
+    The scan list (review 3) is stored under state.UNIVERSE_LOCK, the lock the
+    weekly rebuild holds while it puts its own list in use and stores it, and
+    only while it is STILL the list in use: a rebuild that landed while this
+    save was being prepared has replaced it (as the weekly rebuild replaces any
+    hand-typed list) and stored its own - writing ours would put the older
+    list back for the next restart."""
+    if not overrides:
+        return True
+    if "custom_universe" not in overrides:
+        return _settings_handed_back(overrides)
+    if not state.UNIVERSE_LOCK.acquire(timeout=UNIVERSE_LOCK_WAIT_S):
+        # a rebuild is still storing its list (a stalled database): nothing
+        # of this save is written, and the screen says so
+        state.UNIVERSE_UNSAVED["on"] = True
+        return False
+    try:
+        in_use = set(getattr(state.cfg(), "custom_universe", ()) or ())
+        if set(overrides["custom_universe"] or ()) != in_use:
+            rest = {k: v for k, v in overrides.items() if k != "custom_universe"}
+            return _settings_handed_back(rest) if rest else True
+        ok = _settings_handed_back(overrides)
+        # the list in use is ahead of the stored one until a write of it is
+        # confirmed (read by the unchanged-box branch of the next save)
+        state.UNIVERSE_UNSAVED["on"] = not ok
+        return ok
+    finally:
+        state.UNIVERSE_LOCK.release()
+
+
+def _settings_handed_back(overrides: dict) -> bool:
+    try:
+        if not db.mongo_expected():
+            db.save_settings(dict(overrides))
+            return True
+        if not db.is_connected():
+            return False
+        db.save_settings(dict(overrides))
+        stored = db.load_settings()
+    except Exception as e:                       # noqa: BLE001
+        log.warning("settings save not confirmed: %s", e)
+        return False
+    # `k in stored`: a failed read hands back {} - a key that is not there is
+    # not "stored", whatever its value (None included)
+    return all(k in stored and _norm_setting(stored[k]) == _norm_setting(v)
+               for k, v in overrides.items())
+
+
 def _setting_confirmed(key: str, value) -> bool:
     """Write ONE settings key and report True only when the database hands
     the same value back. db.save_settings swallows its own failure (and does
@@ -520,13 +590,15 @@ def _reset_body():
     cleared["preset_overrides"] = {}
     # Re-apply mode preset (mode stays — only AM07 / risk params reset)
     cfg.apply_mode_preset()
-    # Push the new defaults into Mongo (so persistence reflects the reset)
-    db.save_settings({**cleared, "mode": getattr(cfg, "mode", "swing")})
+    # Push the new defaults into Mongo (so persistence reflects the reset);
+    # row S44: read back, and say so when it did not land
+    stored = _settings_stored({**cleared, "mode": getattr(cfg, "mode", "swing")})
     p = state.portfolio()
     if p.sync_capital(cfg):
         p.save()
     state.reload_config()
-    return RedirectResponse("/settings?saved=reset", status_code=303)
+    return RedirectResponse("/settings?saved=" + ("reset" if stored else "reset_unsaved"),
+                            status_code=303)
 
 
 @router.post("/settings")
@@ -573,7 +645,18 @@ def _settings_save_body(form):
             # rebuild held 1,205 names (> 1,200) — every other field on the
             # form, the item 19 valuation-exit switch included, could not be
             # changed (review 2026-10-21; upload review ROOT-ROUTE-07).
-            pass
+            #
+            # Row S44 review (22 Dec): after an edit (or a weekly rebuild)
+            # the database did not store, the box shows the list in use;
+            # "save again" used to write every field but this one and answer
+            # "saved" while the database kept the older list for the next
+            # restart. So while the list in use is known to be unstored it
+            # is WRITTEN here and the read-back covers it. Only then (review
+            # 2): after a start-up that could not read the stored settings
+            # the list in use is the code default, and writing it would
+            # replace the stored weekly list.
+            if state.UNIVERSE_UNSAVED["on"]:
+                overrides["custom_universe"] = list(current)
         elif len(names) > _universe_paste_cap(cfg):
             # The cap exists because an unbounded paste once meant the scan
             # downloaded 2 years x every name daily (PR #68). That premise
@@ -718,8 +801,8 @@ def _settings_save_body(form):
     # Re-apply mode preset (overwrites stops/targets per the chosen mode)
     cfg.apply_mode_preset()
 
-    # Mirror to Mongo if connected; falls back to in-memory only when offline
-    db.save_settings(overrides)
+    # Mirror to Mongo; row S44: read back, and say so when it did not land
+    stored = _settings_stored(overrides)
 
     # Owner order 2026-07-30: a Starting Capital change really moves the
     # book's cash (delta, journaled CAPITAL_ADJUST) — no more silent no-op.
@@ -729,4 +812,4 @@ def _settings_save_body(form):
 
     # Rebuild engine with the new config
     state.reload_config()
-    return RedirectResponse("/settings?saved=ok", status_code=303)
+    return RedirectResponse("/settings?saved=" + ("ok" if stored else "unsaved"), status_code=303)

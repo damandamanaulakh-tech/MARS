@@ -90,3 +90,17 @@ means no dividend; one row per ex-date; credited and levels moved once; waits be
 dividend for a buy on the ex-date; not credited late past 5 sessions; not credited before the
 ex-date; an unreadable lookup changes nothing; the daily fetch rows reach the step; a large special
 dividend no longer fires the stop. Also: never a share action to the valuation or history checks; a same-day bonus settled first; a waiting share action holds the dividend; a revised ex-date not credited twice; marks move with the dividend; a stored close from before the ex-date is not the mark; a close under the stop before the ex-date is still sold. Mutation: 29 of 29 (with the second review's tests: 37 tests).
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#267 squash-merged 21:14 IST 22 Dec 2026 on the owner's orders ("ship S27 after
+S25 once all 12 checks pass"; 22 Dec: "One at a time"), after all 12 CI checks passed on 5f6a5c3, the full
+local suite passed (5,217) and with live health clean (market closed, no job running; last book save 16:51
+IST, write_error None, pending exports 0). Main = `12713510d8716e81f553c0863a21f9800ad3106d`.
+Live 21:16 IST: `/healthz` `build_commit` = `12713510d8716e81f553c0863a21f9800ad3106d`, book save confirmed 21:16:15 IST by the new process,
+write_error None, pending exports 0.
+
+Runtime proof owed: the first `DIVIDEND_CREDITED` journal line on a held stock's ex-date (cash credited once,
+stop / target / trail peak lowered by the rupees per share, nothing sold). Part 2 of EXR-12 (demergers,
+capital reductions, rights) is not built.
+

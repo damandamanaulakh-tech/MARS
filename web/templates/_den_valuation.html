@@ -13,6 +13,10 @@
 
   {% if val.flag == 'saved' %}
   <div class="mb-4 px-4 py-3 border border-emerald-200 bg-emerald-50 text-emerald-800 text-sm">✓ Target stored and read. Nothing in the engine changed.</div>
+  {% elif val.flag == 'memory' %}
+  <div class="mb-4 px-4 py-3 border border-red-200 bg-red-50 text-red-800 text-sm"><!-- den_valuation_memory_marker -->⚠ Target NOT stored: the database is down or did not hand it back. This section may still read the copy stored before; save again once the database is back. Nothing in the engine changed.</div>
+  {% elif val.flag == 'clear_memory' %}
+  <div class="mb-4 px-4 py-3 border border-red-200 bg-red-50 text-red-800 text-sm"><!-- den_valuation_clear_memory_marker -->⚠ Target NOT removed in the database: it is down or did not hand the card back. The target may still show here and comes back after a restart; remove it again once the database is back. Nothing in the engine changed.</div>
   {% elif val.flag == 'cleared' %}
   <div class="mb-4 px-4 py-3 border border-amber-200 bg-amber-50 text-amber-900 text-sm">⟳ Target removed from the card.</div>
   {% elif val.flag == 'denied' %}
