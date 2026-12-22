@@ -108,9 +108,10 @@ def freshness(reading: Optional[dict], today: Optional[str] = None) -> str:
     Row S39 (XR-046): a reading dated AFTER today can only be a corrupt or
     wrongly dated store, and it used to pass as fresh (a negative age is
     below any limit), so Ocean's damage rail R2 and the register's FII-08/09
-    trusted it. "Today" for that check is the later of the given/UTC date and
-    the India date, so a real reading dated by an IST session is never
-    refused in the hours the two dates differ."""
+    trusted it. "Today" for that check is the date passed in when one is
+    given; with none, it is the later of the UTC date and the India date, so
+    a real reading dated by an IST session is never refused in the hours the
+    two dates differ (every production caller passes none)."""
     if not reading or not reading.get("asof"):
         return "missing"
     from datetime import date, datetime, timedelta, timezone
