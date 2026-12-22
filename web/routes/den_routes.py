@@ -771,7 +771,11 @@ def _risk_block(cfg) -> dict:
         "kill_switch_pct": _pct(getattr(cfg, "daily_loss_halt_pct", 0.0)),
         "kill_switch_on": bool(getattr(cfg, "daily_kill_switch_enabled", True)),
         "ladder": [{"threshold_pct": _pct(t), "level": n, "mult": mult,
-                    "action": a} for t, n, mult, a in risk_v2.DRAWDOWN_LEVELS],
+                    "action": a,
+                    # row S10 part 1b: a step the owner holds off
+                    "held": (n in risk_v2.DEEP_SELL_STEPS
+                             and not bool(getattr(cfg, "drawdown_deep_steps_enabled", True)))}
+                   for t, n, mult, a in risk_v2.DRAWDOWN_LEVELS],
         "reserve": [{"regime": k, "pct": _pct(v, 0)}
                     for k, v in risk_v2.DYNAMIC_CASH_RESERVE.items()],
         "cash_reserve_pct": _pct(getattr(cfg, "cash_reserve_pct", 0.0)),

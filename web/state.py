@@ -860,6 +860,16 @@ def _migrate_daily_kill_off(cfg, p) -> bool:
         if stored is not True:
             cfg.daily_kill_switch_enabled = False
         return False
+    # Critic of row S10 part 1b, 21 Dec: the same for this order - an owner's
+    # switch-back stored during a run that could not store the order stands.
+    try:
+        stored_now = db.load_settings_strict().get("daily_kill_switch_enabled")
+    except Exception:
+        return _off_for_this_run("its stored value could not be read")
+    if stored_now is True:
+        cfg.daily_kill_switch_enabled = True
+        db.save_settings({DAILY_KILL_OFF_MARKER: True}, doc_id="migrations")
+        return False
     was = bool(getattr(cfg, "daily_kill_switch_enabled", True))
     db.save_settings({"daily_kill_switch_enabled": False})
     if db.load_settings().get("daily_kill_switch_enabled") is not False:
@@ -879,6 +889,92 @@ def _migrate_daily_kill_off(cfg, p) -> bool:
                 "buys. The drawdown ladder, stops, targets and sizes are "
                 "unchanged. The setting 'Daily Kill Switch On' in Settings "
                 "can switch it back; this start-up step does not run again."),
+    })
+    return True
+
+
+DRAWDOWN_DEEP_OFF_MARKER = "drawdown_deep_off_2026_12_21"
+
+
+def _migrate_drawdown_deep_steps_off(cfg, p) -> bool:
+    """OWNER ORDER, row S10 part 1b (21 Dec 2026, "Hold both steps off"): the
+    drawdown ladder's -15% step (sells 80% of the holdings) and -20% step
+    (sells all of them) are held off until row S10 part 2.
+
+    ONE TIME: the first boot of this build that has its database stores
+    cfg.drawdown_deep_steps_enabled = False. After that the marker is stored
+    and the owner's own Settings edit governs; no later boot touches it.
+
+    Nothing else changes: the -5% (smaller new buys), -8% (no new buys) and
+    -10% (cut half) steps, stops, targets, sizes and every buy rule stay as
+    they are, and the Config default stays True (tests, the committed replays
+    and every study read it).
+
+    Written and READ BACK before the marker is stored - the pattern of the
+    daily -2% order above: with the live database down, or not handing the
+    value back, the order holds for THIS RUN (off in memory) but nothing is
+    stored and no marker is written, so the next boot tries again. A run with
+    no database configured (dev, tests, replays) is untouched. Returns True
+    only when this call switched the steps off AND stored it."""
+    from datetime import datetime as _dt
+
+    def _off_for_this_run(why: str) -> bool:
+        cfg.drawdown_deep_steps_enabled = False
+        log.warning("drawdown -15%%/-20%% sell steps held off (owner order, row "
+                    "S10 part 1b) for this run only - %s; retried at the next boot", why)
+        return False
+    if not db.is_connected():
+        if db.mongo_expected():
+            return _off_for_this_run("the database is down")
+        return False
+    try:
+        done = db.load_settings_strict(doc_id="migrations").get(DRAWDOWN_DEEP_OFF_MARKER)
+    except Exception:
+        return _off_for_this_run("its marker could not be read")
+    if done:
+        # After the marker the STORED value governs, read strictly; the steps
+        # come back only when the store says True outright.
+        try:
+            stored = db.load_settings_strict().get("drawdown_deep_steps_enabled")
+        except Exception:
+            stored = None
+        if stored is not True:
+            cfg.drawdown_deep_steps_enabled = False
+        return False
+    # Critic, 21 Dec: a run whose start-up could not store this order (database
+    # down, marker unreadable) holds it in memory only; if the owner switched
+    # the steps back on during that run, the stored True is their later choice
+    # (the key exists only since this order) and stands.
+    try:
+        stored_now = db.load_settings_strict().get("drawdown_deep_steps_enabled")
+    except Exception:
+        return _off_for_this_run("its stored value could not be read")
+    if stored_now is True:
+        cfg.drawdown_deep_steps_enabled = True
+        db.save_settings({DRAWDOWN_DEEP_OFF_MARKER: True}, doc_id="migrations")
+        return False
+    was = bool(getattr(cfg, "drawdown_deep_steps_enabled", True))
+    db.save_settings({"drawdown_deep_steps_enabled": False})
+    if db.load_settings().get("drawdown_deep_steps_enabled") is not False:
+        return _off_for_this_run("the database did not confirm the write")
+    cfg.drawdown_deep_steps_enabled = False
+    db.save_settings({DRAWDOWN_DEEP_OFF_MARKER: True}, doc_id="migrations")
+    if not was:
+        return False                      # already off
+    p.decision_journal.append({
+        "ts": _dt.utcnow().isoformat(),
+        "action": "DRAWDOWN_DEEP_STEPS_HELD",
+        "from": True, "to": False, "settings_saved": True,
+        "source": "owner order (row S10, part 1b), applied once at start-up",
+        "why": ("Your order (21 Dec): the drawdown ladder's -15% step (sells 80% "
+                "of the holdings) and -20% step (sells all of them) are held off. "
+                "A deeper drawdown sells nothing beyond the -10% step (cut half). "
+                "The -5%, -8% and -10% steps, stops, targets and sizes are "
+                "unchanged; in a deep fall new buys stay stopped until the book "
+                "is back above -8% of its peak or the remaining holdings leave on "
+                "their own exits. The setting 'Drawdown -15/-20% Sell Steps On' in "
+                "Settings can switch them back; this start-up step does not run "
+                "again."),
     })
     return True
 
@@ -1512,6 +1608,13 @@ def _bootstrap() -> None:
             _PORTFOLIO.save()
     except Exception:
         log.exception("daily kill switch order not applied")
+    # OWNER ORDER 21 Dec 2026 (row S10 part 1b): the ladder's -15%/-20% sell
+    # steps held off, once; own guard, the daily order above is independent.
+    try:
+        if _migrate_drawdown_deep_steps_off(_CFG, _PORTFOLIO):
+            _PORTFOLIO.save()
+    except Exception:
+        log.exception("drawdown deep-steps order not applied")
 
     # Owner order 2026-07-30: cash follows starting_capital (delta, journaled).
     if _PORTFOLIO.sync_capital(_CFG):

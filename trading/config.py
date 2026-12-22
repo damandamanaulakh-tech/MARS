@@ -433,6 +433,15 @@ class Config:
     # from web/state._migrate_daily_kill_off (a stored setting the owner can
     # switch back). The drawdown ladder is a separate rule and is unchanged.
     daily_kill_switch_enabled: bool = True
+    # OWNER ORDER 21 Dec 2026 (row S10 part 1b, "Hold both steps off"): the
+    # drawdown ladder's two deepest sell steps - -15% from the peak sells 80%
+    # of the holdings, -20% sells all of them - are held off until row S10
+    # part 2. False = the ladder stops at its -10% step (cut half, no new
+    # buys); a deeper drawdown sells nothing more. The -5%, -8% and -10% steps
+    # are unchanged. Default True for the same reason as the daily rule above;
+    # the live app gets False once, at start-up, from
+    # web/state._migrate_drawdown_deep_steps_off.
+    drawdown_deep_steps_enabled: bool = True
     # OWNER ORDER 2026-10-21 ("Halt only the category that lost"): the daily
     # consecutive-loss halt (max(2, ceil(10% of the day's book)) losing
     # strategy exits) is judged per CATEGORY — two losing momentum exits

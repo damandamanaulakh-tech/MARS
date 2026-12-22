@@ -124,6 +124,10 @@ one-page record, every number checked against the code, is
    40% panic). The Settings toggle restores the brake. The daily -2% kill
    switch is OFF at your order (row S10, 16 Dec 2026): a day's loss sells
    nothing and stops no buy; Settings 'Daily Kill Switch On' restores it.
+   The drawdown ladder's -15% step (sells 80%) and -20% step (sells
+   everything) are HELD OFF at your order (row S10 part 1b, 21 Dec 2026):
+   a deeper fall sells nothing beyond the -10% cut-half step; Settings
+   'Drawdown -15/-20% Sell Steps On' restores them.
 4. **The green light inside corrections (new):** if the fear index (India
    VIX) falls back to 75% of its panic peak, the app starts buying again
    early — the only correction tactic that beat holding cash in 10 real

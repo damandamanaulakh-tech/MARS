@@ -30,6 +30,11 @@ log = logging.getLogger(__name__)
 # 1. GRADUATED DRAWDOWN GOVERNOR
 # ============================================================================
 
+# Row S10 part 1b (owner 21 Dec 2026, "Hold both steps off"): the two
+# deepest sell steps, held off while cfg.drawdown_deep_steps_enabled is False
+# (trading/engine._update_drawdown acts at most at "cut_half" then).
+DEEP_SELL_STEPS = frozenset({"mostly_cash", "full_halt"})
+
 DRAWDOWN_LEVELS = [
     # (threshold_pct_from_peak, level_name, sizing_multiplier, action_desc)
     (-0.05, "watchful",     0.75, "Reduce new position size to 75%"),
