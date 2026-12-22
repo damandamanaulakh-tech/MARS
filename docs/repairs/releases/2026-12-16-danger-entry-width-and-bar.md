@@ -51,6 +51,21 @@ entry evidence and tightened since had its original stop on record but unread (n
 recorded move). Refuted as design choices and listed below: a corrected entry price and a pyramid add.
 Mutation: 22 of 22 guards caught.
 
+## Second review (21 Dec: two lenses, a skeptic per lens, a critic)
+
+Upheld and fixed, each with a test that fails on the code before it:
+- An owner ticket bought before the stop-move log (9 Dec) whose `OWNER_LEVELS` row was later pushed out
+  of the 8 KB record by two danger tightens read the engine's replaced stop from the fill. The ticket
+  also wrote its stop into the holding's own note ("Custom levels: stop -10% (Rs 90)"), which is never
+  trimmed; that note is now read before the fill's stop (source `owner_ticket_note`).
+- A holding that acted before this build loads with no remembered bar, so a stuck bar the morning after
+  the deploy could act once more on the very bar it already acted on. The bar of that action is already
+  on record (the `DANGER_TIGHTEN` row's decision, and the exit record of a danger half sale of the same
+  trade); it is now read once and kept on the holding. Only a danger half sale counts.
+Refuted: a stale-bar check that ends in an alert ("existing stop already tighter") uses up the
+once-a-day guard - unchanged behaviour, an alert moves no stop and sells nothing.
+Mutation: 28 of 28 guards caught.
+
 ## Known limits
 
 - A holding bought before decision evidence (before 12 Nov) whose stop was already moved before then
@@ -65,7 +80,7 @@ Mutation: 22 of 22 guards caught.
 
 ## Tests
 
-- `trading/tests/test_danger_entry_width_and_bar_2026_12_16.py` (19): the 12% trace never narrows after
+- `trading/tests/test_danger_entry_width_and_bar_2026_12_16.py` (24; 5 from the second review): the 12% trace never narrows after
   the stop passes the buy price; entry-record reading kept; unmoved-stop reading kept; unknown falls
   back; owner ticket width; save/load and older file; same bar sells no second half (journal once a
   day); same bar tightens no second time, a new bar does; a waiting half exit does not mark the bar.

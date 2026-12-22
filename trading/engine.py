@@ -3640,6 +3640,21 @@ class TradingEngine:
                 w = _w(row.get("after"))
                 if w:
                     return w, "owner_ticket"
+        # Review 2 (21 Dec): the OWNER_LEVELS row can be trimmed from the
+        # record (8 KB cap after two danger tightens) for a ticket bought
+        # before the stop-move log (9 Dec). The ticket also wrote its stop
+        # into the holding's own note ("Custom levels: stop -10% (Rs 90)"),
+        # which is never trimmed - read it before the fill's (replaced) stop.
+        import re as _re
+        m = _re.search(r"Custom levels: stop [\u2212-]([0-9]+(?:\.[0-9]+)?)%",
+                       str(getattr(pos, "reasoning", "") or ""))
+        if m:
+            try:
+                w = float(m.group(1)) / 100.0
+            except ValueError:
+                w = 0.0
+            if 0.0 < w < 1.0:
+                return w, "owner_ticket_note"
         try:
             fill = (ev.get("entry") or {}).get("fill") or {}
             fp = float(fill.get("price") or 0.0)
@@ -3667,6 +3682,45 @@ class TradingEngine:
         except (TypeError, ValueError):
             pass
         return 0.0, "unknown"
+
+    def _danger_bar_on_record(self, pos) -> str:
+        """Row S26: the date of the daily bar that last caused a danger action
+        on this holding. Review 2 (21 Dec): a holding that acted before this
+        build has no `danger_bar`, but the bar is on record - the last
+        DANGER_TIGHTEN amendment's decision, and the exit record of a danger
+        half sale of the same trade. Read once and kept on the holding, so a
+        stuck bar does not act a second time across the deploy. Never raises."""
+        kept = str(getattr(pos, "danger_bar", "") or "")
+        if kept:
+            return kept
+        found = ""
+        try:
+            ev = getattr(pos, "trade_evidence", None)
+            ev = ev if isinstance(ev, dict) else {}
+            for row in (ev.get("amendments") or []) if isinstance(ev.get("amendments"), list) else []:
+                if isinstance(row, dict) and row.get("reason") == "DANGER_TIGHTEN":
+                    lb = ((((row.get("details") or {}).get("decision") or {}).get("bar") or {})
+                          .get("last_bar"))
+                    if lb:
+                        found = max(found, str(lb)[:10])
+            tid = ev.get("trade_id")
+            if tid:
+                for t in getattr(self.portfolio, "trades", None) or []:
+                    tev = getattr(t, "trade_evidence", None)
+                    if not (getattr(t, "ticker", None) == pos.ticker and isinstance(tev, dict)
+                            and tev.get("trade_id") == tid):
+                        continue
+                    exit_ = tev.get("exit") or {}
+                    if not (exit_.get("gates") or {}).get("danger"):
+                        continue                     # only a danger half sale
+                    lb = (exit_.get("bar") or {}).get("last_bar")
+                    if lb:
+                        found = max(found, str(lb)[:10])
+        except Exception:                            # noqa: BLE001 - the read is best effort
+            return ""
+        if found:
+            pos.danger_bar = found
+        return found
 
     def _danger_pass(self, prices: dict, history: dict, now: datetime, peer_history=None) -> None:
         """Mode C (alerts, first 7 days) then mode B (auto per-stock defence).
@@ -3819,7 +3873,7 @@ class TradingEngine:
                 "why": danger.describe(reading, auto, leash_pct=leash),
             }
             if (reading.action in ("TIGHTEN", "EXIT_HALF") and bar
-                    and str(getattr(pos, "danger_bar", "") or "") == bar):
+                    and self._danger_bar_on_record(pos) == bar):
                 # Row S26 (EXR-09): this bar already caused an action on this
                 # holding (a stored daily bar that did not advance - the morning
                 # top-up missed it). The same evidence never acts twice. Review

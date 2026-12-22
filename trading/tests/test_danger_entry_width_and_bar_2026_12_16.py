@@ -263,3 +263,100 @@ def test_a_holding_bought_before_evidence_reads_its_stop_before_the_first_record
           "stop_moves": [{"reason": "DANGER_TIGHTEN", "before": {"stop": 88.0, "entry": 100.0},
                           "after": {"stop": 105.6, "entry": 100.0}}]}
     assert TradingEngine._entry_stop_width(_legacy(105.6, ev)) == (pytest.approx(0.12), "first_recorded_move")
+
+
+# ------------------------------------------------------------ review 2 (21 Dec)
+
+def test_a_trimmed_owner_ticket_is_read_from_the_holdings_own_note():
+    """Review 2: two danger tightens can push the OWNER_LEVELS row out of the
+    8 KB record on a ticket bought before the stop-move log. The ticket also
+    wrote 'Custom levels: stop -10% (Rs 90)' into the holding's note, which is
+    never trimmed - that width, not the fill's replaced 5% stop."""
+    ev = {"entry": {"fill": {"price": 100.0, "stop": 95.0}},
+          "amendments": [_amend("DANGER_TIGHTEN", 90.0, 104.0), _amend("DANGER_TIGHTEN", 104.0, 110.0)],
+          "amendments_omitted": 1}
+    pos = _legacy(110.0, ev)
+    pos.reasoning = "OWNER BUY @ 100. Custom levels: stop \u221210% (\u20b990.0), target +25% (\u20b9125.0)."
+    assert TradingEngine._entry_stop_width(pos) == (pytest.approx(0.10), "owner_ticket_note")
+    pos.reasoning = "OWNER BUY @ 100. Custom levels: stop -7.5% (Rs 92.5)."
+    assert TradingEngine._entry_stop_width(pos) == (pytest.approx(0.075), "owner_ticket_note")
+    # a target-only ticket note is not a stop: the fill's stop stands
+    pos.reasoning = "OWNER BUY @ 100. Custom levels: target +25% (\u20b9125.0)."
+    assert TradingEngine._entry_stop_width(pos) == (pytest.approx(0.05), "entry_record")
+    # the kept owner row still wins over the note (it is read first)
+    ev2 = {"entry": {"fill": {"price": 100.0, "stop": 95.0}},
+           "amendments": [_amend("OWNER_LEVELS", 95.0, 85.0, stop_pct=15.0)], "amendments_omitted": 0}
+    pos2 = _legacy(85.0, ev2)
+    pos2.reasoning = "Custom levels: stop \u221210% (\u20b990.0)."
+    assert TradingEngine._entry_stop_width(pos2) == (pytest.approx(0.15), "owner_ticket")
+
+
+def _forget_the_bar(p):
+    """Reload every holding the way a book saved before S26 loads (no danger_bar)."""
+    for t, pos in list(p.positions.items()):
+        d = pos.to_dict()
+        d.pop("danger_bar", None)
+        p.positions[t] = PaperPosition.from_dict(d)
+
+
+def test_a_half_sale_before_the_deploy_does_not_sell_again_on_the_same_bar(tmp_path):
+    """Review 2: a holding that sold half before this build loads with no
+    danger_bar. The bar is on the half sale's exit record - read it, so the
+    stuck bar does not sell a second half (1000 -> 500 -> 250)."""
+    eng, p, prices, hist = _book(tmp_path, n=1)
+    t = next(iter(p.positions))
+    eng._danger_pass(prices, hist, datetime.utcnow())
+    assert p.positions[t].qty == 500 and len(p.trades) == 1
+    _forget_the_bar(p)
+    assert p.positions[t].danger_bar == ""
+    p.danger_acted = {"day": "1999-01-01", "tickers": []}
+    eng._danger_pass(prices, hist, datetime.utcnow())              # the bar did not advance
+    assert p.positions[t].qty == 500 and len(p.trades) == 1, "sold a second half on the same bar"
+    assert p.positions[t].danger_bar == str(next(iter(hist.values())).index[-1].date())
+    # a new bar still acts
+    p.danger_acted = {"day": "1998-01-01", "tickers": []}
+    eng._danger_pass(prices, _next_bar(hist), datetime.utcnow())
+    assert p.positions[t].qty == 250
+
+
+def test_a_tighten_before_the_deploy_does_not_tighten_again_on_the_same_bar(tmp_path, monkeypatch):
+    """Review 2: the bar of a pre-deploy tighten is on its DANGER_TIGHTEN record."""
+    _one_fire(monkeypatch)
+    eng, p, t, pos, hist = _single(tmp_path, width=0.05, stop=95.0)
+    eng._danger_pass({t: 120.0}, hist, datetime.utcnow())
+    first = p.positions[t].stop_price
+    assert first == pytest.approx(120.0 * 0.95)
+    _forget_the_bar(p)
+    p.danger_acted = {"day": "1999-01-01", "tickers": []}
+    eng._danger_pass({t: 130.0}, hist, datetime.utcnow())          # higher price, same bar
+    assert p.positions[t].stop_price == first, "tightened a second time on the same bar"
+    p.danger_acted = {"day": "1998-01-01", "tickers": []}
+    eng._danger_pass({t: 130.0}, _next_bar(hist), datetime.utcnow())
+    assert p.positions[t].stop_price == pytest.approx(130.0 * 0.95)
+
+
+def test_a_non_danger_partial_sale_does_not_count_as_the_bar(tmp_path):
+    """Only a danger half sale names the bar: an exit record without the
+    danger gate (another kind of partial sale) leaves the bar unknown."""
+    eng, p, prices, hist = _book(tmp_path, n=1)
+    t = next(iter(p.positions))
+    eng._danger_pass(prices, hist, datetime.utcnow())
+    tr = p.trades[-1]
+    tr.trade_evidence["exit"]["gates"].pop("danger", None)
+    _forget_the_bar(p)
+    assert eng._danger_bar_on_record(p.positions[t]) == ""
+
+
+def test_the_tightened_bar_is_kept_even_after_its_record_is_trimmed(tmp_path, monkeypatch):
+    """The bar is kept on the holding itself, so it holds even when the
+    DANGER_TIGHTEN row later leaves the 8 KB record."""
+    _one_fire(monkeypatch)
+    eng, p, t, pos, hist = _single(tmp_path, width=0.05, stop=95.0)
+    eng._danger_pass({t: 120.0}, hist, datetime.utcnow())
+    first = p.positions[t].stop_price
+    ev = p.positions[t].trade_evidence
+    ev["amendments"] = [r for r in ev.get("amendments", []) if r.get("reason") != "DANGER_TIGHTEN"]
+    ev["amendments_omitted"] = int(ev.get("amendments_omitted") or 0) + 1
+    p.danger_acted = {"day": "1999-01-01", "tickers": []}
+    eng._danger_pass({t: 130.0}, hist, datetime.utcnow())
+    assert p.positions[t].stop_price == first, "tightened again once the record was trimmed"
