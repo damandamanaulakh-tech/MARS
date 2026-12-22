@@ -6378,7 +6378,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "trading/tests/test_stop_reset_2026_12_22.py (16), web/tests/test_stop_reset_job_2026_12_22.py (20); mutation 75 of 75; one independent review on the built code (9 findings, all fixed), after a design review.",
+    "test_result": "trading/tests/test_stop_reset_2026_12_22.py (19), web/tests/test_stop_reset_job_2026_12_22.py (20); mutation 85 of 85; two independent reviews on the built code (9 + 6 findings, all fixed or stated), after a design review.",
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""

@@ -194,6 +194,56 @@ def test_an_alert_the_fixed_code_wrote_since_22_dec_decides_the_replay():
     assert sr.plan(_pos(), OLD + [_a(11, 119.0, 5.0)], 0.12, "entry_record")["new_stop"] == 105.6
 
 
+def _old_holding(first_reason="DANGER_TIGHTEN", first_after=96.8, first_day=4, **kw):
+    """Bought before entry records: no fill on file, the first recorded move
+    carries the stop before it."""
+    pos = _pos(**kw)
+    pos.trade_evidence = {"schema": 1, "trade_id": "t", "amendments_omitted": 0,
+                          "entry": {"status": "unavailable"},
+                          "amendments": [dict(_move(first_day, first_reason, 88.0, first_after), id="a1")]}
+    return pos
+
+
+def test_a_holding_bought_before_entry_records_is_reset_when_the_journal_confirms_its_width():
+    """Second review (critic): everything bought before 12 Nov was listed
+    'entry width not on record', although the live danger code reads the width
+    off the stop before the first recorded move and uses it. That width IS the
+    entry width when no tighten came before that move - the journal settles it."""
+    # the first recorded move is the first tighten line itself
+    assert sr.plan(_old_holding(), OLD, 0.12, "first_recorded_move")["new_stop"] == 105.6
+    # the first recorded move is an earlier target re-mark: every tighten came after it
+    remark = _old_holding(first_reason="VALUATION_REMARK", first_after=88.0, first_day=2)
+    assert sr.plan(remark, OLD, 0.12, "first_recorded_move")["new_stop"] == 105.6
+    # NOT confirmed: a tighten line older than the first recorded move (tightened before records began)
+    late = _old_holding(first_reason="VALUATION_REMARK", first_after=88.0, first_day=6)
+    assert sr.plan(late, OLD, 0.12, "first_recorded_move")["reason"] == "entry_width_not_on_record"
+    # NOT confirmed: the first recorded move is a tighten that is not the journal's first line
+    other = _old_holding(first_after=114.0)
+    assert sr.plan(other, OLD, 0.12, "first_recorded_move")["reason"] == "entry_width_not_on_record"
+    # NOT confirmed: rows were dropped from the record, the buy price changed since, or no record at all
+    cut = _old_holding()
+    cut.trade_evidence["amendments_omitted"] = 2
+    assert sr.plan(cut, OLD, 0.12, "first_recorded_move")["reason"] == "entry_width_not_on_record"
+    moved = _old_holding()
+    moved.trade_evidence["amendments"][0]["before"]["entry"] = 98.0
+    assert sr.plan(moved, OLD, 0.12, "first_recorded_move")["reason"] == "entry_width_not_on_record"
+    bare = _old_holding()
+    bare.trade_evidence = {}
+    assert sr.plan(bare, OLD, 0.12, "first_recorded_move")["reason"] == "entry_width_not_on_record"
+    # with the full record trimmed, the stop log (when complete) is the witness, as in the engine
+    log = _old_holding()
+    log.trade_evidence["amendments_omitted"] = 1
+    log.trade_evidence["stop_moves"] = [_move(4, "DANGER_TIGHTEN", 88.0, 96.8), _move(9, "DANGER_TIGHTEN", 96.8, 114.0)]
+    assert sr.plan(log, OLD, 0.12, "first_recorded_move")["new_stop"] == 105.6
+
+
+def test_a_ticket_holding_whose_own_log_shows_a_tighten_the_journal_lacks_is_listed():
+    owner = _pos(reasoning="OWNER BUY. Custom levels: stop -12% (Rs 88)")
+    owner.trade_evidence["stop_moves"] = [_move(9, "DANGER_TIGHTEN", 96.8, 114.0)]
+    out = sr.plan(owner, [], 0.12, "owner_ticket_note")
+    assert (out["status"], out["reason"]) == ("listed", "a_tighten_line_is_missing")
+
+
 def test_an_alert_whose_rounded_leash_is_the_entry_width_is_replayed_with_the_width():
     # width 12.34565%: a fixed-code alert line says 12.35
     w = (100000.0 - 87654.35) / 100000.0

@@ -31,8 +31,10 @@ twice" (old lines carry no bar; the full fixed code would have skipped a
 repeat and may have acted later that day at another price, so its stop could
 sit a little above or below the replay) and an alert line that never reached
 the journal (the replay may then sit lower than the fixed code would have).
-A missing tighten line is caught by the chain check wherever it could change
-the replay.
+A missing tighten line is caught wherever it could change the replay, with
+one exception said in the record: a lost line between two stops already above
+the buy price, from before the holding's stop log began (9 Dec), on which the
+category floor was different from its neighbours'.
 """
 from __future__ import annotations
 
@@ -47,6 +49,9 @@ ALREADY_TIGHTER = "(existing stop already tighter)"
 ACTIONS = (TIGHTEN, ALERT)
 #: entry-width sources that are a record of the entry itself (engine._entry_stop_width).
 TRUSTED_WIDTH_SOURCES = ("entry", "entry_record", "owner_ticket", "owner_ticket_note")
+#: the stop before the holding's first recorded move: trusted only when the
+#: journal shows no tighten before that move (_first_move_is_before_any_tighten)
+FIRST_MOVE = "first_recorded_move"
 PAISA = 0.011                 # two prices equal to the paisa
 MIN_CHANGE = 0.05             # a reset smaller than 5 paise is not written
 WIDTH_EPS = 0.0001            # two widths equal to 0.01 of a percent
@@ -122,6 +127,40 @@ def _narrower(price: float, new_stop: float, width: float) -> bool:
     return (1.0 - new_stop / price) < width - (WIDTH_EPS + 0.006 / price)
 
 
+def _rows(position, key: str) -> list:
+    ev = getattr(position, "trade_evidence", None)
+    rows = ev.get(key) if isinstance(ev, dict) else None
+    return rows if isinstance(rows, list) else []
+
+
+def _first_move_is_before_any_tighten(position, first_tighten: dict, entry: float) -> bool:
+    """A holding bought before entry records (12 Nov) has no fill on file; the
+    engine then reads the width off the stop BEFORE its first recorded move
+    (source "first_recorded_move") - the entry stop only if no tighten came
+    earlier. The journal settles it: that first recorded move is the holding's
+    first tighten line itself, or it is older than every tighten line. Same
+    order of lists as engine._entry_stop_width (the full record first)."""
+    ev = getattr(position, "trade_evidence", None)
+    if not isinstance(ev, dict):
+        return False
+    for key, omitted in (("amendments", "amendments_omitted"), ("stop_moves", "stop_moves_omitted")):
+        rows = [r for r in _rows(position, key) if isinstance(r, dict)]
+        if not rows or ev.get(omitted):
+            continue
+        first = rows[0]
+        before = first.get("before") if isinstance(first.get("before"), dict) else {}
+        after = first.get("after") if isinstance(first.get("after"), dict) else {}
+        then_entry = _num(before.get("entry"))
+        if then_entry is None or abs(then_entry - entry) > PAISA:
+            return False                    # the buy price was changed since
+        if first.get("reason") == TIGHTEN:
+            moved_to, line_stop = _num(after.get("stop")), _num(first_tighten.get("new_stop"))
+            return moved_to is not None and line_stop is not None and abs(moved_to - line_stop) <= PAISA
+        at, line_at = _utc(first.get("at")), _utc(first_tighten.get("ts"))
+        return at is not None and line_at is not None and line_at > at
+    return False
+
+
 def _listed(position, reason: str, **extra) -> dict:
     return {"status": "listed", "ticker": getattr(position, "ticker", ""), "reason": reason, **extra}
 
@@ -137,6 +176,9 @@ def plan(position, lines, width: float, width_source: str) -> dict:
     own = lines_for(position, lines)
     tightens = [r for r in own if r.get("action") == TIGHTEN]
     if not tightens:
+        if any(isinstance(m, dict) and m.get("reason") == TIGHTEN for m in _rows(position, "stop_moves")):
+            # its own log shows a danger tighten the journal read did not return
+            return _listed(position, "a_tighten_line_is_missing")
         note = str(getattr(position, "reasoning", "") or "")
         if "Custom levels:" in note:
             return {"status": "skip", "ticker": ticker, "reason": "owner_levels"}
@@ -157,7 +199,9 @@ def plan(position, lines, width: float, width_source: str) -> dict:
     if booked is not None and abs(booked - entry) > PAISA:
         return _listed(position, "buy_price_changed_since_entry")
     w = _num(width)
-    if w is None or not 0.0 < w < 1.0 or str(width_source or "") not in TRUSTED_WIDTH_SOURCES:
+    trusted = str(width_source or "") in TRUSTED_WIDTH_SOURCES or (
+        str(width_source or "") == FIRST_MOVE and _first_move_is_before_any_tighten(position, tightens[0], entry))
+    if w is None or not 0.0 < w < 1.0 or not trusted:
         return _listed(position, "entry_width_not_on_record", width_source=str(width_source or ""))
     entry_stop = round(entry * (1.0 - w), 2)
     # A width read from the owner's ticket NOTE is the percent as typed; the
@@ -197,8 +241,7 @@ def plan(position, lines, width: float, width_source: str) -> dict:
     # agree with the journal: every danger tighten in it has its journal line,
     # and nothing else moved the stop once the tightening began.
     first_at = _utc(tightens[0].get("ts"))
-    moves = ev.get("stop_moves") if isinstance(ev, dict) else None
-    for move in (moves if isinstance(moves, list) else ()):
+    for move in _rows(position, "stop_moves"):
         if not isinstance(move, dict):
             continue
         before = _num((move.get("before") or {}).get("stop")) if isinstance(move.get("before"), dict) else None
