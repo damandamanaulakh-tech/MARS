@@ -14,6 +14,17 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **22 DEC 21:16 IST (read first; supersedes the 15:03 bullet below for "what is live"). MAIN = `1271351` = S27
+  part 1 (PR #267, EXR-12 cash dividends), LIVE 21:16 IST 22 Dec** (`/healthz build_commit`, save 21:16:15 IST,
+  write_error None, pending 0). Queue after it, one PR at a time: S44 -> S40+S41 -> S30 -> S31 -> S39 -> S46 ->
+  S53. **S44 had NO independent review until 22 Dec** (I had told the owner every row had three): two rounds
+  since (9 + 3 upheld findings, all fixed or stated; mutation 39 of 39). Its fix: `state.UNIVERSE_UNSAVED` marks
+  a scan list the database did not take (Settings edit or weekly rebuild); only then does a Settings save with an
+  unchanged box write the list. **S53 design review done** (25 findings, 23 upheld): the design was reworked -
+  scratchpad `s53_design.md` section "v2 DIRECTION" (prove by reproduction; fixed leash = max(the tighten's own
+  recorded leash, entry width); never raise a stop; one strict time-bounded journal read) + `s53_design_review.md`.
+  Not built. `S25_LIVE_AT` = 2026-12-22T09:32:00Z. The owner's 5-hour usage limit stopped the session twice on
+  22 Dec (12:35 and ~16:00 IST): keep review workflows to 2-3 agents and resume with `resumeFromRunId`.
 - **22 DEC 15:03 IST (read first; supersedes the 12:04 bullet below for "what is live"). MAIN = `b17221d` = S25+S26
   (PR #266, EXR-08 / XR-060B / EXR-09), LIVE 15:03 IST 22 Dec** (`/healthz build_commit`, first save by the new
   process 15:02:53 IST = 09:32:53 UTC, write_error None, pending 0). Merged 15:01:40 IST right after the 15:00
