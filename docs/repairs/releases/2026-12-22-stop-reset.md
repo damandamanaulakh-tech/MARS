@@ -236,5 +236,5 @@ real push and the Trade check words; the archive's time bound; (fourth review) c
 the real job in both orders; every name readable in the journal download with 17 resets and 18 listed;
 (fifth review) the Reports download: absent before the reset, all 35 rows after it with the journal line
 gone, served only to a signed-in owner.
-Mutation check: 105 of 105 guards caught. Whole queue (S30 to S53) full suite: 5,392 passed on the fourth
-review's code (23 Dec); the run on the fifth review's code is on the backlog row.
+Mutation check: 105 of 105 guards caught. Whole queue (S31 to S53) full suite: 5,393 passed on the fifth
+review's code (23 Dec).
