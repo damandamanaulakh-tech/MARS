@@ -63,7 +63,11 @@ Upheld and fixed, each with a test that fails on the code before it:
   on record (the `DANGER_TIGHTEN` row's decision, and the exit record of a danger half sale of the same
   trade); it is now read once and kept on the holding. Only a danger half sale counts.
 Refuted: a stale-bar check that ends in an alert ("existing stop already tighter") uses up the
-once-a-day guard - unchanged behaviour, an alert moves no stop and sells nothing.
+once-a-day guard - unchanged behaviour, an alert moves no stop and sells nothing; and a stop-move log
+that began after the first moves gives a lower-bound width labelled "first_recorded_move" - the leash
+is never narrower than the decided fallback (the label is the only thing that is off).
+Critic (listed under Known limits, not changed): a stop the old code already narrowed before this
+deploy stays where it is.
 Mutation: 28 of 28 guards caught.
 
 ## Known limits
@@ -75,6 +79,13 @@ Mutation: 28 of 28 guards caught.
 - The same-bar memory reads the last bar of the history the exit pass loads. A bar the store holds
   for today (an intraday partial, only on the Yahoo last-resort path) counts as a new bar, and the
   finished bar of that date the next day counts as the same bar.
+- A stop the OLD code already narrowed before this deploy (a second tighten that read the width off
+  the moved stop) stays where it is: the danger layer never moves a stop down, so the fixed pass
+  journals "existing stop already tighter" with the entry-width leash beside it, and that holding can
+  still sell at the narrower stop. Putting such stops back to the entry width would lower a stop the
+  danger layer set, which its "never loosened" rule forbids - an owner decision, not part of this row.
+  The affected holdings can be told from the record (each DANGER_TIGHTEN carries its leash and the
+  stops before and after).
 - The kept width is the width accepted at the buy. An owner price correction of an open holding
   (/trades/correct) or a pyramid add (off by default) re-prices the entry but not the kept width.
 
