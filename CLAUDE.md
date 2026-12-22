@@ -14,6 +14,37 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **22 DEC 12:04 IST (read first; supersedes the 16 Dec bullet for "what is live"). MAIN = `c4ed90c` = S10 part 1b,
+  LIVE 12:03:52 IST (`/healthz build_commit`, save 12:03:24, write_error None, pending 0, `drawdown_deep_steps`
+  false).** Shipped 16-22 Dec on the owner's words, each after all 12 checks + clean health: OWN-EXIT5 #262 (one-time
+  sale of holdings up 5%+), S23 #263 (pre-open kill-switch latch on a split day), S10 part 1 #264 (owner 16-21 Dec:
+  the daily -2% rule OFF - a losing day sells nothing and stops no buy; `daily_kill_switch` false), S10 part 1b #265
+  (owner 21 Dec "Hold both steps off" + "Keep the -10% step" + "Keep as is for now": the drawdown ladder's -15% and
+  -20% SELL steps held off, the -10% half-sale stays, buys still stop from -8%; Den switch "Drawdown -15/-20% Sell
+  Steps On"). **OWNER 22 DEC: "do not wait for 3:30 or market off hours, proceed for pending" - merges may now
+  happen in market hours; still read /healthz first and merge right after a 30-minute exit check has saved (not
+  across :00/:30, 14:30-15:00 or 15:25).** The owner also wants FEW questions ("How many times only one questions
+  needs to answer"): decide what can be decided, ask only what is truly theirs.
+  **QUEUE (owner's ship order, every row built, reviewed 2-3 times, mutation-checked, the whole stack 5,330 passed
+  together 22 Dec): S25+S26 (danger layer keeps the entry stop width and the bar it acted on) -> S27 part 1 (cash
+  dividends credited on the ex-date) -> S44 (Settings/Den say saved only when stored) -> S40+S41 (Ocean health check;
+  owner "Buy and record why") -> S30 (scan fetch limit 10 min, top-up 25 min; exit check waits 810 s) -> S31 (missed
+  14:30 rotation catches up until 15:00) -> S39 (future-dated damage reading not fresh) -> S46 (Settings save checks
+  first) -> S53 (NEW row, owner 22 Dec "Add a reset row": one-time reset of stops the OLD danger code narrowed below
+  the entry width; mapped, not built; show the change list first).** One PR at a time on
+  `claude/youthful-planck-uwbt6o` (the only pushable branch): after each squash merge, rebase the next row onto
+  main (`git rebase --onto origin/main <old parent tip> <branch>`; the generated backlog.csv conflicts - keep ours,
+  run `--sync`), add the previous row's deploy record, force-with-lease push, open a draft PR, subscribe. The stack
+  lives in the session scratchpad (worktrees s25, s27, s44, s40, s30, s31, s39, s46); if the container is gone,
+  the unmerged rows are LOST except what a PR carries - rebuild from the release records in this branch's PRs.
+  Parked by the owner: S52 (book size trim), the loss review. NSE 2027 holiday list still absent (22 Dec).
+  **LESSONS 16-22 Dec:** (1) a mutation run is void if the baseline has a failing test - every mutation then reads
+  "caught"; run the tests green first. (2) pandas' clock (`pd.Timestamp.today()`) is NOT frozen by freezegun -
+  date fixtures by `date.today()`. (3) a stub that takes no kwargs, or an assertion inside a stub the route wraps
+  in try/except, passes for the wrong reason - assert outside. (4) a test that overwrites the value its fixture
+  restores leaks state into later tests (found only by a whole-stack run). (5) after a rebase of a stacked queue,
+  re-run the whole stack once: two rows can each pass alone and fail together. (6) review rounds kept finding real
+  cases on round 2-3 for S25/S30; S10 part 1b needed seven.
 - **16 DEC 02:53 IST (read first; supersedes the 7-8 Dec bullets for "what is live"). MAIN = `eaa8f37` = S22, LIVE
   02:53 IST (`/healthz build_commit`, save confirmed 02:53:09, write_error None, pending 0, book_doc 13.44 MiB of 16).**
   Shipped 8-16 Dec, each on the owner's word after all 12 checks + clean health: X2 #251, X8 #252, S5 #253, S12 #254,
