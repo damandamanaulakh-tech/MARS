@@ -53,6 +53,12 @@ valuation context's sentiment gauge reads the damage store with no date check.
 
 ## Tests
 
+- Whole-queue suite (22 Dec): the strategy-batch Ocean test froze its clock on 26 Nov while the shared
+  Ocean fixture (`trading/tests/test_ocean_guard.py`) dated its price history by pandas' own clock, which
+  the freeze does not control - so the damage reading was dated 22 Dec, after the frozen today, and this
+  row correctly refused it. The fixture now dates its frames by `date.today()` (the clock a test's freeze
+  controls; the same date without a freeze). No application code changed.
+
 `trading/tests/test_damage_future_date_2026_12_21.py`: a reading dated after today is not fresh; every
 freshness case (fresh, the 5-day edge, stale, future, unreadable, empty); no reading is missing; an India-dated
 reading is not refused while the UTC date is a day behind; Ocean R2 refuses a future reading with its own
