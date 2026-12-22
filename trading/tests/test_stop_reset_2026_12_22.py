@@ -125,6 +125,72 @@ def test_an_already_tighter_alert_counts_in_the_replay_and_an_alert_week_line_do
     assert sr.plan(_pos(), bad, 0.12, "entry_record")["reason"] == "alert_line_unreadable"
 
 
+def test_a_missing_middle_tighten_is_caught_by_the_chain_of_leashes():
+    """First review: T1 104 (12%) -> 91.52; T2 108 with the width read off the
+    moved stop (8.48%) -> 98.84; T3 105 at the 5% floor -> 99.75. Without T2
+    the two lines left still rise and end on today's stop, and the replay
+    would land at 92.40 instead of 95.04 (108 x 0.88)."""
+    t1, t2, t3 = _t(3, 104.0, 12.0, 91.52), _t(6, 108.0, 8.48, 98.84), _t(9, 105.0, 5.0, 99.75)
+    pos = _pos(stop_price=99.75)
+    assert sr.plan(pos, [t1, t2, t3], 0.12, "entry_record")["new_stop"] == 95.04
+    out = sr.plan(pos, [t1, t3], 0.12, "entry_record")
+    assert (out["status"], out["reason"]) == ("listed", "a_tighten_line_is_missing")
+    # a missing line that cannot change the replay (both stops above the buy
+    # price: the later, higher price decides either way) is not a fault
+    high = [_t(4, 110.0, 12.0, 96.8), _t(9, 120.0, 5.0, 114.0), _t(12, 130.0, 5.0, 123.5)]
+    full = sr.plan(_pos(stop_price=123.5), high, 0.12, "entry_record")
+    part = sr.plan(_pos(stop_price=123.5), [high[0], high[2]], 0.12, "entry_record")
+    assert full["new_stop"] == part["new_stop"] == 114.4
+
+
+def _move(day, reason, before, after):
+    return {"at": (BUY + timedelta(days=day)).isoformat() + "+00:00", "reason": reason,
+            "before": {"stop": before, "entry": 100.0}, "after": {"stop": after, "entry": 100.0}}
+
+
+def test_the_holdings_own_stop_log_must_agree_with_the_journal():
+    """First review: the stop-move log on the holding (since 9 Dec) is a
+    second witness. A tighten in it with no journal line = a line is missing;
+    any other writer of the stop after the tightening began = not replayed."""
+    high = [_t(4, 110.0, 12.0, 96.8), _t(9, 120.0, 5.0, 114.0), _t(12, 130.0, 5.0, 123.5)]
+    pos = _pos(stop_price=123.5)
+    pos.trade_evidence["stop_moves"] = [_move(9, "DANGER_TIGHTEN", 96.8, 114.0),
+                                        _move(12, "DANGER_TIGHTEN", 114.0, 123.5)]
+    assert sr.plan(pos, high, 0.12, "entry_record")["new_stop"] == 114.4
+    out = sr.plan(pos, [high[0], high[2]], 0.12, "entry_record")           # the chain alone cannot see this gap
+    assert (out["status"], out["reason"]) == ("listed", "a_tighten_line_is_missing")
+    # something else moved the stop after the first tighten
+    pos = _pos()
+    pos.trade_evidence["stop_moves"] = [_move(6, "RETAG_EXITS", 96.8, 95.0)]
+    assert sr.plan(pos, OLD, 0.12, "entry_record")["reason"] == "stop_moved_by_something_else"
+    pos.trade_evidence["stop_moves"] = [dict(_move(6, "RETAG_EXITS", 96.8, 95.0), at="not a time")]
+    assert sr.plan(pos, OLD, 0.12, "entry_record")["reason"] == "stop_moved_by_something_else"
+    # the owner's ticket stop at the buy, and a target-only change later, are not stop moves of that kind
+    pos.trade_evidence["stop_moves"] = [_move(0, "OWNER_LEVELS", 95.0, 88.0),
+                                        _move(7, "VALUATION_REMARK", 96.8, 96.8), "damaged row"]
+    assert sr.plan(pos, OLD, 0.12, "entry_record")["status"] == "reset"
+
+
+def test_an_alert_the_fixed_code_wrote_since_22_dec_decides_the_replay():
+    """Critic: this is the COMMON alert, not a corner. Since the fix a tripwire
+    on a narrowed holding computes price x (1 - entry width), finds the narrow
+    stop already above it and writes an alert - at 125: 125 x 0.88 = 110.00."""
+    assert sr.plan(_pos(), OLD + [_a(15, 125.0, 12.0)], 0.12, "entry_record")["new_stop"] == 110.0
+    assert sr.plan(_pos(), OLD + [_a(15, 121.0, 12.0), _a(16, 129.0, 12.0)], 0.12, "entry_record")["new_stop"] == 113.52
+    # an alert of the OLD code (its 5% leash, a price it could not tighten at) never raises the replay
+    assert sr.plan(_pos(), OLD + [_a(11, 119.0, 5.0)], 0.12, "entry_record")["new_stop"] == 105.6
+
+
+def test_an_alert_whose_rounded_leash_is_the_entry_width_is_replayed_with_the_width():
+    # width 12.34565%: a fixed-code alert line says 12.35
+    w = (100000.0 - 87654.35) / 100000.0
+    pos = _pos(entry_price=100000.0, stop_price=118750.0)
+    pos.trade_evidence["entry"]["fill"] = {"price": 100000.0, "stop": 87654.35}
+    lines = [_t(4, 120000.0, 12.35, round(120000.0 * (1 - w), 2)), _t(9, 125000.0, 5.0, 118750.0),
+             _a(12, 131000.0, 12.35)]
+    assert sr.plan(pos, lines, w, "entry_record")["new_stop"] == round(131000.0 * (1 - w), 2) == 114827.2
+
+
 def test_only_the_holdings_own_lines_since_its_buy_are_read_once_each():
     earlier = _t(-20, 150.0, 5.0, 142.5)                     # an earlier holding of the same stock
     other = _t(5, 500.0, 5.0, 475.0, ticker="BBB.NS")

@@ -6374,11 +6374,11 @@
     "owner_note": "Shown to the owner as a change list before it ships (standing rule).",
     "current_evidence": "docs/repairs/releases/2026-12-22-stop-reset.md",
     "related_id": "EXR-08, XR-060B",
-    "acceptance": "A holding whose danger lines reproduce its stop and whose later tighten was narrower than its entry width gets stop = price x (1 - entry width) of that tighten (never above its stop, never below its entry stop); every other tightened holding is listed with a reason or left as unaffected; the step runs once, on a book loaded from the database, and changes nothing when the journal cannot be read.",
+    "acceptance": "A holding whose danger lines reproduce its stop (chain and own stop log agreeing) and whose later tighten was narrower than its entry width gets stop = price x (1 - entry width) of the deciding tighten or alert (never above its stop, never below its entry stop); every other tightened holding is listed with a reason or left as unaffected; the step runs once, on a book loaded from the database, and changes nothing when the journal cannot be read. After the deploy /healthz stop_reset reads state done with its counts.",
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "trading/tests/test_stop_reset_2026_12_22.py (12), web/tests/test_stop_reset_job_2026_12_22.py (17); mutation 60 of 60.",
+    "test_result": "trading/tests/test_stop_reset_2026_12_22.py (16), web/tests/test_stop_reset_job_2026_12_22.py (20); mutation 75 of 75; one independent review on the built code (9 findings, all fixed), after a design review.",
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""

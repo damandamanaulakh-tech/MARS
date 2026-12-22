@@ -27,9 +27,12 @@ danger journal lines. It writes nothing. The rule:
     cannot cause a sale.
 
 Not replayed (said in the release record): row S26's "same bar never acts
-twice" (old lines carry no bar; ignoring it leaves a stop tighter, never
-looser, than the full fixed code) and an alert line that never reached the
-journal (the replay may then sit lower than the fixed code would have).
+twice" (old lines carry no bar; the full fixed code would have skipped a
+repeat and may have acted later that day at another price, so its stop could
+sit a little above or below the replay) and an alert line that never reached
+the journal (the replay may then sit lower than the fixed code would have).
+A missing tighten line is caught by the chain check wherever it could change
+the replay.
 """
 from __future__ import annotations
 
@@ -172,10 +175,38 @@ def plan(position, lines, width: float, width_source: str) -> dict:
             return _listed(position, "entry_width_disagrees_with_first_tighten")
         if prev is not None and not new_stop > prev:
             return _listed(position, "tighten_lines_out_of_order")
+        if prev is not None and _narrower(price, new_stop, (entry - prev) / entry):
+            # THE CHAIN (review 1): both the old and the fixed code never used
+            # a leash narrower than the width between the buy price and the
+            # stop the holding had at that moment. A narrower one means a
+            # tighten between this line and the one before is missing from
+            # what was read - and its price may be the one the replay needs.
+            # (A stop at or above the buy price gives a width of 0 or less:
+            # no leash is narrower than that.)
+            return _listed(position, "a_tighten_line_is_missing")
         prev = new_stop
     if abs(prev - stop_now) > PAISA:
         return _listed(position, "record_does_not_reproduce_the_stop",
                        recorded=round(prev, 2), stop=round(stop_now, 2))
+    # The holding's OWN log of stop moves (kept since 9 Dec, newest rows) must
+    # agree with the journal: every danger tighten in it has its journal line,
+    # and nothing else moved the stop once the tightening began.
+    first_at = _utc(tightens[0].get("ts"))
+    moves = ev.get("stop_moves") if isinstance(ev, dict) else None
+    for move in (moves if isinstance(moves, list) else ()):
+        if not isinstance(move, dict):
+            continue
+        before = _num((move.get("before") or {}).get("stop")) if isinstance(move.get("before"), dict) else None
+        after = _num((move.get("after") or {}).get("stop")) if isinstance(move.get("after"), dict) else None
+        if before is None or after is None or abs(after - before) <= PAISA:
+            continue                        # a target-only change
+        if move.get("reason") == TIGHTEN:
+            if not any(abs(after - float(row["new_stop"])) <= PAISA for row in tightens):
+                return _listed(position, "a_tighten_line_is_missing")
+        else:
+            at = _utc(move.get("at"))
+            if at is None or first_at is None or at >= first_at:
+                return _listed(position, "stop_moved_by_something_else")
 
     # 2. replay with the fixed leash
     fixed = entry_stop
@@ -192,7 +223,10 @@ def plan(position, lines, width: float, width_source: str) -> dict:
             pct = _num(row.get("leash_pct"))
             if not price or price <= 0 or pct is None or not 0.0 < pct < 100.0:
                 return _listed(position, "alert_line_unreadable")
-            step = round(price * (1.0 - max(pct / 100.0, w)), 2)
+            # the line's leash is rounded to 0.01 of a percent: one that IS
+            # the entry width (a fixed-code line) is replayed with the width
+            leash = w if pct / 100.0 <= w + 0.00006 else pct / 100.0
+            step = round(price * (1.0 - leash), 2)
         fixed = max(fixed, step)
     if not math.isfinite(fixed) or fixed <= 0:
         return _listed(position, "replay_not_a_price")

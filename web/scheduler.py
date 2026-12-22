@@ -1926,7 +1926,7 @@ def stop_reset_job(attempt: int = 1) -> dict:
     journal since the oldest tightened holding was bought is read STRICTLY
     (memory, overflow file, archive) off every lock; a read that fails means
     "not read" and the job tries again in 15 minutes (8 tries), at 16:05 IST
-    on a trading day and at the next start-up. The changes and the "done"
+    on weekdays and at the next start-up. The changes and the "done"
     mark live on the book and are saved together. No stop is raised, so the
     step cannot cause a sale."""
     from datetime import datetime as _dt
@@ -1954,12 +1954,12 @@ def stop_reset_job(attempt: int = 1) -> dict:
     if not getattr(p, "_durable_book_loaded", False) or db.recovered_pending():
         return again("book_not_durable")
     lines = []
+    ram = list(p.decision_journal or [])
     bought = [sr.entered_at(pos) for pos in list(p.positions.values()) if sr.is_candidate(pos)]
     if bought:
         # the day before the oldest buy, as bare text: every time stamp on a
         # journal line starts with its UTC date; the rule cuts exactly
         since = "" if any(t is None for t in bought) else (min(bought) - _td(days=1)).date().isoformat()
-        ram = list(p.decision_journal or [])
         try:
             spill = _journal_spill_lines(p)
             archived = db.find_journal_archive_lines(sr.ACTIONS, since=since)
@@ -1971,12 +1971,23 @@ def stop_reset_job(attempt: int = 1) -> dict:
             with holding_mode_lock(timeout=MODE_LOCK_WAIT_S), _CA_LOCK:
                 if (getattr(p, "owner_orders", None) or {}).get(sr.ORDER_ID):
                     return {"status": "done_before"}
-                # lines written since the first read (a tighten during it) are
-                # still in memory: the rule drops the copies
-                out = stop_reset_apply.apply(p, lines + list(p.decision_journal or []), _dt.utcnow())
-                saved = bool(p.save())
+                # Lines written since the first read (a tighten during it) are
+                # read again from memory; the rule drops the copies. Review 1:
+                # that is only complete while the newest line of the FIRST read
+                # is still in memory - a save that moved it out may have moved
+                # a newer danger line out with it, into an archive read before
+                # the line existed. Then nothing is judged: tried again.
+                now_ram = list(p.decision_journal or [])
+                if ram and not any(row is ram[-1] for row in now_ram):
+                    moved = True
+                else:
+                    moved = False
+                    out = stop_reset_apply.apply(p, lines + now_ram, _dt.utcnow())
+                    saved = bool(p.save())
     except ModeBusy:
         return again("busy")
+    if moved:
+        return again("journal_moved")
     log.info("row S53 stop reset: %d reset, %d listed, %d unchanged%s", len(out["reset"]),
              len(out["listed"]), out["unaffected"], "" if saved else " (book save not confirmed yet)")
     return {"status": "done" if saved else "done_save_pending", **out}

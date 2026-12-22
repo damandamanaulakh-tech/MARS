@@ -210,8 +210,12 @@ def push_journal_events() -> int:
             icon, label = "🛑", f"SELL ({e['exit_reason']})"
         elif label == "SELL" and e.get("exit_reason") == "OWNER_EXIT_5PCT":
             icon, label = "💰", "SELL (your one-time +5% order)"
-        extra = e.get("reason") or e.get("why") or ""
-        lines.append(f"{icon} {label} {tic} {str(extra)[:60]}".strip())
+        extra, cut = e.get("reason") or e.get("why") or "", 60
+        if label == "STOP_RESET":
+            # row S53: the reset's own short text (counts, then what moved);
+            # the 60-character cut would stop before the first holding
+            label, extra, cut = "Stop reset (one time):", e.get("phone") or extra, 300
+        lines.append(f"{icon} {label} {tic} {str(extra)[:cut]}".strip())
     if len(fresh) > 12:
         lines.append(f"…and {len(fresh) - 12} more (see journal)")
 

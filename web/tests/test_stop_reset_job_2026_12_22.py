@@ -193,7 +193,7 @@ def test_a_book_with_no_tightened_holding_is_stamped_without_reading_the_archive
     assert book.owner_orders[sr.ORDER_ID]["state"] == "done"
 
 
-@pytest.mark.parametrize("case", ["journal_unread", "no_database", "book_not_durable", "busy"])
+@pytest.mark.parametrize("case", ["journal_unread", "no_database", "book_not_durable", "recovery_pending", "busy"])
 def test_a_run_that_cannot_prove_its_inputs_changes_nothing_and_tries_again(tmp_path, monkeypatch, case):
     import trading.modes as modes
     a = _pos()
@@ -203,6 +203,8 @@ def test_a_run_that_cannot_prove_its_inputs_changes_nothing_and_tries_again(tmp_
                         connected=case != "no_database")
     if case == "book_not_durable":
         book._durable_book_loaded = False
+    if case == "recovery_pending":                 # two books still to be reconciled
+        monkeypatch.setattr(db, "recovered_pending", lambda: True)
     if case == "busy":
         @contextmanager
         def busy(timeout=None):
@@ -210,7 +212,7 @@ def test_a_run_that_cannot_prove_its_inputs_changes_nothing_and_tries_again(tmp_
             yield
         monkeypatch.setattr(modes, "holding_mode_lock", busy)
     res = scheduler.stop_reset_job()
-    assert res["status"] == case and res["retry"] is True
+    assert res["status"] == {"recovery_pending": "book_not_durable"}.get(case, case) and res["retry"] is True
     assert a.stop_price == 114.0 and not book.owner_orders and not book.decision_journal and seen["saves"] == 0
     assert len(sched.jobs) == 1 and sched.jobs[0][2]["kwargs"] == {"attempt": 2}
     assert sched.jobs[0][2]["id"] == "stop_reset" and sched.jobs[0][2]["replace_existing"] is True
@@ -240,6 +242,7 @@ def test_a_refused_save_keeps_the_change_and_the_mark_together_in_memory(tmp_pat
 def test_a_tighten_written_while_the_archive_was_read_is_still_seen(tmp_path, monkeypatch):
     a = _pos(stop_price=96.8)
     book = _book(tmp_path, a)
+    book.decision_journal.append({"ts": "2026-12-22T03:00:00", "action": "HOLD", "ticker": "ZZZ.NS"})
     sched, seen = _wire(monkeypatch, book, archive=[_t(4, 110.0, 12.0, 96.8)])
     real = db.find_journal_archive_lines
 
@@ -251,6 +254,47 @@ def test_a_tighten_written_while_the_archive_was_read_is_still_seen(tmp_path, mo
     monkeypatch.setattr(db, "find_journal_archive_lines", find)
     res = scheduler.stop_reset_job()
     assert res["status"] == "done" and a.stop_price == 105.6
+
+
+def test_lines_moved_out_of_memory_during_the_read_stop_the_run(tmp_path, monkeypatch):
+    """First review: a danger line written after the archive was read and then
+    moved out of memory by a save is in no copy the job holds. When the newest
+    line of the first read has left memory nothing is judged: tried again."""
+    a = _pos()
+    book = _book(tmp_path, a)
+    book.decision_journal.append({"ts": "2026-12-22T03:00:00", "action": "HOLD", "ticker": "ZZZ.NS"})
+    sched, seen = _wire(monkeypatch, book, archive=_old())
+    real = db.find_journal_archive_lines
+
+    def find(actions, **kw):
+        rows = real(actions, **kw)
+        book.decision_journal[:] = [{"ts": "2026-12-22T09:00:00", "action": "HOLD", "ticker": "YYY.NS"}]
+        return rows
+    monkeypatch.setattr(db, "find_journal_archive_lines", find)
+    res = scheduler.stop_reset_job()
+    assert res["status"] == "journal_moved" and res["retry"] is True
+    assert a.stop_price == 114.0 and not book.owner_orders and seen["saves"] == 0
+    assert [e["action"] for e in book.decision_journal] == ["HOLD"]
+    assert len(sched.jobs) == 1 and sched.jobs[0][2]["kwargs"] == {"attempt": 2}
+
+
+def test_a_second_run_that_arrives_while_the_first_is_working_does_nothing(tmp_path, monkeypatch):
+    """The start-up run and the 16:05 slot (or a retry) can overlap: the one
+    that gets the locks second must find the order done."""
+    a = _pos()
+    book = _book(tmp_path, a)
+    sched, seen = _wire(monkeypatch, book, archive=_old())
+    real = db.find_journal_archive_lines
+
+    def find(actions, **kw):
+        rows = real(actions, **kw)
+        stop_reset_apply.apply(book, _old(), NOW)            # the other run finishes meanwhile
+        return rows
+    monkeypatch.setattr(db, "find_journal_archive_lines", find)
+    assert scheduler.stop_reset_job() == {"status": "done_before"}
+    assert a.stop_price == 105.6 and seen["saves"] == 0
+    assert [e["action"] for e in book.decision_journal].count("STOP_RESET") == 1
+    assert book.owner_orders[sr.ORDER_ID]["reset"] == [["AAA.NS", 114.0, 105.6]]
 
 
 def test_the_job_is_booked_at_start_up_and_has_a_standing_slot():
@@ -275,9 +319,29 @@ def test_the_health_page_says_whether_it_ran_in_counts_only(tmp_path, monkeypatc
     assert "AAA" not in json.dumps(got)
 
 
-def test_the_phone_gets_the_summary_line():
-    from web import push_ntfy
-    assert "STOP_RESET" in push_ntfy.PUSH_ACTIONS
+def test_the_phone_line_names_what_moved_and_the_trade_check_has_words(tmp_path, monkeypatch):
+    from unittest.mock import patch
+
+    from web import exit_rule_check, push_ntfy
+    from web.tests.test_push_ntfy import _FakeDB, _wire as _wire_push
+    book = _book(tmp_path, _pos(), _pos("DDD.NS", dividends_applied=[{"key": "k", "amount": 1.0}]))
+    stop_reset_apply.apply(book, _old() + _old("DDD.NS"), NOW)
+    line = book.decision_journal[-1]
+    assert line["phone"] == ("1 stop(s) moved down, 1 left alone, 0 unchanged. Moved: AAA.NS 114.00->105.60 "
+                             "Nothing sold. Full list: Reports > Journal.")
+    fake = _FakeDB()
+    _wire_push(monkeypatch, fake)
+    push_ntfy.enable()
+    fake.doc.pop("last_push_ts", None)
+    monkeypatch.setattr(state, "portfolio", lambda: book)
+    with patch("web.push_ntfy.httpx.post") as post:
+        post.return_value.status_code = 200
+        assert push_ntfy.push_journal_events() == 1
+        body = post.call_args[1]["content"].decode()
+    assert "Stop reset (one time):" in body and "AAA.NS 114.00->105.60" in body and "1 left alone" in body
+    assert "Nothing sold" in body
+    # once the holding is sold, the Trade check says the change in words
+    assert "stop reset" in exit_rule_check.AMENDMENT_WORDS[stop_reset_apply.REASON]
 
 
 def test_the_archive_read_takes_a_time_bound(monkeypatch):

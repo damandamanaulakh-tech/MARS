@@ -30,6 +30,8 @@ WORDS = {
     "tighten_line_inconsistent": "a danger line does not add up",
     "entry_width_disagrees_with_first_tighten": "the entry width on record does not match its first tighten",
     "tighten_lines_out_of_order": "its danger lines are not in rising order",
+    "a_tighten_line_is_missing": "a danger line is missing from its record",
+    "stop_moved_by_something_else": "something other than the danger layer moved its stop",
     "record_does_not_reproduce_the_stop": "its danger lines do not add up to today's stop",
     "alert_line_unreadable": "a danger alert line cannot be read",
     "replay_not_a_price": "the replay did not give a price",
@@ -107,10 +109,15 @@ def apply(portfolio, lines, now, width_of=None) -> dict:
               + _names(listed, lambda r: f"{r['ticker']} ({WORDS.get(r['reason'], r['reason'])})") + "."
               if listed else "")
            + f" {unaffected} tightened holding(s) needed no change. No stop was raised and nothing was sold.")
+    # the phone shows a short line: counts first, then as many names as fit
+    phone = (f"{len(reset)} stop(s) moved down, {len(listed)} left alone, {unaffected} unchanged."
+             + (" Moved: " + _names(reset[:6], lambda r: f"{r['ticker']} {r['old_stop']:.2f}->{r['new_stop']:.2f}")
+                + (" ..." if len(reset) > 6 else "") if reset else "")
+             + " Nothing sold. Full list: Reports > Journal.")
     stamp = now.isoformat()
     portfolio.decision_journal.append({
         "ts": stamp, "action": ACTION, "order": sr.ORDER_ID, "reset": reset, "listed": listed,
-        "unaffected": unaffected, "why": why})
+        "unaffected": unaffected, "why": why, "phone": phone})
     orders = dict(getattr(portfolio, "owner_orders", None) or {})
     orders[sr.ORDER_ID] = {"state": "done", "at": stamp,
                            "reset": [[r["ticker"], r["old_stop"], r["new_stop"]] for r in reset],
