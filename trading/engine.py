@@ -2850,6 +2850,10 @@ class TradingEngine:
             trade_evidence=copy.deepcopy(trade_evidence),
             cost_basis=cost_basis,
             stop_price=stop_price,
+            # Row S25: the stop width accepted at this buy, kept on the holding
+            entry_stop_width=((fill_price - stop_price) / fill_price
+                              if 0 < (stop_price or 0) < fill_price else 0.0),
+            entry_stop_width_source=("entry" if 0 < (stop_price or 0) < fill_price else ""),
             # OWNER ORDER 2026-09-10 ("C- k x ATR"): the target is k average
             # days of range away, per horizon, not a flat percentage — a quiet
             # name gets a nearer target than a wild one. Falls back to the
@@ -3584,6 +3588,144 @@ class TradingEngine:
             return history
         return {t: f for t, f in history.items() if t not in drop}
 
+    @staticmethod
+    def _entry_stop_width(pos) -> tuple:
+        """Row S25 (EXR-08 / XR-060B): the stop width accepted at entry, as a
+        fraction of the buy price, and where it was read. In order:
+          * "entry" / a stored source - the width kept on the holding;
+          * "entry_record" - the fill's own stop and price in the holding's
+            entry evidence (every buy booked since decision evidence, 12 Nov);
+          * "current_stop" - the holding's stop while it is still below the buy
+            price (the old reading; for a holding whose stop was already moved
+            before evidence existed this can be narrower than the entry width,
+            but never narrower than what the old code used);
+          * "unknown" - 0.0: the floor is the 2.5% leash and the category stop.
+        A fraction, so a split or bonus (both prices divided alike) leaves it
+        unchanged. Never raises."""
+        try:
+            w = float(getattr(pos, "entry_stop_width", 0.0) or 0.0)
+            if 0.0 < w < 1.0:
+                return w, str(getattr(pos, "entry_stop_width_source", "") or "entry")
+        except (TypeError, ValueError):
+            pass
+        ev = getattr(pos, "trade_evidence", None)
+        ev = ev if isinstance(ev, dict) else {}
+
+        def _w(side):
+            try:
+                s_, e_ = float((side or {}).get("stop") or 0.0), float((side or {}).get("entry") or 0.0)
+            except (TypeError, ValueError, AttributeError):
+                return 0.0
+            return (e_ - s_) / e_ if 0.0 < s_ < e_ else 0.0
+        amends = [r for r in (ev.get("amendments") or []) if isinstance(r, dict)] \
+            if isinstance(ev.get("amendments"), list) else []
+        moves = [r for r in (ev.get("stop_moves") or []) if isinstance(r, dict)] \
+            if isinstance(ev.get("stop_moves"), list) else []
+        # Review 16 Dec: the owner's own ticket stop, applied right after the
+        # buy (an OWNER_LEVELS row before any danger tighten), is the width the
+        # owner accepted - the fill's stop is the engine's, which the ticket
+        # replaced.
+        for row in amends:
+            if row.get("reason") == "DANGER_TIGHTEN":
+                break
+            if row.get("reason") == "OWNER_LEVELS" and (row.get("details") or {}).get("stop_pct"):
+                w = _w(row.get("after"))
+                if w:
+                    return w, "owner_ticket"
+        for row in moves:
+            if row.get("reason") == "DANGER_TIGHTEN":
+                break
+            if (row.get("reason") == "OWNER_LEVELS"
+                    and (row.get("before") or {}).get("stop") != (row.get("after") or {}).get("stop")):
+                w = _w(row.get("after"))
+                if w:
+                    return w, "owner_ticket"
+        # Review 2 (21 Dec): the OWNER_LEVELS row can be trimmed from the
+        # record (8 KB cap after two danger tightens) for a ticket bought
+        # before the stop-move log (9 Dec). The ticket also wrote its stop
+        # into the holding's own note ("Custom levels: stop -10% (Rs 90)"),
+        # which is never trimmed - read it before the fill's (replaced) stop.
+        import re as _re
+        m = _re.search(r"Custom levels: stop [\u2212-]([0-9]+(?:\.[0-9]+)?)%",
+                       str(getattr(pos, "reasoning", "") or ""))
+        if m:
+            try:
+                w = float(m.group(1)) / 100.0
+            except ValueError:
+                w = 0.0
+            if 0.0 < w < 1.0:
+                return w, "owner_ticket_note"
+        try:
+            fill = (ev.get("entry") or {}).get("fill") or {}
+            fp = float(fill.get("price") or 0.0)
+            fs = float(fill.get("stop") or 0.0)
+            if 0.0 < fs < fp:
+                return (fp - fs) / fp, "entry_record"
+        except (TypeError, ValueError, AttributeError):
+            pass
+        # Review 16 Dec (critic): a holding bought before entry evidence whose
+        # stop was moved since has its stop before the first recorded move on
+        # file - read it when nothing earlier was dropped from the record.
+        if amends and not ev.get("amendments_omitted"):
+            w = _w(amends[0].get("before"))
+            if w:
+                return w, "first_recorded_move"
+        if moves and not ev.get("stop_moves_omitted"):
+            w = _w(moves[0].get("before"))
+            if w:
+                return w, "first_recorded_move"
+        try:
+            sp = float(getattr(pos, "stop_price", 0.0) or 0.0)
+            ep = float(getattr(pos, "entry_price", 0.0) or 0.0)
+            if 0.0 < sp < ep:
+                return (ep - sp) / ep, "current_stop"
+        except (TypeError, ValueError):
+            pass
+        return 0.0, "unknown"
+
+    def _danger_bar_on_record(self, pos) -> str:
+        """Row S26: the date of the daily bar that last caused a danger action
+        on this holding. Review 2 (21 Dec): a holding that acted before this
+        build has no `danger_bar`, but the bar is on record - the last
+        DANGER_TIGHTEN amendment's decision, and the exit record of a danger
+        half sale of the same trade. Read once and kept on the holding, so a
+        stuck bar does not act a second time across the deploy. Never raises."""
+        kept = str(getattr(pos, "danger_bar", "") or "")
+        if kept:
+            return kept
+        found = ""
+        try:
+            ev = getattr(pos, "trade_evidence", None)
+            ev = ev if isinstance(ev, dict) else {}
+            for row in (ev.get("amendments") or []) if isinstance(ev.get("amendments"), list) else []:
+                if isinstance(row, dict) and row.get("reason") == "DANGER_TIGHTEN":
+                    lb = ((((row.get("details") or {}).get("decision") or {}).get("bar") or {})
+                          .get("last_bar"))
+                    if lb:
+                        found = max(found, str(lb)[:10])
+            tid = ev.get("trade_id")
+            if tid:
+                for t in getattr(self.portfolio, "trades", None) or []:
+                    tev = getattr(t, "trade_evidence", None)
+                    if not (getattr(t, "ticker", None) == pos.ticker and isinstance(tev, dict)
+                            and tev.get("trade_id") == tid):
+                        continue
+                    exit_ = tev.get("exit") or {}
+                    # only a danger half sale: every exit record carries a danger
+                    # gate (finish() fills missing gates as "skipped"), so the
+                    # gate must have PASSED (review 3, 22 Dec)
+                    if (((exit_.get("gates") or {}).get("danger") or {})
+                            .get("state")) != "passed":
+                        continue
+                    lb = (exit_.get("bar") or {}).get("last_bar")
+                    if lb:
+                        found = max(found, str(lb)[:10])
+        except Exception:                            # noqa: BLE001 - the read is best effort
+            return ""
+        if found:
+            pos.danger_bar = found
+        return found
+
     def _danger_pass(self, prices: dict, history: dict, now: datetime, peer_history=None) -> None:
         """Mode C (alerts, first 7 days) then mode B (auto per-stock defence).
         1 VERIFIED danger trigger on a held name -> tighten stop to -2.5%
@@ -3665,6 +3807,10 @@ class TradingEngine:
                 continue                # row S12: sold by the owner meanwhile
             danger_decision = de.exit_decision(held, prices, now)
             danger_decision["bar"] = de.bar_context(df)
+            try:                                    # row S26: the bar judged
+                bar = pd.Timestamp(df.index[-1]).date().isoformat()
+            except Exception:
+                bar = ""
             danger_decision['external_context'] = de.clean(getattr((ext_map or {}).get(ticker), 'context', {}))
             with de.capture(danger_decision):
                 fired = danger.evaluate_stock(df, ext=(ext_map or {}).get(ticker))
@@ -3710,14 +3856,14 @@ class TradingEngine:
             # entry is that width, so the leash is floored at it too — the
             # same rule as above, read off the position's own stop. A stop
             # already tightened above entry contributes nothing here.
-            entry_width = 0.0
-            try:
-                _sp = float(getattr(pos, "stop_price", 0.0) or 0.0)
-                _ep = float(pos.entry_price or 0.0)
-                if 0 < _sp < _ep:
-                    entry_width = (_ep - _sp) / _ep
-            except (TypeError, ValueError):
-                entry_width = 0.0
+            # Row S25 (EXR-08 / XR-060B): the width accepted at ENTRY, kept on
+            # the holding. It used to be read off the CURRENT stop, so after one
+            # tighten lifted the stop above the buy price the width read 0 and
+            # the next leash fell to the category's 5% (traced 12% -> 5%).
+            entry_width, width_source = self._entry_stop_width(pos)
+            if entry_width > 0 and not float(getattr(pos, "entry_stop_width", 0) or 0) > 0:
+                pos.entry_stop_width = entry_width       # remembered from now on
+                pos.entry_stop_width_source = width_source
             leash = max(abs(float(danger.TIGHTEN_PCT)),
                         abs(float(getattr(pos_cfg, "stop_loss_pct", -0.05))),
                         entry_width)
@@ -3725,9 +3871,30 @@ class TradingEngine:
                 "ts": now.isoformat(), "ticker": ticker,
                 "fired": reading.fired, "price": round(price, 2),
                 "leash_pct": round(leash * 100, 2),
+                "entry_width_pct": round(entry_width * 100, 2),
+                "entry_width_source": width_source,
+                "bar": bar,
                 "why": danger.describe(reading, auto, leash_pct=leash),
             }
-            if reading.action == "ALERT":
+            if (reading.action in ("TIGHTEN", "EXIT_HALF") and bar
+                    and self._danger_bar_on_record(pos) == bar):
+                # Row S26 (EXR-09): this bar already caused an action on this
+                # holding (a stored daily bar that did not advance - the morning
+                # top-up missed it). The same evidence never acts twice. Review
+                # 16 Dec: this does NOT use up the once-a-day guard - a new bar
+                # landing later today is judged at the next check - and the line
+                # is written once per holding per bar per day.
+                same = acted.setdefault("same_bar", {})
+                if same.get(ticker) != bar:
+                    same[ticker] = bar
+                    entry["action"] = "DANGER_SAME_BAR"
+                    entry["why"] += (f" (no action: the daily bar of {bar} already caused a "
+                                     "danger action on this holding; a new bar is needed)")
+                    self.portfolio.decision_journal.append(entry)
+                    de.journal_exit(self.portfolio, danger_decision, "held",
+                                    f"danger_already_acted_on_bar_{bar}")
+                continue
+            elif reading.action == "ALERT":
                 entry["action"] = "DANGER_ALERT"
             elif reading.action == "TIGHTEN":
                 new_stop = round(price * (1 - leash), 2)
@@ -3738,6 +3905,8 @@ class TradingEngine:
                     de.amendment(pos, before, "DANGER_TIGHTEN", now, portfolio=self.portfolio, details={"fired": reading.fired, "leash": leash, "decision": de.finish(danger_decision, "stop_amended", "DANGER_TIGHTEN", exit=True)})
                     entry["action"] = "DANGER_TIGHTEN"
                     entry["new_stop"] = new_stop
+                    if bar:
+                        pos.danger_bar = bar             # row S26
                 else:
                     entry["action"] = "DANGER_ALERT"
                     entry["why"] += " (existing stop already tighter)"
@@ -3756,6 +3925,9 @@ class TradingEngine:
                             self._exit_half(ticker, fresh_px,
                                             danger.describe(reading, auto, leash_pct=leash), now)
                         entry["action"] = "DANGER_EXIT_HALF"
+                        _left = self.portfolio.positions.get(ticker)
+                        if bar and _left is not None:
+                            _left.danger_bar = bar       # row S26
                     except ValueError as exc:
                         if str(exc).startswith("position_gone"):
                             continue    # row S12: sold by the owner meanwhile

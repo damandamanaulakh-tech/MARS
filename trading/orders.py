@@ -97,6 +97,11 @@ def apply_custom_levels(pos, stop_pct: float = None,
     if stop_pct:
         pos.stop_price = round(pos.entry_price * (1 - abs(stop_pct) / 100), 2)
         pos.custom_levels = True
+        # Row S25: both callers apply the ticket right after the buy, so the
+        # owner's own stop is the width accepted at entry (the danger floor).
+        if 0 < abs(stop_pct) < 100:
+            pos.entry_stop_width = abs(stop_pct) / 100
+            pos.entry_stop_width_source = "owner_ticket"
         notes.append(f"stop −{abs(stop_pct):g}% (₹{pos.stop_price})")
     if target_pct:
         pos.target_price = round(pos.entry_price * (1 + abs(target_pct) / 100), 2)

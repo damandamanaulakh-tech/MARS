@@ -175,3 +175,16 @@ row; /healthz, Den and Risk page.
 
 Full local suite: 5,130 passed before review round 1, 5,136 after it, 5,139 after round 2, 5,146 after round 3,
 5,141 after round 4 (the set-aside tests removed), 5,146 after round 5, 5,150 after round 6, 5,157 after round 7; mutation after round 7: 44 of 44.
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#265 squash-merged 12:02 IST 22 Dec 2026 on the owner's orders ("ship S10 part 1b
+after S10 once all 12 checks pass"; 22 Dec: "do not wait for 3:30 or market off hours, proceed for pending"),
+after all 12 CI checks passed on 3dca696 and with live health clean (save confirmed 12:01:25 IST, right after
+the 12:00 exit check; write_error None, pending exports 0, no rotation running). Main = `c4ed90cf69b9e52e56734150d60cd34aeea93c94`.
+Live 12:03:52 IST: `/healthz` `build_commit` = `c4ed90cf69b9e52e56734150d60cd34aeea93c94`, book save confirmed 12:03:24 IST, write_error None,
+pending exports 0, `drawdown_deep_steps` false, `daily_kill_switch` false.
+
+Runtime proof owed: the journal line `DRAWDOWN_DEEP_STEPS_HELD` from the start-up step and the Den row
+"Drawdown -15/-20% Sell Steps On" reading 0 (owner login); and, only if the book ever falls 15% from its peak,
+a `DRAWDOWN_LADDER` line that sells nothing beyond the -10% step.
