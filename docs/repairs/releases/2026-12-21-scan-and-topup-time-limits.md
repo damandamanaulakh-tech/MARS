@@ -150,3 +150,16 @@ the held names and the panel. The critic found nothing further.
 - `web/tests/test_strategy_batch_2026_11_26.py` (review 3): the batch says it holds the mode lock while it
   runs, clears the flag after a crash, and never sets it when another scan holds the lock.
 - Mutation check: 39 of 39 guards caught.
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#270 squash-merged 03:53 IST 23 Dec 2026 on the owner's order ("ship S30 after
+S40 and S41 once all 12 checks pass"; 22 Dec: "One at a time"), after three independent review rounds, all
+12 CI checks passed on 03fbfcd, the full local suite passed (5,288) and with live health clean (market
+closed, no job running; last book save 03:00 IST, write_error None, pending exports 0). Main = `774ea59203b3305084b17ba179385760cbfe4b6c`.
+Live 03:55 IST 23 Dec: `/healthz` `build_commit` = `774ea59203b3305084b17ba179385760cbfe4b6c`, book save confirmed 03:55:11 IST by the new
+process, write_error None, pending exports 0.
+
+Runtime proof owed: on a bad-network day, a `SCAN_FETCH_TIME_LIMIT` journal line naming the names a pass
+left out, or a `DATA_REFRESH_DAILY` line saying the top-up STOPPED at the 25-minute limit. On a normal day
+neither limit is reached and nothing new is journaled.

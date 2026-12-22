@@ -175,9 +175,12 @@ def test_the_engine_queues_what_it_adjusted_for_the_refetch(held):
 def test_the_1430_rotation_runs_the_adjuster_first():
     src = "\n".join(ln for ln in (ROOT / "web" / "scheduler.py").read_text().splitlines()
                     if not ln.strip().startswith("#"))
-    body = re.search(r"def _deployment_topup_scan\(\).*?_check_pending_orders\(\"top-up\"\)",
-                     src, re.S).group(0)
-    assert body.index('apply_corporate_actions_job("14:30")') < body.index("_run_category_rotation(")
+    # Row S31 (2026-12-21): the job takes the slot label as `where` (default
+    # "14:30", the catch-up passes "14:30 catch-up"); the adjuster still runs
+    # before the rotation on both.
+    body = re.search(r"def _deployment_topup_scan\(lock_wait=None, where: str = \"14:30\"\).*?"
+                     r"_check_pending_orders\(\"top-up\"\)", src, re.S).group(0)
+    assert body.index("apply_corporate_actions_job(where)") < body.index("_run_category_rotation(")
 
 
 def test_ca_applied_survives_the_mongo_mirror_and_hydrate(held, monkeypatch):

@@ -143,6 +143,9 @@ def test_1430_scans_all_five_categories_even_when_well_deployed(monkeypatch):
     monkeypatch.setattr(type(p), "deployed_value",
                         lambda self, prices=None: cfg.starting_capital,
                         raising=False)
+    # row S31: a 14:30 record left complete by an earlier test would make the
+    # slot stand down; this test starts from no record and leaves none behind
+    monkeypatch.setattr(p, "rotation_report", {})
     try:
         scheduler._deployment_topup_scan()
     finally:

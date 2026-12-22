@@ -14,6 +14,19 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **23 DEC 03:55 IST (read first; supersedes the 02:20 bullet below for "what is live"). MAIN = `774ea59` = S30
+  (PR #270, NEW-25 / NEW-06: scan price fetch limited to 10 minutes, morning top-up to 25; the exit check waits
+  up to 810 s behind a single scan), LIVE 03:55 IST 23 Dec** (`/healthz build_commit`, save 03:55:11 IST,
+  write_error None, pending 0). Queue after it, one PR at a time: S31 -> S39 -> S46 -> S53. **A restart after
+  midnight on a trading day runs the boot catch-up as a LOOK-ONLY rotation** (seen after the 02:20 merge: peak
+  608 MiB, `/healthz rotation` status "complete" with `complete_today` false). That does NOT cancel the real
+  09:20 run: `rotation_progress.complete(..., live=True)` needs phase "live", and a second restart the same
+  night does not scan again (score-once outside hours). **S53 state:** local/s53 has FIVE reviews applied
+  (9 + 6 + 7 + 15 + 15 findings; the fifth found no wrong-way write): correction lines are never folded, the
+  amendment rows are a witness (they hold only the newest one or two tightens), 5 paise is compared to the
+  paisa, and the full list is a lasting download (Reports > Stop reset, `stop_reset_apply.write_csv`, from the
+  stamp). 50 tests, mutation 105 of 105. Proposed, NOT built (its own row, needs the owner's word): read the
+  entry stop of holdings bought before 12 Nov from their BUY journal line so they can be reset too.
 - **23 DEC 02:20 IST (read first; supersedes the 22 Dec 23:23 bullet below for "what is live"). MAIN = `0187b67` =
   S40+S41 (PR #269, XR-056 / XR-057: Ocean judges one year's health numbers; its danger veto reads the sector and
   index tripwires, "Buy and record why"), LIVE 02:20 IST 23 Dec** (`/healthz build_commit`, save 02:20:33 IST,

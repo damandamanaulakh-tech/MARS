@@ -108,12 +108,18 @@ def test_rotation_records_every_pass_and_journals_one_summary(tmp_path):
     assert len(lines) == 1 and lines[0]["why"].startswith("09:20 rotation: NO BUYS.")
     assert lines[0]["categories"]["short"].startswith("scan failed")
     assert cfg.mode == "swing"            # the owner's mode restored
-    # a second rotation goes in front; the record is bounded
+    # a second rotation goes in front; the record is bounded. Row S31
+    # (2026-12-21): a 14:30 run on the same day now RESUMES the slot's one
+    # record (like 09:20), so distinct rotations are made with a non-slot label.
     with patch.object(scheduler, "is_market_open", lambda: False, create=True):
         for _ in range(5):
-            scheduler._run_category_rotation(eng, cfg, "14:30")
-    assert [r["where"] for r in p.rotation_report["rotations"]][:2] == ["14:30", "14:30"]
+            scheduler._run_category_rotation(eng, cfg, "manual")
+    assert [r["where"] for r in p.rotation_report["rotations"]][:2] == ["manual", "manual"]
     assert len(p.rotation_report["rotations"]) == wnb.KEEP_ROTATIONS
+    with patch.object(scheduler, "is_market_open", lambda: False, create=True):
+        for _ in range(3):
+            scheduler._run_category_rotation(eng, cfg, "14:30")
+    assert [r["where"] for r in p.rotation_report["rotations"]].count("14:30") == 1
 
 
 def test_the_record_survives_json_and_the_mongo_mirror(tmp_path, monkeypatch):
