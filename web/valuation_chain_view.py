@@ -521,7 +521,8 @@ def save_assumptions(values: dict) -> bool:
             return True
         if not db.is_connected():
             return False
-        back = db.load_settings(doc_id=ASSUMPTIONS_DOC_ID).get("values")
+        # strict: a failed read raises (review 2) instead of handing back {}
+        back = db.load_settings_strict(doc_id=ASSUMPTIONS_DOC_ID).get("values")
         return isinstance(back, dict) and back == clean
     except Exception:                                   # noqa: BLE001
         log.exception("valuation chain: assumption draft save failed (in-memory copy kept)")
@@ -543,7 +544,9 @@ def clear_assumptions() -> bool:
             return True
         if not db.is_connected():
             return False
-        return not db.load_settings(doc_id=ASSUMPTIONS_DOC_ID).get("values")
+        # strict (review 2): a failed read raises - it used to hand back {},
+        # which read as "cleared" while the database kept the draft
+        return not db.load_settings_strict(doc_id=ASSUMPTIONS_DOC_ID).get("values")
     except Exception:                                   # noqa: BLE001
         log.exception("valuation chain: assumption draft clear failed (in-memory copy cleared)")
         return False

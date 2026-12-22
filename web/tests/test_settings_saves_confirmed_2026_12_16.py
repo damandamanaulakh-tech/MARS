@@ -29,7 +29,7 @@ def _owner() -> TestClient:
 
 class _Store:
     def __init__(self, hand_back=True):
-        self.docs, self.hand_back, self.refuse = {}, hand_back, False
+        self.docs, self.hand_back, self.refuse, self.fail_read = {}, hand_back, False, False
 
     def save(self, overrides, doc_id="default"):
         if self.refuse:                         # a database that reads but refuses writes (quota)
@@ -41,6 +41,11 @@ class _Store:
         import json                             # as Mongo hands it back: tuples become lists
         return json.loads(json.dumps(self.docs.get(doc_id, {}))) if self.hand_back else {}
 
+    def load_strict(self, doc_id="default"):
+        if self.fail_read:                      # the read itself fails (link down, not authorised)
+            raise RuntimeError("settings_unavailable")
+        return self.load(doc_id)
+
 
 @pytest.fixture()
 def live(monkeypatch):
@@ -51,11 +56,15 @@ def live(monkeypatch):
     monkeypatch.setattr(db, "is_connected", lambda: True)
     monkeypatch.setattr(db, "save_settings", st.save)
     monkeypatch.setattr(db, "load_settings", st.load)
+    monkeypatch.setattr(db, "load_settings_strict", st.load_strict)
     monkeypatch.setattr(state.portfolio(), "save", lambda *a, **k: True)
     from web import valuation_chain_view as cv
     from web import valuation_view as vv
     mode, universe = state.cfg().mode, state.cfg().custom_universe
+    unsaved = state.UNIVERSE_UNSAVED["on"]
+    state.UNIVERSE_UNSAVED["on"] = False
     yield st
+    state.UNIVERSE_UNSAVED["on"] = unsaved
     # review 22 Dec: the in-process Den copies and the scan list are put back,
     # so nothing a test stored here is read by a later test
     vv.LAST["targets"], vv.LAST["assumptions"] = {}, {}
@@ -293,4 +302,106 @@ def test_a_nan_or_inf_target_is_refused(live):
                follow_redirects=False)
     assert r.status_code == 303 and "val=invalid" in r.headers["location"]
     assert vv.DOC_ID not in live.docs
+
+
+# ---- second review, 22 Dec (a reviewer, a skeptic) ----
+
+def test_an_unchanged_box_is_not_written_unless_the_list_in_use_is_known_unstored(live):
+    """A start-up that could not read the stored settings runs on the code
+    default list. Saving any other field then must NOT write that default over
+    the stored weekly list (the review-1 fix did)."""
+    cfg = state.cfg()
+    in_use = list(cfg.custom_universe)
+    weekly = in_use[:-2] + ["ZZWEEKLYA.NS", "ZZWEEKLYB.NS"]     # what the database holds
+    live.docs["default"] = {"custom_universe": list(weekly)}
+    box = " ".join(n.replace(".NS", "") for n in in_use)
+    c = _owner()
+    r = c.post("/settings", data={"custom_universe": box}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].endswith("saved=ok")
+    assert live.docs["default"]["custom_universe"] == weekly   # the stored list is left alone
+    assert state.UNIVERSE_UNSAVED["on"] is False
+    # once the list in use IS known to be unstored, the same save writes it
+    state.UNIVERSE_UNSAVED["on"] = True
+    r = c.post("/settings", data={"custom_universe": box}, follow_redirects=False)
+    assert r.headers["location"].endswith("saved=ok")
+    assert live.docs["default"]["custom_universe"] == in_use
+    assert state.UNIVERSE_UNSAVED["on"] is False                # confirmed stored: cleared
+
+
+def test_the_unstored_mark_follows_the_scan_list_only(live):
+    live.hand_back = False
+    assert sr._settings_stored({"mode": "swing"}) is False
+    assert state.UNIVERSE_UNSAVED["on"] is False                # another key says nothing about the list
+    assert sr._settings_stored({"custom_universe": ["A.NS"]}) is False
+    assert state.UNIVERSE_UNSAVED["on"] is True
+    live.hand_back = True
+    assert sr._settings_stored({"mode": "swing"}) is True
+    assert state.UNIVERSE_UNSAVED["on"] is True                 # still unstored
+    assert sr._settings_stored({"custom_universe": ["A.NS"]}) is True
+    assert state.UNIVERSE_UNSAVED["on"] is False
+
+
+def test_a_weekly_rebuild_the_database_did_not_take_marks_the_list_unstored(monkeypatch):
+    from web import scheduler
+
+    def _doc(ticker, close, vol, bars=20):
+        return {"ticker": ticker,
+                "candles": [["2026-08-01", close, close, close, close, vol] for _ in range(bars)]}
+    answer = {"ok": False}
+    monkeypatch.setattr(db, "is_connected", lambda: True)
+    monkeypatch.setattr(db, "mongo_expected", lambda: True)
+    monkeypatch.setattr(db, "save_settings", lambda d, doc_id="default": answer["ok"])
+    monkeypatch.setattr(db, "history_tails", lambda rows: [_doc("BIG.NS", 500.0, 1_000_000),
+                                                           _doc("MID.NS", 200.0, 1_000_000)])
+    monkeypatch.setattr(state.portfolio(), "save", lambda *a, **k: True)
+    cfg, p = state.cfg(), state.portfolio()
+    old, batch, ledger, n0 = cfg.custom_universe, p.universe_batch, list(p.universe_ledger), len(p.decision_journal)
+    was = state.UNIVERSE_UNSAVED["on"]
+    try:
+        state.UNIVERSE_UNSAVED["on"] = False
+        scheduler.refresh_liquid_universe("test")
+        assert state.UNIVERSE_UNSAVED["on"] is True             # refused: the list in use is ahead
+        answer["ok"] = True
+        scheduler.refresh_liquid_universe("test")
+        assert state.UNIVERSE_UNSAVED["on"] is False            # taken: nothing left to write
+        # a run with no database configured says nothing either way
+        monkeypatch.setattr(db, "mongo_expected", lambda: False)
+        answer["ok"] = False                                    # what save_settings answers with no database
+        scheduler.refresh_liquid_universe("test")
+        assert state.UNIVERSE_UNSAVED["on"] is False            # not marked: there is nothing to be ahead of
+        state.UNIVERSE_UNSAVED["on"] = True
+        answer["ok"] = True
+        scheduler.refresh_liquid_universe("test")
+        assert state.UNIVERSE_UNSAVED["on"] is True             # and not cleared either
+    finally:
+        state.UNIVERSE_UNSAVED["on"] = was
+        cfg.custom_universe, p.universe_batch = old, batch
+        p.universe_ledger[:] = ledger
+        del p.decision_journal[n0:]
+
+
+def test_a_failed_read_is_never_a_cleared_or_stored_answer(live):
+    """load_settings hands back {} for a failed read. An empty hand-back read
+    as "cleared" (Den 13, and Den 11 with one target) while nothing was
+    written and the database kept the old copy."""
+    from web import valuation_chain_view as cv
+    from web import valuation_view as vv
+    key = "range.long_run_growth_pct"
+    live.docs[cv.ASSUMPTIONS_DOC_ID] = {"values": {key: 7.5}}
+    live.docs[vv.DOC_ID] = {"targets": {"TCS.NS": {"ticker": "TCS.NS", "target": 4200.0,
+                                                   "asof": "2026-05-01", "basis": "typed", "ts": "x"}},
+                            "assumptions": {}}
+    live.refuse = live.fail_read = True                    # write refused AND the read fails
+    live.hand_back = False                                 # the lenient reader hands back {}
+    assert cv.clear_assumptions() is False
+    vv.LAST["targets"] = dict(live.docs[vv.DOC_ID]["targets"])
+    assert vv.clear_target("TCS.NS") is False
+    assert cv.save_assumptions({key: 9.0}) is False
+    o = _owner()
+    r = o.post("/den/valuation/assumptions/clear", follow_redirects=False)
+    assert "fa=clear_memory" in r.headers["location"]
+    # the Settings read-back: a key that did not come back is not stored, None included
+    assert sr._settings_stored({"a": None}) is False
+    live.hand_back, live.refuse, live.fail_read = True, False, False
+    assert sr._settings_stored({"a": None}) is True
 

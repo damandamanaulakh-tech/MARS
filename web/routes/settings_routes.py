@@ -429,6 +429,15 @@ def _settings_stored(overrides: dict) -> bool:
     holds for this run only."""
     if not overrides:
         return True
+    ok = _settings_handed_back(overrides)
+    if "custom_universe" in overrides:
+        # the scan list in use is ahead of the stored one until a write of it
+        # is confirmed (read by the unchanged-box branch of the next save)
+        state.UNIVERSE_UNSAVED["on"] = not ok
+    return ok
+
+
+def _settings_handed_back(overrides: dict) -> bool:
     try:
         if not db.mongo_expected():
             db.save_settings(dict(overrides))
@@ -440,7 +449,10 @@ def _settings_stored(overrides: dict) -> bool:
     except Exception as e:                       # noqa: BLE001
         log.warning("settings save not confirmed: %s", e)
         return False
-    return all(_norm_setting(stored.get(k)) == _norm_setting(v) for k, v in overrides.items())
+    # `k in stored`: a failed read hands back {} - a key that is not there is
+    # not "stored", whatever its value (None included)
+    return all(k in stored and _norm_setting(stored[k]) == _norm_setting(v)
+               for k, v in overrides.items())
 
 
 def _setting_confirmed(key: str, value) -> bool:
@@ -610,12 +622,17 @@ def _settings_save_body(form):
             # form, the item 19 valuation-exit switch included, could not be
             # changed (review 2026-10-21; upload review ROOT-ROUTE-07).
             #
-            # Row S44 review (22 Dec): the running list is still WRITTEN, so
-            # the read-back covers it. After an edit the database did not
-            # store, the box shows the list in use; "save again" used to
-            # write every field but this one and answer "saved" while the
-            # database kept the older list for the next restart.
-            overrides["custom_universe"] = list(current)
+            # Row S44 review (22 Dec): after an edit (or a weekly rebuild)
+            # the database did not store, the box shows the list in use;
+            # "save again" used to write every field but this one and answer
+            # "saved" while the database kept the older list for the next
+            # restart. So while the list in use is known to be unstored it
+            # is WRITTEN here and the read-back covers it. Only then (review
+            # 2): after a start-up that could not read the stored settings
+            # the list in use is the code default, and writing it would
+            # replace the stored weekly list.
+            if state.UNIVERSE_UNSAVED["on"]:
+                overrides["custom_universe"] = list(current)
         elif len(names) > _universe_paste_cap(cfg):
             # The cap exists because an unbounded paste once meant the scan
             # downloaded 2 years x every name daily (PR #68). That premise

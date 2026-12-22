@@ -23,9 +23,12 @@ restart.
   value back; when it did not land the route answers `fa=memory` / `val=memory` with a red notice
   that the draft / target is NOT stored and the section may still read the copy stored before.
 - A run with no database configured (dev, tests) has nothing to confirm and keeps the old "saved".
-- Review 22 Dec: a Settings save whose Custom Universe box came back unchanged still WRITES the list
-  in use, so the read-back covers it (before, "save again" after an unstored universe edit - or after
-  a weekly rebuild whose write was refused - wrote every field but the list and said "saved").
+- Review 22 Dec: while the scan list in use is known to be AHEAD of the stored one (a Settings edit
+  or a weekly rebuild whose write the database did not take - `state.UNIVERSE_UNSAVED`), a Settings
+  save whose Custom Universe box came back unchanged WRITES the list, so the read-back covers it
+  (before, "save again" wrote every field but the list and said "saved"). At any other time the
+  unchanged box writes nothing, as before: after a start-up that could not read the stored settings
+  the list in use is the code default, and writing it would replace the stored weekly list.
 - Review 22 Dec: the Den 13 "clear draft" and the Den 11 "remove target" read back too; a clear the
   database did not take answers `fa=clear_memory` / `val=clear_memory` with a red notice (the section
   reads the stored copy first, so it would keep the old draft / target while saying "cleared").
@@ -36,8 +39,9 @@ restart.
 
 Every rule and the in-memory config. The other `save_settings` callers are unchanged: the ledgers
 and markers, and four more owner-facing Den saves listed under Known limits. The one thing saved
-that was not saved before is the unchanged scan list on a Settings save (the same list the app is
-already running).
+that was not saved before is the unchanged scan list on a Settings save, and only while that list
+is known to be unstored. The weekly rebuild notes whether its own write was taken; it does not read
+back.
 
 ## Known limits
 
@@ -48,8 +52,13 @@ already running).
   inputs row ("Row stored"), the sector table ("Sector table stored"), the sandbox draft ("Draft
   stored") and a sequence-walk branch ("Branch stored."). All four are display drafts that no
   trading rule reads; they stay open under ROOT-ROUTE-10 / NEW-14.
-- The weekly scan-list rebuild writes its list without a read-back (a ledger write); a Settings save
-  after it now writes the list in use, which closes the stale-list case from the owner's side.
+- The weekly scan-list rebuild writes its list without a read-back; a write it knows was refused is
+  repaired by the next Settings save, one that was acknowledged but lost is not.
+- Pre-existing, not changed here: a Settings form opened BEFORE a weekly rebuild and saved after it
+  counts as an edit of the list and puts the older list back (refused instead when that list is
+  over the 1,200 cap). A stale-form check would be its own row.
+- A restart forgets the "unstored" mark; it also puts the stored list back in use, so nothing is
+  ahead any more.
 - Settings still accepts the text `nan` in a number box sent by hand (a browser number box cannot);
   row S46 refuses it.
 
@@ -65,13 +74,28 @@ tested only against an empty hand-back, not the older copy a refused write leave
 accepted and made every later save of the card say "NOT stored"; `_settings_stored` carried a
 `doc_id` parameter no caller used (removed).
 
+## Second review (22 Dec: a reviewer and a skeptic; the critic did not run - usage limit)
+
+Three upheld, one refuted (the stale-form case above: older than this row). Fixed, each with a test:
+the Den "cleared" notices still said cleared when the write was refused AND the read-back failed
+(the lenient reader hands back an empty document for a failed read) - the Den read-backs now use
+the strict reader, which raises; the review-1 fix wrote the list in use on EVERY save with an
+unchanged box, so after a start-up that could not read the stored settings it would have written
+the 172-name code default over the stored weekly list - it now writes only while the list is known
+to be unstored; the Settings read-back counted a key that did not come back as stored when its
+value was None; the record's test line overstated which tests fail on the earlier code.
+
 ## Tests
 
-`web/tests/test_settings_saves_confirmed_2026_12_16.py` (14; the first 7 fail on the code before the
-row, the review's 7 on the code before the review): the db return value; stored means handed back
-(tuples, a different value, database down, nothing to store); a run with no database keeps the old
-"saved"; a Settings save and a reset the database did not store say so; the Den 13 draft and the Den
-11 target, each through its route; the fixture leaves no Den copy behind; saving again after an
-unstored universe edit writes the list; a stored NaN reads back as stored; a refused Den 13 clear and
-Den 11 removal say so; a refused Den write with an older copy stored is not "stored"; a `nan` / `inf`
-target is refused. Mutation: 31 of 31.
+`web/tests/test_settings_saves_confirmed_2026_12_16.py` (18). The first 7 fail on the code before
+the row. Of the first review's 7, five fail on the app code before that review, one adds coverage
+of the refused-write case (it passes on the earlier app code) and one checks the test fixture. The
+second review's 4 fail on the code before it. Covered: the db return value; stored means handed
+back (tuples, a different value, database down, nothing to store, a missing key); a run with no
+database keeps the old "saved"; a Settings save and a reset the database did not store say so; the
+Den 13 draft and the Den 11 target through their routes; the fixture leaves no Den copy behind;
+saving again after an unstored universe edit writes the list; an unchanged box writes nothing
+unless the list in use is known to be unstored; the mark follows the scan list only; a weekly
+rebuild the database did not take sets it; a stored NaN reads back as stored; a refused Den 13
+clear and Den 11 removal say so; a failed read is never "cleared" or "stored"; a refused Den write
+with an older copy stored is not "stored"; a `nan` / `inf` target is refused. Mutation: 39 of 39.

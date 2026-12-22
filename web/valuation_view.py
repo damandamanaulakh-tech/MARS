@@ -111,8 +111,9 @@ def _store(doc: dict) -> bool:
             return True
         if not db.is_connected():
             return False
-        # an absent card and an empty card are the same stored state
-        return (db.load_settings(doc_id=DOC_ID).get("targets") or {}) == LAST["targets"]
+        # an absent card and an empty card are the same stored state; the read
+        # is strict (review 2): a failed read raises instead of handing back {}
+        return (db.load_settings_strict(doc_id=DOC_ID).get("targets") or {}) == LAST["targets"]
     except Exception:
         log.exception("valuation doc save failed (in-memory copy kept)")
         return False

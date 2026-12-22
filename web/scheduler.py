@@ -3544,7 +3544,12 @@ def refresh_liquid_universe(where: str = "weekly") -> dict:
         before = list(getattr(cfg, "custom_universe", ()) or ())
         picked_set = set(picked)
         cfg.custom_universe = tuple(picked)
-        db.save_settings({"custom_universe": list(picked)})
+        stored_ok = db.save_settings({"custom_universe": list(picked)})
+        if db.mongo_expected():
+            # Row S44 review 2: a rebuild the database did not take leaves the
+            # list in use ahead of the stored one; the next Settings save then
+            # writes it (and says so if that fails too). Not a read-back.
+            state.UNIVERSE_UNSAVED["on"] = not stored_ok
         added = sorted(set(picked) - set(before))
         dropped = sorted(set(before) - set(picked))
         # Owner ask 2026-09-04 ("where is details for new batch"): keep the

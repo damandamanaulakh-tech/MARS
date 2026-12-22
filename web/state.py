@@ -28,6 +28,14 @@ _PORTFOLIO: Optional[Portfolio] = None
 _ENGINE: Optional[TradingEngine] = None
 # Monkey-patched flag so trading/paper.py stays pure; web/state.py wraps save()
 _PORTFOLIO_SAVE_PATCHED = False
+#: Row S44 review 2 (22 Dec): True while the scan list IN USE is known to be
+#: ahead of the stored one - a Settings edit or a weekly rebuild whose write
+#: the database did not take. Only then does a Settings save whose box came
+#: back unchanged write the list (so "saved" covers it). Never set at start-up:
+#: a boot that could not read the stored settings runs on the code default
+#: list, and writing THAT over the stored weekly list would shrink the scan
+#: after the next restart.
+UNIVERSE_UNSAVED: dict = {"on": False}
 
 
 def _hydrate_portfolio_from_mongo(p: Portfolio, doc: dict) -> None:
