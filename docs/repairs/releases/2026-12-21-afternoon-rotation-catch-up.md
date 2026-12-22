@@ -87,3 +87,18 @@ default "14:30"); two tests that run the 14:30 job start from an empty rotation 
 rotation-history test makes its distinct rotations with a non-slot label (same-day 14:30 runs now resume one
 record) and pins that three same-day 14:30 runs leave one entry. Mutation check: 25 of 25 guards caught (one
 duplicate guard removed first).
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#271 squash-merged 05:25 IST 23 Dec 2026 on the owner's order ("ship S31 after
+S30 once all 12 checks pass"; cut-off "Until 15:00"; 22 Dec: "One at a time"), after the independent review
+rounds, all 12 CI checks passed on 54d22c1, the full local suite passed (5,313) and with live health clean
+(market closed, no job running; last book save 03:55 IST, write_error None, pending exports 0). Main = `25cc36f4a471a5b87eeef7402f4a672cdabb3a3c`.
+Live 05:26 IST 23 Dec: `/healthz` `build_commit` = `25cc36f4a471a5b87eeef7402f4a672cdabb3a3c`, book save confirmed 05:26:27 IST by the new
+process, write_error None, pending exports 0; `/healthz` `rotation.afternoon` is present and
+`rotation.running_now` reads false.
+
+Runtime proof owed: on a day the app restarts or sleeps across 14:30 IST, the afternoon rotation running or
+finishing from a 14:35 / 14:45 / 14:55 check (`/healthz` `rotation.afternoon`), or, past 15:00, the one
+journal line saying the afternoon rotation was skipped for the day. On a day the 14:30 slot runs normally
+nothing new is journaled.
