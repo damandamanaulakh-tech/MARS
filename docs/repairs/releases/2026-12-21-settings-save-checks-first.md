@@ -43,8 +43,8 @@ unparseable text is still skipped; a valid list edit sent with a 'nan' is not ha
 for both new refusals. 13 of the 16 fail on the code before this change (the other 3 pin unchanged behaviour).
 Review (22 Dec): a missing file is unreadable, not Nifty-200; a running name that left the file does not
 block an edit (a new name off the file is still refused); removing names saves with the file unreadable. The
-old stubs took no arguments, so they now assert the strict read (a stub that rejects the new argument would
-have passed the unreadable test for the wrong reason). One existing test overwrote the value its fixture
+old stubs took no arguments, so they now record the strict read and the test checks it outside the stub (the
+route catches anything raised inside it, so an assertion there could never fail - third review, 22 Dec). One existing test overwrote the value its fixture
 restores and left a one-name scan list for later tests; fixed.
 Mutation check: 14 of 14 guards caught (one equivalent mutation dropped).
 

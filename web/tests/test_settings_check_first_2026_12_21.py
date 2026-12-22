@@ -73,8 +73,10 @@ def test_a_too_long_list_leaves_everything_as_it_was(snap):
 def test_an_unreadable_stock_list_refuses_typed_names(snap, monkeypatch, broken):
     cfg, keep = snap
 
+    calls = []
+
     def load(*a, strict=False, **k):
-        assert strict is True, "the typed names must be checked against the file itself"
+        calls.append(strict)      # checked OUTSIDE: the route catches anything raised here
         if broken == "raise":
             raise OSError("file gone")
         return []
@@ -82,6 +84,7 @@ def test_an_unreadable_stock_list_refuses_typed_names(snap, monkeypatch, broken)
     r = _post(_client(), mode=_other_mode(cfg), custom_universe="TCS, MADEUPNAME",
               kelly_fraction="0.2")
     assert "saved=universe_unreadable" in r.headers["location"]
+    assert calls == [True], "the typed names must be checked against the file itself (strict read)"
     _unchanged(cfg, keep)
 
 
