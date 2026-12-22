@@ -258,6 +258,7 @@ def test_a_long_list_is_shown_as_30_names_and_a_count(eng):
     assert len(r["names"]) == 30 and r["not_fetched"] == 45
     listed = r["why"].split("left out of this pass: ", 1)[1].split(" and 15 more", 1)[0]
     assert listed.split(", ") == [f"T{i}" for i in range(30)]
+    assert "The next pass or the morning top-up fetches them" in r["why"]   # a daily pass
 
 
 def test_the_5_minute_pass_journals_a_cut_once_not_on_every_reuse(tmp_path, monkeypatch, neutral_context):
@@ -282,3 +283,6 @@ def test_the_5_minute_pass_journals_a_cut_once_not_on_every_reuse(tmp_path, monk
     rows = _rows(e.portfolio, "SCAN_FETCH_TIME_LIMIT")
     assert len(rows) == 1
     assert rows[0]["side_pass"] is True and rows[0]["names"] == ["LATE"]
+    # review 2: the 5-minute pass keeps the cut list for 30 minutes - it says so
+    assert "reuses this list for up to 30 minutes" in rows[0]["why"]
+    assert "The next pass or the morning top-up" not in rows[0]["why"]

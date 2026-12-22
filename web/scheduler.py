@@ -24,6 +24,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+from contextlib import contextmanager
 import time
 from datetime import datetime
 from typing import Optional
@@ -4149,10 +4150,15 @@ def _session_refresh() -> None:
     # scan (the 5-minute Intraday pass refetching its daily panel, an owner
     # Refresh) bounded by its 10-minute price-fetch limit, so the exit pass
     # waits for it and then runs, instead of losing the whole slot after 60 s.
-    wait = (SESSION_EXIT_LOCK_WAIT_S if _ROTATION_LOCK.locked()
-            else max(SESSION_EXIT_LOCK_WAIT_S, SESSION_EXIT_SCAN_WAIT_S))
+    # Row S30 (review 2): who holds the mode lock decides the wait, and it is
+    # re-read while waiting - not the rotation lock read once. A resume or the
+    # 14:30 catch-up holds the rotation lock while it prepares, WITHOUT the mode
+    # lock, and may then stand down; reading that as "a rotation runs its own
+    # exit pass" lost the slot. Only a rotation that holds the mode lock (and
+    # so runs the exit pass before its next category) ends the wait after 60 s.
+    wait = max(SESSION_EXIT_LOCK_WAIT_S, SESSION_EXIT_SCAN_WAIT_S)
     try:
-        with holding_mode_lock(timeout=wait):
+        with _exit_check_mode_lock():
             # Owner order 2026-10-21: a split must be absorbed before any exit
             # pass of an ex-date (BLSE). With the 30-minute interval the first
             # one is the 09:20 rotation's refresh or this 09:30 pass, not 09:15
@@ -4168,7 +4174,7 @@ def _session_refresh() -> None:
         # an exit pass before each category (_LAST_EXIT_PASS), so when it IS
         # the holder the slot really is covered — say which case this is
         # instead of assuming the good one.
-        if _ROTATION_LOCK.locked():
+        if _ROTATION_HOLDS_MODE["on"]:
             log.info("[session] rotation running — its own exit pass covers this slot")
         else:
             log.warning("[session] EXIT PASS SKIPPED: the mode lock is held by "
@@ -4187,12 +4193,48 @@ def _session_refresh() -> None:
 # down to the rotation's own exit pass. Short on purpose: anything longer
 # than a single scan pass is a rotation, which checks exits itself.
 SESSION_EXIT_LOCK_WAIT_S = 60.0
-# Row S30 (review 1): when no rotation is running, the exit pass waits this
-# long for the holder - a scan's 10-minute price-fetch limit plus a minute -
-# then runs. Waiting only 60 s there skipped the slot (next check 30 minutes
+# Row S30 (review 1, review 2): when no rotation holds the mode lock, the exit
+# pass waits this long for the holder, then runs. The longest single holder is
+# the 5-minute Intraday pass that reaches the scan's 10-minute price-fetch
+# limit: 600 s, + up to 30 s for the request already running at the limit,
+# + 30 s for the benchmark fetch, + the 90 s intraday-bar budget, + a minute
+# for scoring = 810 s. Waiting less skipped the slot (next check 30 minutes
 # later), so stops went an hour unchecked behind one slow scan.
-SESSION_EXIT_SCAN_WAIT_S = 660.0
+SESSION_EXIT_SCAN_WAIT_S = 810.0
+# How often the waiting exit check looks again at who holds the lock.
+SESSION_EXIT_POLL_S = 5.0
+# True while _run_category_rotation holds the mode lock (it then runs the exit
+# pass itself before each category). The rotation LOCK alone does not say
+# that: a resume or catch-up holds it while it prepares, then may stand down.
+_ROTATION_HOLDS_MODE: dict = {"on": False}
 _LAST_EXIT_PASS: dict = {"t": None}
+
+
+@contextmanager
+def _exit_check_mode_lock():
+    """Row S30 (review 2): the mode lock for the 30-minute exit check. Waits up
+    to SESSION_EXIT_SCAN_WAIT_S for a single holder; stands down after
+    SESSION_EXIT_LOCK_WAIT_S only while a rotation holds the lock (it runs the
+    same exit pass itself). The holder is looked at again every
+    SESSION_EXIT_POLL_S, so a rotation that starts or ends mid-wait counts.
+    Raises ModeBusy when it stands down."""
+    from trading.modes import MODE_LOCK, ModeBusy
+    start = time.monotonic()
+    while True:
+        waited = time.monotonic() - start
+        rotation = bool(_ROTATION_HOLDS_MODE["on"])
+        limit = (SESSION_EXIT_LOCK_WAIT_S if rotation
+                 else max(SESSION_EXIT_LOCK_WAIT_S, SESSION_EXIT_SCAN_WAIT_S))
+        left = limit - waited
+        if left <= 0:
+            raise ModeBusy("a rotation holds the mode lock" if rotation
+                           else "the mode lock stayed busy")
+        if MODE_LOCK.acquire(timeout=min(SESSION_EXIT_POLL_S, left)):
+            break
+    try:
+        yield
+    finally:
+        MODE_LOCK.release()
 
 
 def _mark_exit_pass() -> None:
@@ -4250,6 +4292,7 @@ def _run_category_rotation(eng, cfg, where: str, lock_wait=None) -> list:
         log.info("[%s] mode lock busy after %.0fs — standing down", where,
                  float(lock_wait))
         return [f"{where}: another scan holds the mode lock — standing down"]
+    _ROTATION_HOLDS_MODE["on"] = True     # row S30 review 2: read by the exit check
     original_mode = getattr(cfg, "mode", "swing")
     try:
         if not progress.checkpoint(eng.portfolio, rot):
@@ -4322,6 +4365,7 @@ def _run_category_rotation(eng, cfg, where: str, lock_wait=None) -> list:
             cfg.mode = original_mode
             cfg.apply_mode_preset()
         finally:
+            _ROTATION_HOLDS_MODE["on"] = False
             MODE_LOCK.release()
     return summary
 
@@ -4652,9 +4696,9 @@ def _daily_universe_topup() -> None:
     day. It is TIME, not memory — each name is loaded, merged and saved
     before the next, so the working set stays one frame deep. Since row S30
     (owner 2026-12-21) one run stops at DAILY_TOPUP_LIMIT_S (25 minutes):
-    held names go first, then the names the last run left out, and the names
-    not reached are named in the journal and go first next time (held names,
-    then the breadth gate's study panel, lead). It is also
+    held names go first (those the last run left out at their head), then the
+    breadth gate's study panel, then the other names the last run left out,
+    then the rest; the names not reached are named in the journal. It is also
     load-bearing: fetch_daily treats a stored doc older than
     data.STORE_MAX_AGE_DAYS as stale and falls back to the network, which is
     capped at MAX_NETWORK_FALLBACK names per scan — without this pass the
@@ -4683,9 +4727,9 @@ def _daily_universe_topup() -> None:
         scope = set(custom) | set(held) | set(study_panel())
         # Row S30 (owner 2026-12-21: the morning top-up at most 25 minutes):
         # held names first (those the last run's limit left out at their
-        # head), then the other names it left out, then the rest - so a name
-        # cut one morning goes first the next (review 1: a cut HELD name went
-        # back to its alphabetical place and was cut again every morning).
+        # head), then the study panel, then the other names it left out, then
+        # the rest (review 1: a cut HELD name went back to its alphabetical
+        # place and was cut again every morning).
         carry = [t for t in _topup_carry() if t in scope]
         held_set = set(held)
         # then the study panel the breadth gate reads (review 1: behind the
@@ -4724,8 +4768,10 @@ def _daily_universe_topup() -> None:
                         f"limit with {len(left)} name(s) not refreshed this "
                         f"morning: {', '.join(shown)}"
                         + (f" and {more} more" if more > 0 else "")
-                        + ". They go first at the next top-up; meanwhile the "
-                        "scan uses their stored prices (a day older).")
+                        + ". At the next top-up they come right after the held "
+                        "names and the breadth gate's study panel; until they are "
+                        "fetched the scan uses whatever is stored for them (a day "
+                        "or more older, or nothing for a name just added to the list).")
                 entry.update({"stopped": "time_limit", "not_refreshed": len(left),
                               "names": shown})
             entry["why"] = why
@@ -4744,7 +4790,8 @@ DAILY_TOPUP_KEY = "daily_topup_date"
 # held the day's buying back for as long as it took (exits were not held: the
 # top-up does not take the mode lock). A run that stops still counts as the
 # day's top-up (09:20 does not start another 25 minutes); the names it did not
-# reach are kept under DAILY_TOPUP_CARRY_KEY and go first at the next top-up.
+# reach are kept under DAILY_TOPUP_CARRY_KEY and come right after the held
+# names and the study panel at the next top-up.
 DAILY_TOPUP_LIMIT_S = 1500.0
 DAILY_TOPUP_CARRY_KEY = "daily_topup_carry"
 

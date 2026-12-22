@@ -66,7 +66,8 @@ from .data import fetch_daily, fetch_daily_network, network_time_limit
 # Row S30 (owner 2026-12-21, "10 min scan, 25 min top-up"): one scan pass may
 # spend at most this many seconds fetching, over the network, the prices it
 # does not have stored. The names not reached in time are left out of that
-# pass and named in the journal (SCAN_FETCH_TIME_LIMIT); the next pass or the
+# pass and named in the journal (SCAN_FETCH_TIME_LIMIT); the next pass (for the
+# 5-minute Intraday pass, the first full fetch after its 30-minute reuse) or the
 # morning top-up fetches them. Covers the scanned list's fetch, not the one
 # benchmark fetch after it (one name, its own 30-second timeout).
 SCAN_FETCH_LIMIT_S = 600.0
@@ -5913,8 +5914,11 @@ class TradingEngine:
                     f"the {int(SCAN_FETCH_LIMIT_S // 60)}-minute limit, so {n} "
                     f"name(s) were left out of this pass: {', '.join(names)}"
                     + (f" and {more} more" if more > 0 else "")
-                    + ". The next pass or the morning top-up fetches them; "
-                    "names that were already stored were scanned as usual."),
+                    + (". The 5-minute pass reuses this list for up to 30 minutes; the "
+                       "first full fetch after that, or the morning top-up, fetches them; "
+                       if side_pass else
+                       ". The next pass or the morning top-up fetches them; ")
+                    + "names that were already stored were scanned as usual."),
         })
 
     def _journal_once_a_day(self, action: str, now: datetime,

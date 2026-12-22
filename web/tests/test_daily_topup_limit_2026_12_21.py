@@ -4,8 +4,8 @@ the rotation lock and the 30-minute exit check counts as covered, so an
 unbounded run on a bad network kept exits off for as long as it took.
 
 A run that stops still counts as the day's top-up (09:20 does not start
-another 25 minutes); held names go first, then the names the last run left
-out, and the names not reached are named in the journal and go first next
+another 25 minutes); held names go first, then the study panel, then the names
+the last run left out, and the names not reached are named in the journal next
 time. No refused or partial run marks anything it did not do."""
 from __future__ import annotations
 
@@ -121,6 +121,12 @@ def test_a_stopped_run_names_who_it_left_and_counts_as_done(wired):
     assert r["names"] == [f"N{i}" for i in range(30)]
     assert "25-minute limit" in r["why"] and "and 5 more" in r["why"]
     assert "2 FAILED of 937" in r["why"]
+    # review 2: a cut name that is not held comes after the held names and the
+    # study panel - the line no longer says it goes first
+    assert "come right after the held names and the breadth gate's study panel" in r["why"]
+    assert "go first" not in r["why"]
+    # critic: a name cut twice, or one just added, is not 'a day older'
+    assert "a day or more older, or nothing for a name just added" in r["why"]
 
 
 def test_a_stop_with_no_failures_is_still_journaled(wired):

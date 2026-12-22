@@ -108,8 +108,10 @@ def test_the_timed_exit_pass_never_blocks_behind_a_rotation(monkeypatch):
     t = threading.Thread(target=hold, daemon=True)
     t.start()
     held.wait(2)
-    # row S30: the short wait applies while a ROTATION holds the lock (a
+    # row S30: the short wait applies while a ROTATION holds the mode lock (a
     # single scan is waited for, up to its price-fetch limit)
+    monkeypatch.setitem(scheduler._ROTATION_HOLDS_MODE, "on", True)
+    monkeypatch.setattr(scheduler, "SESSION_EXIT_POLL_S", 0.05)
     assert scheduler._ROTATION_LOCK.acquire(blocking=False)
     try:
         t0 = time.monotonic()

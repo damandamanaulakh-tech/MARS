@@ -1058,7 +1058,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "",
     "fix_commit": "",
-    "test_result": "web/tests/test_daily_topup_limit_2026_12_21.py (10); mutation 30 of 30 (with NEW-25); review 1 done; full suite and review 2 pending.",
+    "test_result": "web/tests/test_daily_topup_limit_2026_12_21.py (10); mutation 36 of 36 (with NEW-25); reviews 1 and 2 done (review 2: top-up wording fixed); full suite pending.",
     "deployment_revision": "",
     "source_sheet": "Flaws",
     "source_row": 42
@@ -5258,7 +5258,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "",
     "fix_commit": "",
-    "test_result": "trading/tests/test_scan_fetch_limit_2026_12_21.py (11), web/tests/test_exit_wait_for_a_scan_2026_12_21.py (4); mutation 30 of 30 (with NEW-06); review 1 done (1 upheld + 3 critic points fixed); full suite and review 2 pending.",
+    "test_result": "trading/tests/test_scan_fetch_limit_2026_12_21.py (11), web/tests/test_exit_wait_for_a_scan_2026_12_21.py (8); mutation 36 of 36 (with NEW-06); review 1 (1 upheld + 3 critic points) and review 2 (exit wait 810 s, decided by the mode-lock holder; 2 wordings) fixed; full suite pending.",
     "deployment_revision": "",
     "source_sheet": "Owner request",
     "source_row": ""

@@ -148,8 +148,8 @@ def test_an_unlocked_heavy_read_keeps_its_old_behaviour():
 def test_a_skipped_exit_pass_says_so_when_no_rotation_holds_the_lock(monkeypatch, caplog):
     """The log line was the reason the freeze looked like nothing at all."""
     from trading.modes import ModeBusy
-    monkeypatch.setattr('trading.modes.holding_mode_lock',
-                        lambda **k: (_ for _ in ()).throw(ModeBusy('held')))
+    monkeypatch.setattr(scheduler, '_exit_check_mode_lock',
+                        lambda: (_ for _ in ()).throw(ModeBusy('held')))
     monkeypatch.setattr(scheduler, '_check_pending_orders', lambda where: None)
     assert not scheduler._ROTATION_LOCK.locked()
     with caplog.at_level('INFO'):
@@ -161,9 +161,10 @@ def test_a_skipped_exit_pass_says_so_when_no_rotation_holds_the_lock(monkeypatch
 
 def test_a_real_rotation_still_reports_the_slot_as_covered(monkeypatch, caplog):
     from trading.modes import ModeBusy
-    monkeypatch.setattr('trading.modes.holding_mode_lock',
-                        lambda **k: (_ for _ in ()).throw(ModeBusy('held')))
+    monkeypatch.setattr(scheduler, '_exit_check_mode_lock',
+                        lambda: (_ for _ in ()).throw(ModeBusy('held')))
     monkeypatch.setattr(scheduler, '_check_pending_orders', lambda where: None)
+    monkeypatch.setitem(scheduler._ROTATION_HOLDS_MODE, 'on', True)   # row S30 review 2
     with scheduler._ROTATION_LOCK:
         with caplog.at_level('INFO'):
             scheduler._session_refresh()

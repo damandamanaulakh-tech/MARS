@@ -41,14 +41,19 @@ Top-up (`trading/history_store.py`, `web/scheduler.py`):
 - `top_up_history` now also returns `remaining_tickers`: the names a bounded run did not reach.
 - Order: held names first, those the last run's limit left out at their head; then the 191 study-panel
   names the breadth gate reads; then the other names it left out (kept in the `data_refresh` settings
-  doc under `daily_topup_carry`, filtered to the current list); then the rest. A name cut one morning
-  goes first the next, held or not.
-- The 30-minute exit check (`_session_refresh`): when no rotation is running, the holder of the mode
-  lock is a single scan (the 5-minute Intraday pass refetching its daily panel, an owner Refresh),
-  bounded by its 10-minute price-fetch limit, so the exit check now waits up to
-  `SESSION_EXIT_SCAN_WAIT_S = 660` s for it and then runs. Before, it gave up after 60 s and lost the
-  whole slot (next check 30 minutes later). With a rotation running it still stands down after 60 s:
-  the rotation runs the exit pass itself between categories (review 1).
+  doc under `daily_topup_carry`, filtered to the current list); then the rest. A held name cut one
+  morning goes first the next; any other cut name comes right after the held names and the panel.
+- The 30-minute exit check (`_session_refresh`): when no rotation holds the mode lock, the holder is a
+  single scan (the 5-minute Intraday pass refetching its daily panel, an owner Refresh), so the exit
+  check now waits up to `SESSION_EXIT_SCAN_WAIT_S = 810` s for it and then runs: the 10-minute fetch
+  limit + up to 30 s for the request running at the limit + 30 s for the benchmark + the 90 s
+  intraday-bar budget + a minute of scoring (review 2; 660 s was shorter than that pass). Before, it
+  gave up after 60 s and lost the whole slot (next check 30 minutes later). It stands down after 60 s
+  only while a ROTATION holds the mode lock (`_ROTATION_HOLDS_MODE`, set by `_run_category_rotation`
+  for as long as it holds it): that rotation runs the exit pass itself before its next category. The
+  holder is looked at again every 5 s while waiting (review 2: a resume or the 14:30 catch-up holds
+  the rotation lock while it prepares, without the mode lock, and may then stand down - reading the
+  rotation lock once lost the slot).
 - A run that stops counts as the day's top-up: the ledger is written and 09:20 does not start a
   second 25 minutes. The journal line `DATA_REFRESH_DAILY` says it STOPPED at the 25-minute limit,
   with the count and the first 30 names. An unreadable carry only loses the order; the run goes on.
@@ -63,8 +68,8 @@ Top-up (`trading/history_store.py`, `web/scheduler.py`):
 - With the app asleep at 08:30, the 09:20 job's top-up now stops at 25 minutes, so the day's scans
   (and buys) start at most about 25 minutes late instead of as late as a bad network made them.
 - On a full morning the top-up takes about 25 minutes (the 14 Oct keep-alive reading: ~25 minutes
-  for ~1,300 names), so some names may be left a day older on some mornings; they go first the next
-  morning. The scan keeps using a stored history up to 5 days old (`STORE_MAX_AGE_DAYS`), so those
+  for ~1,300 names), so some names may be left a day older on some mornings; the next morning they
+  come right after the held names and the panel (a name cut two mornings running is two days older). The scan keeps using a stored history up to 5 days old (`STORE_MAX_AGE_DAYS`), so those
   names are still scanned, on bars one session older.
 
 ## Known limits
@@ -92,6 +97,19 @@ each checked in the code and fixed: the exit check gave up after 60 s behind a s
 (now waits up to 660 s when no rotation runs); the study panel now goes before the carry; and this
 record's first draft said the top-up held exits back, which it does not (it delayed buying).
 
+## Review 2 (22 Dec)
+
+Three reviewers (S30, S39, S46 together), a skeptic each and a critic. Upheld and fixed on S30, each
+with a test that fails on the code before it: the exit wait (660 s) was shorter than the 5-minute
+Intraday pass that reaches the fetch limit (now 810 s, built from the pass's own limits); the wait was
+chosen by reading the rotation lock once, so a resume or catch-up that was only preparing cost the
+slot (now decided by who holds the MODE lock, looked at again while waiting); the top-up line said a
+cut name "goes first" next time - only a held one does, the rest come after the held names and the
+study panel - and (critic) that their prices are "a day older", which is false for a name cut twice
+or just added. Refuted: the 5-minute pass's journal line saying "the next pass fetches them" (the
+pass keeps its cut list for 30 minutes on purpose - refetching every 5 minutes on a bad network would
+hold the lock longer); the line now says so exactly anyway.
+
 ## Tests
 
 - `trading/tests/test_scan_fetch_limit_2026_12_21.py`: no deadline = the old fetch; the Upstox loop
@@ -105,8 +123,11 @@ record's first draft said the top-up held exits back, which it does not (it dela
   the run; 09:20 does not start a second 25 minutes after a stopped 08:30; `top_up_history` lists
   the names it did not reach; (review 1) a held name cut one morning goes first the next; a stop with
   no failures is still journaled; the study panel goes before the carry.
-- `web/tests/test_exit_wait_for_a_scan_2026_12_21.py`: the wait is the scan limit plus a minute; a
-  slow single scan is waited for and the exit pass then runs; a holder past that wait still stands
-  down and says so; behind a rotation the short wait still applies. The existing "never blocks behind
-  a rotation" test now holds the rotation lock, the state it names.
-- Mutation check: 30 of 30 guards caught (after removing one redundant step found by it).
+- `web/tests/test_exit_wait_for_a_scan_2026_12_21.py`: the wait covers the longest single scan (810 s
+  built from its parts); a slow single scan is waited for and the exit pass then runs; a holder past
+  that wait still stands down and says so; behind a rotation holding the mode lock the short wait
+  still applies; (review 2) a rotation that is only preparing does not cost the slot; a rotation that
+  takes the lock mid-wait ends the wait; the rotation says when it holds the mode lock, and the flag
+  is cleared when a pass crashes. The existing "never blocks behind a rotation" tests now set the
+  rotation's mode-lock flag, the state they name.
+- Mutation check: 36 of 36 guards caught.
