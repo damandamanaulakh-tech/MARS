@@ -62,17 +62,24 @@ Top-up (`trading/history_store.py`, `web/scheduler.py`):
 
 - No buy, sell, size or exit rule changes. On a bad network the price fetch of a scan pass now stops
   at about 10 minutes with the names it could read, instead of waiting up to an hour. For the
-  Momentum and Intraday passes that is the whole network wait; the Short, Swing and Positional passes
-  also look up news per scored stock (see Known limits), which this row does not bound. A stock left
-  out of one pass is simply not considered for a buy in that pass.
+  Momentum pass that is the whole network wait; the Intraday, Short, Swing and Positional passes also
+  look up news per scored stock (review 3: Intraday weights the catalyst 10%; see Known limits), which
+  this row does not bound. A stock left out of one pass is simply not considered for a buy in that pass.
 - With the app asleep at 08:30, the 09:20 job's top-up now stops at 25 minutes, so the day's scans
   (and buys) start at most about 25 minutes late instead of as late as a bad network made them.
 - On a full morning the top-up takes about 25 minutes (the 14 Oct keep-alive reading: ~25 minutes
-  for ~1,300 names), so some names may be left a day older on some mornings; the next morning they
-  come right after the held names and the panel (a name cut two mornings running is two days older). The scan keeps using a stored history up to 5 days old (`STORE_MAX_AGE_DAYS`), so those
-  names are still scanned, on bars one session older.
+  for ~1,300 names), so some names may be left a day older on some mornings; the next morning the held
+  ones among them go first and the rest come right after the held names and the panel (a name cut two
+  mornings running is two days older). The scan keeps using a stored history up to 5 days old
+  (`STORE_MAX_AGE_DAYS`), so those names are still scanned, on older bars.
 
 ## Known limits
+
+- The 810 s exit wait covers the 5-minute Intraday pass's price fetch, benchmark, intraday bars and
+  scoring, but not the news call each scored name makes (Intraday gives the catalyst a 10% weight, Short,
+  Swing and Positional more). On a network where Yahoo stalls while Upstox answers, a pass can hold the
+  scan lock longer than 810 s; the exit check then stands down for that slot with its warning, and the
+  next check runs 30 minutes later. Bounding the news call is its own change.
 
 - The limit covers the scanned list's price fetch. The one benchmark fetch after it (one name, its
   own 30-second timeout) and other network calls inside a pass are not bounded by this row: the
@@ -110,6 +117,16 @@ or just added. Refuted: the 5-minute pass's journal line saying "the next pass f
 pass keeps its cut list for 30 minutes on purpose - refetching every 5 minutes on a bad network would
 hold the lock longer); the line now says so exactly anyway.
 
+## Review 3 (22 Dec)
+
+Four reviewers over the 22 Dec fixes (S25, S30, S31, S46), a skeptic each and a critic. Upheld on S30 and
+fixed: the owner's strategy batch holds the mode lock for all its passes and runs the exit pass before each,
+but did not set the rotation flag, so the exit check waited 810 s behind it and then logged a false "stops
+NOT checked" (the batch now sets `_ROTATION_HOLDS_MODE` while it holds the lock, cleared in its finally);
+the 810 s note now says the per-name news call is NOT bounded (Intraday weights the catalyst 10%), see
+Known limits; the top-up STOPPED line now says held names among the cut go first and the rest come after
+the held names and the panel. The critic found nothing further.
+
 ## Tests
 
 - `trading/tests/test_scan_fetch_limit_2026_12_21.py`: no deadline = the old fetch; the Upstox loop
@@ -130,4 +147,6 @@ hold the lock longer); the line now says so exactly anyway.
   takes the lock mid-wait ends the wait; the rotation says when it holds the mode lock, and the flag
   is cleared when a pass crashes. The existing "never blocks behind a rotation" tests now set the
   rotation's mode-lock flag, the state they name.
-- Mutation check: 36 of 36 guards caught.
+- `web/tests/test_strategy_batch_2026_11_26.py` (review 3): the batch says it holds the mode lock while it
+  runs, clears the flag after a crash, and never sets it when another scan holds the lock.
+- Mutation check: 39 of 39 guards caught.

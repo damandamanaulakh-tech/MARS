@@ -4194,17 +4194,21 @@ def _session_refresh() -> None:
 # than a single scan pass is a rotation, which checks exits itself.
 SESSION_EXIT_LOCK_WAIT_S = 60.0
 # Row S30 (review 1, review 2): when no rotation holds the mode lock, the exit
-# pass waits this long for the holder, then runs. The longest single holder is
-# the 5-minute Intraday pass that reaches the scan's 10-minute price-fetch
-# limit: 600 s, + up to 30 s for the request already running at the limit,
-# + 30 s for the benchmark fetch, + the 90 s intraday-bar budget, + a minute
-# for scoring = 810 s. Waiting less skipped the slot (next check 30 minutes
-# later), so stops went an hour unchecked behind one slow scan.
+# pass waits this long for the holder, then runs. Sized on the 5-minute
+# Intraday pass that reaches the scan's 10-minute price-fetch limit: 600 s,
+# + up to 30 s for the request already running at the limit, + 30 s for the
+# benchmark fetch, + the 90 s intraday-bar budget, + a minute for scoring =
+# 810 s. Waiting less skipped the slot (next check 30 minutes later), so stops
+# went an hour unchecked behind one slow scan. NOT bounded (review 3): the
+# news call each scored name makes (Intraday weights the catalyst 10%) - on a
+# network where Yahoo stalls but Upstox answers, a pass can outlast 810 s and
+# the check then stands down with its warning (a known limit in the record).
 SESSION_EXIT_SCAN_WAIT_S = 810.0
 # How often the waiting exit check looks again at who holds the lock.
 SESSION_EXIT_POLL_S = 5.0
-# True while _run_category_rotation holds the mode lock (it then runs the exit
-# pass itself before each category). The rotation LOCK alone does not say
+# True while _run_category_rotation, or the owner's strategy batch
+# (web/strategy_batch.py, review 3), holds the mode lock: both run the exit
+# pass themselves before each category. The rotation LOCK alone does not say
 # that: a resume or catch-up holds it while it prepares, then may stand down.
 _ROTATION_HOLDS_MODE: dict = {"on": False}
 _LAST_EXIT_PASS: dict = {"t": None}
@@ -4768,10 +4772,11 @@ def _daily_universe_topup() -> None:
                         f"limit with {len(left)} name(s) not refreshed this "
                         f"morning: {', '.join(shown)}"
                         + (f" and {more} more" if more > 0 else "")
-                        + ". At the next top-up they come right after the held "
-                        "names and the breadth gate's study panel; until they are "
-                        "fetched the scan uses whatever is stored for them (a day "
-                        "or more older, or nothing for a name just added to the list).")
+                        + ". At the next top-up the held ones among them go first "
+                        "and the rest come right after the held names and the "
+                        "breadth gate's study panel; until they are fetched the "
+                        "scan uses whatever is stored for them (a day or more "
+                        "older, or nothing for a name just added to the list).")
                 entry.update({"stopped": "time_limit", "not_refreshed": len(left),
                               "names": shown})
             entry["why"] = why

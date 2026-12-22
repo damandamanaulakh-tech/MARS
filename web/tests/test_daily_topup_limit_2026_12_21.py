@@ -123,8 +123,9 @@ def test_a_stopped_run_names_who_it_left_and_counts_as_done(wired):
     assert "2 FAILED of 937" in r["why"]
     # review 2: a cut name that is not held comes after the held names and the
     # study panel - the line no longer says it goes first
-    assert "come right after the held names and the breadth gate's study panel" in r["why"]
-    assert "go first" not in r["why"]
+    assert "the held ones among them go first" in r["why"]                    # review 3
+    assert "the rest come right after the held names and the breadth gate's study panel" in r["why"]
+    assert "They go first at the next top-up" not in r["why"]               # the old blanket claim
     # critic: a name cut twice, or one just added, is not 'a day older'
     assert "a day or more older, or nothing for a name just added" in r["why"]
 

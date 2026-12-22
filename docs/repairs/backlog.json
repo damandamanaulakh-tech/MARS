@@ -1058,7 +1058,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "",
     "fix_commit": "",
-    "test_result": "web/tests/test_daily_topup_limit_2026_12_21.py (10); mutation 36 of 36 (with NEW-25); reviews 1 and 2 done (review 2: top-up wording fixed); full suite pending.",
+    "test_result": "web/tests/test_daily_topup_limit_2026_12_21.py (10); mutation 39 of 39 (with NEW-25); three reviews fixed (top-up wording); whole-queue suite 5,327 passed before review 3.",
     "deployment_revision": "",
     "source_sheet": "Flaws",
     "source_row": 42
@@ -5258,7 +5258,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "",
     "fix_commit": "",
-    "test_result": "trading/tests/test_scan_fetch_limit_2026_12_21.py (11), web/tests/test_exit_wait_for_a_scan_2026_12_21.py (8); mutation 36 of 36 (with NEW-06); review 1 (1 upheld + 3 critic points) and review 2 (exit wait 810 s, decided by the mode-lock holder; 2 wordings) fixed; full suite pending.",
+    "test_result": "trading/tests/test_scan_fetch_limit_2026_12_21.py (11), web/tests/test_exit_wait_for_a_scan_2026_12_21.py (8), web/tests/test_strategy_batch_2026_11_26.py (+3); mutation 39 of 39 (with NEW-06); three reviews fixed (review 3: the strategy batch sets the rotation flag; news call listed as a known limit); whole-queue suite 5,327 passed before review 3.",
     "deployment_revision": "",
     "source_sheet": "Owner request",
     "source_row": ""

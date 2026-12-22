@@ -373,3 +373,41 @@ def test_status_of_orphan_is_readonly_and_duplicate_never_replays(rig, monkeypat
     assert start(rig)['status'] == 'interrupted'
     assert rig.p.strategy_batch == before and rig.workers == []
     assert rig.calls == rig.refreshes == []
+
+
+# Row S30 (review 3, 22 Dec): like a rotation, the batch runs the exit pass
+# before every pass, so it says so while it holds the mode lock - the
+# 30-minute exit check then stands down after 60 s instead of waiting 810 s
+# and logging a false "stops NOT checked".
+
+def test_the_batch_says_it_holds_the_mode_lock_while_it_runs(rig, monkeypatch):
+    seen = []
+    normal = rig.e.refresh
+    monkeypatch.setattr(rig.e, 'refresh', lambda: (seen.append(scheduler._ROTATION_HOLDS_MODE['on']), normal())[1])
+    assert scheduler._ROTATION_HOLDS_MODE['on'] is False
+    start(rig)
+    assert run(rig)['status'] == 'complete'
+    assert seen == [True] * len(MODES)
+    assert scheduler._ROTATION_HOLDS_MODE['on'] is False
+
+
+def test_the_flag_is_cleared_when_a_batch_pass_crashes(rig, monkeypatch):
+    def fail():
+        raise RuntimeError('isolated engine interruption')
+    monkeypatch.setattr(rig.e, 'scan', fail)
+    start(rig)
+    assert run(rig)['status'] == 'failed'
+    assert scheduler._ROTATION_HOLDS_MODE['on'] is False
+
+
+def test_a_busy_batch_never_sets_the_flag(rig):
+    assert batch.MODE_LOCK.acquire(blocking=False)
+    try:
+        def other():
+            start(rig)
+            run(rig)
+        t = threading.Thread(target=other)
+        t.start(); t.join(10)
+    finally:
+        batch.MODE_LOCK.release()
+    assert scheduler._ROTATION_HOLDS_MODE['on'] is False
