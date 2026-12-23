@@ -5510,7 +5510,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "Part 1: trading/tests/test_ca_window_2026_12_23.py (35), web/tests/test_ca_window_jobs_2026_12_23.py (24); mutation check 46 of 46; independent review 23 Dec: 14 points (2 found twice), 2 recorded, the rest fixed. Full suite pending.",
+    "test_result": "Part 1: trading/tests/test_ca_window_2026_12_23.py (36), web/tests/test_ca_window_jobs_2026_12_23.py (28); mutation check 54 of 54; two independent reviews 23 Dec: 18 points, 2 recorded, the rest fixed. Full suite pending.",
     "deployment_revision": "",
     "source_sheet": "Exit-rule audit 2026-12-01",
     "source_row": "U2"

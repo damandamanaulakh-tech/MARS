@@ -229,7 +229,8 @@ def test_the_health_page_says_when_the_list_was_read_and_names_no_stock(nse, mon
 
 # ---- review of 23 Dec
 
-def test_an_exit_check_waits_for_an_ask_already_under_way(held, nse, monkeypatch):
+@pytest.mark.parametrize("first_check", [False, True])
+def test_an_exit_check_waits_for_an_ask_already_under_way(held, nse, monkeypatch, first_check):
     """Two jobs start in one second: the second must not check the stop while
     the first is a second away from the answer."""
     go, inside = threading.Event(), threading.Event()
@@ -240,14 +241,16 @@ def test_an_exit_check_waits_for_an_ask_already_under_way(held, nse, monkeypatch
             inside.set(); go.wait(5)
         return real(url, timeout)
     monkeypatch.setattr(tca, "_nse_get", slow)
-    scheduler._CA_FETCH_DAY = scheduler._ist_today_iso()
+    if not first_check:
+        scheduler._CA_FETCH_DAY = scheduler._ist_today_iso()
+    nse["name"] = None                                              # the holding's own question is refused at once
     first = threading.Thread(target=scheduler._ca_window_ask, args=("resume",)); first.start()
     assert inside.wait(5)
     threading.Timer(0.3, go.set).start()
     p, _ = held; n0 = len(p.decision_journal)
     scheduler.apply_corporate_actions_job("session", today=TODAY)
     first.join(5)
-    assert nse["asked"] == ["window"] and not _mine(p, n0, "CORPORATE_ACTIONS_NOT_READ_TODAY")
+    assert nse["asked"].count("window") == 1 and not _mine(p, n0, "CORPORATE_ACTIONS_NOT_READ_TODAY")
 
 
 def test_a_slowly_sent_answer_cannot_hold_the_exit_check(nse, monkeypatch):
@@ -326,3 +329,46 @@ def test_the_stored_list_is_picked_up_after_a_start_without_the_database(nse, mo
     nse["window"] = None
     assert scheduler._ca_window_ask("session") is False
     assert tca.window_info()["day"] == (TODAY - timedelta(days=1)).isoformat() and tca.window_rows("BLSE")
+
+
+def test_the_owners_refresh_asks_first(held, nse, monkeypatch):
+    from fastapi.testclient import TestClient
+    from web import auth
+    from web.main import app
+    order = []
+    monkeypatch.setattr(auth, "current_user", lambda r: {"email": "o", "role": "owner", "name": "o"})
+    monkeypatch.setattr(state.engine(), "refresh", lambda *a, **k: order.append(scheduler.ca_window_today()))
+    TestClient(app).post("/refresh", follow_redirects=False)
+    assert order == [True] and nse["asked"] == ["window"]
+
+
+def test_every_caller_of_the_exit_check_asks_first():
+    """A new caller of engine.refresh() must not check stops on an ex-date
+    without having asked; the 15:35 pass only marks (the market is closed)."""
+    import ast
+    import pathlib
+    web = pathlib.Path(scheduler.__file__).parent
+    asks = {"ask_nse_before_exit_check", "apply_corporate_actions_job"}
+    missing = []
+    for path in [web / "scheduler.py", web / "strategy_batch.py", *(web / "routes").glob("*.py")]:
+        for fn in [n for n in ast.walk(ast.parse(path.read_text())) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]:
+            calls = [(c.lineno, getattr(c.func, "attr", getattr(c.func, "id", ""))) for c in ast.walk(fn) if isinstance(c, ast.Call)]
+            for line, name in calls:
+                if name == "refresh" and not any(n in asks and at < line for at, n in calls):
+                    missing.append(f"{path.name}:{fn.name}")
+    assert sorted(missing) == ["scheduler.py:_eod_refresh",                    # 15:35: marks only, no stop is checked
+                               "scheduler.py:_sector_identity_refresh"]        # another refresh()
+
+
+def test_answers_read_at_night_are_not_this_mornings(held, nse):
+    p, pos = held; n0 = len(p.decision_journal)
+    nse["name"] = [_row(subject="Dividend - Rs 5 Per Share")]
+    with freeze_time("2026-12-22 20:50:00"):                      # 02:20 IST, 23 Dec: list and names answered
+        scheduler.apply_corporate_actions_job("catchup", today=date(2026, 12, 23))
+        assert not _mine(p, n0, "CORPORATE_ACTIONS_NOT_READ_TODAY")
+    nse["window"] = nse["name"] = None
+    with freeze_time("2026-12-23 04:00:00"):                      # 09:30, and NSE has been silent since
+        _again()
+        scheduler.apply_corporate_actions_job("session", today=date(2026, 12, 23))
+    said = _mine(p, n0, "CORPORATE_ACTIONS_NOT_READ_TODAY")
+    assert len(said) == 1 and "the list read before 08:00 today is used" in said[0]["why"]

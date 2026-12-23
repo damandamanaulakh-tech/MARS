@@ -121,7 +121,7 @@ def test_an_owner_sale_on_a_live_price_settles_the_action_first(book, monkeypatc
     monkeypatch.setattr(state, "marks", lambda tickers, max_age=None: (qe.QuoteBatch(dict(batch), evidence=dict(batch.evidence)), True))
     act = {"symbol": "BLSE", "ex_date": ex, "kind": "bonus", "ratio": 2.0, "subject": "Bonus 1:1",
            "isin": "", "source": "test"}
-    monkeypatch.setattr("trading.corporate_actions.actions_for_many", lambda syms: {"BLSE": [act]})
+    monkeypatch.setattr("trading.corporate_actions.actions_for_many", lambda syms, *a: {"BLSE": [act]})
     r = _owner().post(f"/positions/{pos.ticker}/sell", data={}, follow_redirects=False)
     assert "error" not in _q(r), _q(r)
     assert pos.ticker not in book.positions
@@ -240,7 +240,7 @@ def test_close_all_settles_the_action_with_its_own_live_price_first(book, monkey
     pos = _waiting_book(book, ex, prev, monkeypatch, px=160.4, executable=True)
     act = {"symbol": "BLSE", "ex_date": ex, "kind": "bonus", "ratio": 2.0, "subject": "Bonus 1:1",
            "isin": "", "source": "test"}
-    monkeypatch.setattr("trading.corporate_actions.actions_for_many", lambda syms: {"BLSE": [act]})
+    monkeypatch.setattr("trading.corporate_actions.actions_for_many", lambda syms, *a: {"BLSE": [act]})
     r = _owner().post("/positions/close-all", data={}, follow_redirects=False)
     assert pos.ticker not in book.positions, _q(r)
     assert book.trades[-1].qty == 200

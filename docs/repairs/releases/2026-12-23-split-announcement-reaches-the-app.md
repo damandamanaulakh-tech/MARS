@@ -23,9 +23,9 @@ a crash and sells: BLSE, 6 Oct 2026, was booked at about -49% on a real move of 
 - **One list for the whole market.** NSE serves every equity's corporate actions between two dates in one call (5 KB,
   0.7 s on 23 Dec). The app asks for ex-dates from 14 days back to 30 days ahead: with the 08:50 job, again
   every 5 minutes from 08:55 to 09:10 until it has been answered, then before each exit check until it has -
-  the checks a rotation runs itself included - and once at 18:40 to refresh it for the night. An ask never takes
+  the checks of a rotation, a strategy batch and your Refresh button included - and once at 18:40 to refresh it for the night. An ask never takes
   more than 10 seconds however slowly NSE sends, and is made at most every 4 minutes; an exit check that finds one
-  under way waits for its answer. A list read before 08:00 (a restart at night) does not count as that day's.
+  under way waits for its answer. What was read before 08:00 (a restart at night) does not count as that day's.
 - The list is kept as **one snapshot, replaced whole**, in memory and as one document in the database, so a restart
   before NSE answers still knows what it announced. It is never merged into the per-stock store: a date NSE
   moves must not stay behind and split a stock bought later. A copy older than 7 days is not read.
@@ -34,7 +34,8 @@ a crash and sells: BLSE, 6 Oct 2026, was booked at about -49% on a real move of 
   range, or the stock's own answer from its oldest row on - speaks alone for the dates it covers. A date NSE has
   moved, a ratio it has corrected (1:1 to 4:1) or a row it has worded differently is not read a second time from
   an older answer, and an older list never overrules the answer a stock got today. An answer that does not
-  name the stock overrules nothing.
+  name the stock overrules nothing. The adjuster still sees the overruled rows for one purpose: a bonus already applied
+  under the date NSE has since moved is not applied a second time.
 - An empty answer counts as no answer: the whole market is never without one action in six weeks.
 - When an exit check starts and NSE has given neither the list nor an answer for every holding, the journal says so
   once that day (`CORPORATE_ACTIONS_NOT_READ_TODAY`), with the date of the list in use, or that the last one is over a
@@ -76,6 +77,11 @@ differently credited twice, night restarts using up the morning's asks, the rota
 answer holding the stop check, the stored list after a start without the database, empty answers, the trade check,
 and a sentence that called an unused list used. Recorded and not fixed: the rename (NEW-32) and the refused save.
 
+A second reviewer attacked the fixes: four points, all reproduced, all fixed. The first exit check after a restart did not
+wait for an ask under way; the Refresh button and the strategy batch checked stops without asking; answers read at night
+counted as the morning's; and a bonus already applied could be applied again when NSE moved its date. A test now fails if
+a new caller of the exit check does not ask first.
+
 Checked against NSE on 23 Dec: for the eight stocks compared, six of them with a split, bonus or rights row, the
 stock's own answer and the market list carried the same rows.
 
@@ -89,9 +95,9 @@ inside an exit check. Until then the behaviour for that case is unchanged: the s
 
 ## Tests
 
-- `trading/tests/test_ca_window_2026_12_23.py` (35): the one call and its range, what is not an answer, the encoded
+- `trading/tests/test_ca_window_2026_12_23.py` (36): the one call and its range, what is not an answer, the encoded
   symbol, every reader, the same rows from two sources count once, a corrected ratio, replaced whole, age limit.
-- `web/tests/test_ca_window_jobs_2026_12_23.py` (24): a holding whose own ask is refused is restated 100 to 200 shares
+- `web/tests/test_ca_window_jobs_2026_12_23.py` (28): a holding whose own ask is refused is restated 100 to 200 shares
   before the exit check and not sold; asked once, asked again while silent, never the per-stock loop again;
   yesterday's list named; nothing said when every holding answered; the jobs, the store, the health page.
-- Mutation check: 46 of 46 guards caught.
+- Mutation check: 54 of 54 guards caught.

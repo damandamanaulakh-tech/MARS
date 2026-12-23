@@ -89,7 +89,7 @@ def _wire(monkeypatch, eng, frames, price_of, now=NEXT_MORNING):
                             {t: price_of[t] for t in tickers if t in price_of},
                             evidence={t: qe.make(price_of[t], "upstox", datetime.utcnow())
                                       for t in tickers if t in price_of}))
-    monkeypatch.setattr("trading.corporate_actions.actions_for_many", lambda syms: {})
+    monkeypatch.setattr("trading.corporate_actions.actions_for_many", lambda syms, *a: {})
     monkeypatch.setattr(danger, "externals_for", lambda *a, **k: {})
 
     class Clock(datetime):
@@ -262,7 +262,7 @@ def test_before_the_open_on_the_ex_date_a_stored_close_is_not_a_mark(eng, monkey
     pm.remember(pos, 320.0, "quote_response", datetime(2026, 12, 10, 9, 50))
     eng.portfolio.positions = {pos.ticker: pos}
     row = {"symbol": "BLSE", "ex_date": T, "kind": "bonus", "ratio": 2.0, "subject": "Bonus 1:1"}
-    monkeypatch.setattr("trading.corporate_actions.actions_for_many", lambda syms: {"BLSE": [row]})
+    monkeypatch.setattr("trading.corporate_actions.actions_for_many", lambda syms, *a: {"BLSE": [row]})
     idx = pd.bdate_range(end="2026-12-11", periods=30)
     frame = pd.DataFrame({"Close": np.full(30, 160.0)}, index=idx)
     import trading.engine as engine_mod
@@ -275,7 +275,7 @@ def test_before_the_open_on_the_ex_date_a_stored_close_is_not_a_mark(eng, monkey
     marks = eng._freshest_marks({}, {pos.ticker: frame})
     assert marks[pos.ticker] == 320.0
     # with no row due, the stored close is used as before
-    monkeypatch.setattr("trading.corporate_actions.actions_for_many", lambda syms: {})
+    monkeypatch.setattr("trading.corporate_actions.actions_for_many", lambda syms, *a: {})
     eng._ca_rows_cache = None
     marks = eng._freshest_marks({}, {pos.ticker: frame})
     assert marks[pos.ticker] == 160.0

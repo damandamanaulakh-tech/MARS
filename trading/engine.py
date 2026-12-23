@@ -6196,9 +6196,10 @@ class TradingEngine:
             held = list(self.portfolio.positions.items())
             if not held:
                 return []
+            overruled: dict = {}                    # row S7: rows NSE has since replaced
             if actions_for is None:
                 try:
-                    batch = _ca.actions_for_many([t for t, _ in held])
+                    batch = _ca.actions_for_many([t for t, _ in held], overruled)
                 except Exception as e:              # noqa: BLE001
                     log.warning("corporate actions unreadable: %s", e)
                     return []
@@ -6259,7 +6260,7 @@ class TradingEngine:
                                 ticker in quotes if asked is None else ticker in asked)
                             verdict, check = self._ca_price_check(
                                 pos, ca, quote, today_iso, window, key in timed, now,
-                                priced_pass=priced, rows=acts or [])
+                                priced_pass=priced, rows=(acts or []) + overruled.get(_ca.bare(ticker), []))
                             changed = changed or check.pop("_changed", False)
                             if verdict != "apply":
                                 continue

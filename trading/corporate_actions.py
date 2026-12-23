@@ -517,7 +517,7 @@ def window_rows(symbol: str, today: Optional[date] = None) -> list:
     return list(_WINDOW["by_symbol"].get(bare(symbol), [])) if window_in_use(today) else []
 
 
-def rows_in_force(symbol: str, rows) -> list:
+def rows_in_force(symbol: str, rows, dropped: Optional[list] = None) -> list:
     """Row S7 review: of everything NSE has said about one stock, what it says
     NOW. `rows` are the stock's own answers (store and this process); the held
     market list is added here.
@@ -528,7 +528,9 @@ def rows_in_force(symbol: str, rows) -> list:
     has corrected or a row it has worded differently is not read a second time
     from an older answer. An answer that does not name the stock at all (an
     empty one, or a list without it) overrules nothing. Rows stored before the
-    stamp existed count as the oldest."""
+    stamp existed count as the oldest. `dropped` receives the rows that were
+    overruled: the adjuster must still know them (a bonus already applied under
+    the date NSE has since moved is not a second bonus)."""
     sym = bare(symbol)
     day = lambda r: iso_date(r.get("exDate") or r.get("ex_date")) or ""     # noqa: E731
     rows = [r for r in rows or [] if isinstance(r, dict)]
@@ -543,7 +545,13 @@ def rows_in_force(symbol: str, rows) -> list:
 
     def kept(r, at):
         return not any(a > at and first <= day(r) <= last for a, first, last in speaks)
-    return [r for r in win if kept(r, win_at)] + [r for r in rows if kept(r, str(r.get("read_at") or ""))]
+    out = []
+    for r, at in [(r, win_at) for r in win] + [(r, str(r.get("read_at") or "")) for r in rows]:
+        if kept(r, at):
+            out.append(r)
+        elif dropped is not None:
+            dropped.append(r)
+    return out
 
 
 def bare(ticker: str) -> str:
@@ -584,10 +592,11 @@ def actions_for(symbol: str, extra_rows=None) -> list:
     return [c for c in parse_rows(raw) if c["symbol"] == sym]
 
 
-def actions_for_many(symbols) -> dict:
+def actions_for_many(symbols, overruled: Optional[dict] = None) -> dict:
     """{SYMBOL: parsed rows} for several symbols with ONE store read (the
     engine calls this on every exit pass; a query per held name would be
-    ~60 round trips each time)."""
+    ~60 round trips each time). `overruled` receives {SYMBOL: parsed rows NSE's
+    newest answer has replaced}."""
     syms = sorted({bare(s) for s in symbols or [] if s})
     if not syms:
         return {}
@@ -597,7 +606,10 @@ def actions_for_many(symbols) -> dict:
             stored.setdefault(str(r.get("symbol") or "").strip().upper(), []).append(r)
     out = {}
     for sym in syms:
-        raw = rows_in_force(sym, stored.get(sym, []) + remembered_rows(sym)) + committed_rows(sym)
+        old: list = []
+        raw = rows_in_force(sym, stored.get(sym, []) + remembered_rows(sym), old) + committed_rows(sym)
+        if overruled is not None and old:
+            overruled[sym] = [c for c in parse_rows(old) if c["symbol"] == sym]
         out[sym] = [c for c in parse_rows(raw) if c["symbol"] == sym]
     return out
 

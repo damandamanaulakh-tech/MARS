@@ -216,3 +216,33 @@ def test_one_answer_carries_one_read_stamp():
     rows = ca.fetch_nse_actions("BOSCHLTD", get=lambda url: [_row(), _row(subject=SPLIT)])
     stamps = {r["read_at"] for r in rows}
     assert len(stamps) == 1 and before <= stamps.pop() <= datetime.now(timezone.utc).isoformat()
+
+
+def test_a_bonus_already_applied_is_not_applied_again_when_nse_moves_its_date(tmp_path, monkeypatch):
+    """Second review: the holding took a 1:2 bonus on 17 Dec and carries only
+    the key (the trade check's correction leaves no more); NSE's newest answer
+    names 21 Dec instead. The overruled row must still tell the adjuster that
+    this ratio was applied two sessions ago."""
+    from freezegun import freeze_time
+    from trading.config import Config
+    from trading.engine import TradingEngine
+    from trading.paper import PaperPosition, Portfolio
+    monkeypatch.setattr(Portfolio, "save", lambda self, *a, **k: True)
+    cfg = Config(state_dir=str(tmp_path), mode="nifty200_momentum"); cfg.apply_mode_preset()
+    p = Portfolio.fresh(cfg); eng = TradingEngine(cfg, p)
+    pos = PaperPosition(ticker="XYZ.NS", qty=150, entry_price=100 / 1.5, entry_date=datetime(2026, 12, 1, 5), sector="IT",
+                        peak_price=70.0, entry_score=70, reasoning="t", mode="nifty200_momentum", stop_price=63.0, target_price=80.0)
+    pos.ca_applied = ["XYZ|2026-12-17"]
+    p.positions = {"XYZ.NS": pos}
+    old = {"symbol": "XYZ", "exDate": "17-Dec-2026", "subject": "Bonus 1:2", "source": "nse_api", "read_at": "2026-12-16T03:20:00+00:00"}
+    new = [{**old, "exDate": "21-Dec-2026", "read_at": "2026-12-18T13:10:00+00:00"},
+           {**old, "exDate": "03-Aug-2026", "subject": "Dividend - Rs 1 Per Share", "read_at": "2026-12-18T13:10:00+00:00"}]
+    ca.set_store_reader(lambda syms: [dict(r) for r in [old, *new]])
+    replaced: dict = {}
+    assert [r["ex_date"] for r in ca.actions_for_many(["XYZ.NS"], replaced)["XYZ"]] == ["2026-12-21"]
+    assert [r["ex_date"] for r in replaced["XYZ"]] == ["2026-12-17"]
+    for day in (21, 22, 23):
+        now = datetime(2026, 12, day, 4, 30)
+        with freeze_time(now):
+            eng.apply_corporate_actions(today=date(2026, 12, day), now=now)
+    assert pos.qty == 150 and pos.ca_applied == ["XYZ|2026-12-17"]

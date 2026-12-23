@@ -91,7 +91,7 @@ def test_the_adjuster_job_fetches_the_held_names_first_once_a_day(held, monkeypa
     monkeypatch.setenv("SB_CA_FETCH_ON_APPLY", "1")
     calls = []
 
-    def fake_fetch(where, force=None, fetch=None, symbols=None):
+    def fake_fetch(where, force=None, fetch=None, symbols=None, wait=False):
         calls.append(where)
         scheduler._CA_FETCH_DAY = scheduler._ist_today_iso()
         return {}
