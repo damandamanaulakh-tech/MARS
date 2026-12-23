@@ -16,7 +16,7 @@ from typing import Dict, Optional
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 
-from .. import auth, db, state as app_state
+from .. import auth, db, state as app_state, storage_care
 from ..templating import templates
 
 
@@ -238,6 +238,7 @@ def reports_view(request: Request, generated: str | None = None,
             # one expanded on the page (?show=<ts_key>).
             "watchlist": _watchlist_entries(),
             "watchlist_show": _watchlist_show(show),
+            "stored": storage_care.section(),          # row D11
         },
     )
 
@@ -269,6 +270,23 @@ def download_watchlist(request: Request, ts_key: str):
             return RedirectResponse("/reports?generated=missing", status_code=303)
     return FileResponse(path, media_type="text/csv",
                         filename=f"sourceborn_watchlist_{ts_key}.csv")
+
+
+@router.post("/reports/restore-test")
+def restore_test(request: Request):
+    """Row D11: run the restore test now. Owner only; it takes a minute and runs
+    on its own thread, never on the page."""
+    user = auth.current_user(request)
+    if not user:
+        return RedirectResponse("/login", status_code=303)
+    if user.get("role") != "owner":
+        return RedirectResponse("/reports", status_code=303)
+    from trading.calendars import is_market_open
+    if is_market_open():
+        return RedirectResponse("/reports?generated=restore_wait#stored-data", status_code=303)
+    import threading
+    threading.Thread(target=storage_care.run_drill, args=("your tap",), daemon=True, name="restore-test").start()
+    return RedirectResponse("/reports?generated=restore_started#stored-data", status_code=303)
 
 
 @router.post("/reports/backup")
