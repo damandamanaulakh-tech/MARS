@@ -5064,7 +5064,7 @@ class TradingEngine:
         lock)."""
         from . import corporate_actions as _ca
         pos = self.portfolio.positions.get(ticker)
-        if pos is None or not getattr(pos, "ca_pending", None):
+        if pos is None:
             return
         today = _ca._ist_date(now or datetime.utcnow()).isoformat()
         why = _ca.price_conflict(pos, raw_price, today)
@@ -6273,6 +6273,13 @@ class TradingEngine:
                                             "subject": rec.get("subject") or "",
                                             "kind": rec.get("kind") or "split"})
                             timed.add(key)
+                    if not pending and quote is not None and (now_ist.hour, now_ist.minute) >= _ca.OPEN_IST:
+                        # row S7 part 2: no announcement on record - the ratio Upstox's
+                        # own history shows, if this pass's price is on the new basis
+                        found = _ca.action_from_history(pos, today_iso, quote["price"])
+                        if found:
+                            pending.append(found)
+                            timed.add(_ca.ca_key(found))
                     if pending:
                         for ca in pending:
                             key = _ca.ca_key(ca)
@@ -6659,9 +6666,10 @@ class TradingEngine:
         def fallback(status, **info):
             if not open_ok:
                 return "wait", {}
-            if state == "unconfirmed":
-                # the price already read 'not moved': the company ratio does not
-                # overrule it (review of 15 Dec); only a price that moves does
+            if state == "unconfirmed" or rec.get("beyond"):
+                # the price already read 'not moved' (or moved by much more than the
+                # ratio, row S7 part 2): the company ratio does not overrule it
+                # (review of 15 Dec); only a price that moves by the ratio does
                 return "wait", {}
             if dup or state == "duplicate":
                 return hold_duplicate(**info)
@@ -6695,6 +6703,24 @@ class TradingEngine:
         verdict = _ca.basis_verdict(ratio, ref_px, quote["price"])
         info.update(quote=quote["price"], quote_source=quote["source"],
                     quote_at=quote["received_at"], x=round(quote["price"] / ref_px, 6))
+        if verdict == "moved" and not _ca.near_new_basis(ratio, ref_px, quote["price"], info["sessions"]):
+            # row S7 part 2: moved, but by much more than the announced ratio (a split
+            # and a bonus on one day with one of them on record, or a wrong ratio).
+            # Restating by it would sell at a fraction of the value: its prices stay
+            # unused until NSE's list has the whole action, or a person settles it
+            if not open_ok:
+                return "wait", {}
+            fields = {"state": state if state in _ca.UNRESOLVED else "waiting", "beyond": True, "last": info,
+                      "since": rec.get("since") or now.isoformat()}
+            if rec.get("journaled_day") != today_iso:
+                fields["journaled_day"] = today_iso
+                journal("CORPORATE_ACTION_UNCONFIRMED",
+                        f"{pos.ticker}: {ca['subject']} ex {ca['ex_date']} (ratio {ratio:g}) is NOT applied: the "
+                        f"price {quote['price']:,.2f} moved by about {ref_px / quote['price']:.3g} from {ref_px:,.2f} "
+                        f"on {ref_day}, much more than the announced ratio. Its prices are not used and nothing is "
+                        f"sold until the announcement on record fits; check the holding by hand (row S7).", **info)
+            store(**fields)
+            return "hold", {"_changed": True}
         if verdict == "moved":
             out = {"status": "confirmed", **info,
                    "quote_mark": {"price": quote["price"], "received_at": quote["received_at"]}}
@@ -6881,8 +6907,6 @@ class TradingEngine:
                 continue
             if ticker in due:
                 why = "due_at_open"
-            elif not getattr(pos, "ca_pending", None):
-                continue
             else:
                 why = _ca.price_conflict(pos, px, today)
             if not why:

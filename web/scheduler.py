@@ -250,6 +250,12 @@ def start_if_enabled() -> None:
         _SCHED.add_job(_fpi_sector_refresh, "cron", day_of_week="mon-fri", hour=19, minute=55, id="fpi_sector", max_instances=1)
         _SCHED.add_job(_ca_window_evening, "cron", day_of_week="mon-fri", hour=18, minute=40,
                        id="ca_window_evening")
+        # row S7 part 2: a held stock whose past prices Upstox has divided, with no announcement on record
+        from datetime import timedelta as _split_td
+        from .split_from_upstox import run as _split_run
+        for _nh, _nm in ((8, 57), (9, 6)):
+            _SCHED.add_job(_split_run, "cron", day_of_week="mon-fri", hour=_nh, minute=_nm, args=[f"{_nh:02d}:{_nm:02d}"], id=f"split_prices_{_nh}", max_instances=1)
+        _SCHED.add_job(_split_run, "date", args=["start-up"], run_date=startup_catchup_run_date(ist, _split_td(seconds=20)), id="split_prices_startup", max_instances=1)
         from datetime import timedelta as _share_log_td
         _SCHED.add_job(_share_log_refresh, "date", args=["start-up"],
                        run_date=startup_catchup_run_date(ist, _share_log_td(seconds=60)),

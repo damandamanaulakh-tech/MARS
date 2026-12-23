@@ -797,6 +797,16 @@ def basis_verdict(ratio, ref_price, price, sessions: int = 1) -> Optional[str]:
     return "moved" if abs(math.log(q * r / ref)) < abs(math.log(q / ref)) else "not_moved"
 
 
+def near_new_basis(ratio, ref_price, price, sessions: int = 1) -> bool:
+    """Is `price` where this ratio puts it? 'moved' only says it is nearer to the
+    new basis than to the old one. BOSCHLTD, 23 Dec 2026: a split of 5 and a bonus of
+    4 on one day; with only the split on record 2,045 reads as moved, four times
+    below the 8,171 a split of 5 gives. One real session's move is allowed for each
+    session since the old price, three at most."""
+    r, ref, q = _f(ratio), _f(ref_price), _f(price)
+    return bool(r and ref and q) and abs(math.log(q * r / ref)) <= min(3, max(1, int(sessions or 1))) * MAX_SESSION_MOVE_LOG
+
+
 # Records of a split/bonus that is neither applied nor ruled out yet: while one
 # stands, a price on the other basis is kept out of every sale, mark and check.
 UNRESOLVED = ("waiting", "unconfirmed", "duplicate")
@@ -848,7 +858,8 @@ def price_conflict(pos, price, today_iso: str) -> Optional[str]:
                 return "applied_today"
         elif unproven_old_price(rec, q):
             return "unproven"
-    return None
+    # row S7 part 2: a split no announcement has named, until the exit pass applies it
+    return "pending" if action_from_history(pos, today_iso, q) else None
 
 
 def prove_new_basis(pos, price, today_iso: str, when: str) -> list:
@@ -1004,6 +1015,70 @@ def old_basis_mark(pos, ex_date_iso: str) -> Optional[tuple]:
     if t >= _ex_preopen_utc(ex_date_iso):
         return None
     return recv_day, float(mark["price"])
+
+
+# ---------------------------------------------------------------------------
+# Row S7 part 2: the ratio from Upstox's price history, when NSE's announcement
+# is not on record (owner, 3 Dec: "You can fetch from Upstox the ratio")
+# ---------------------------------------------------------------------------
+# Upstox divides its past prices by the ratio on the ex-date (BOSCHLTD, 23 Dec:
+# done before 08:36). Then a day the app itself priced this holding on stands
+# off Upstox's price of that same day by the ratio, which no fall can do.
+#
+# The ratios at least two NSE companies have announced since 2010 and the price
+# can tell from a real move: 893 of the 910 such splits and bonuses on record.
+# The nearest two (10 and 11) are 9.5% apart, so 4% leaves no choice between them.
+HISTORY_RATIOS = (2.0, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0, 7.5, 10.0, 11.0, 15.0, 20.0, 30.0)
+HISTORY_TOLERANCE = 0.04
+_FROM_HISTORY: dict = {}            # {"day": IST day, "rows": {symbol: ratio}}; a day's readings, never stored
+
+
+def ratio_from_history(marks: dict, closes: dict, today_iso: str) -> Optional[float]:
+    """`marks` = the holding's own prices by day (session_marks), `closes` =
+    Upstox's closes of the same days as it gives them now. The one known ratio by
+    which EVERY day before today stands off, else None: one day on another ratio,
+    or on none, and nothing is read."""
+    found = None
+    for day, mark in (marks or {}).items():
+        m, c = _f(mark), _f((closes or {}).get(day))
+        if day >= today_iso or not m or not c or m <= 0 or c <= 0:
+            continue
+        near = [r for r in HISTORY_RATIOS if abs(m / c / r - 1) <= HISTORY_TOLERANCE]
+        if not near or (found and near[0] != found):
+            return None
+        found = near[0]
+    return found
+
+
+def set_from_history(day_iso: str, rows: dict) -> None:
+    global _FROM_HISTORY
+    _FROM_HISTORY = {"day": day_iso, "rows": dict(rows)}
+
+
+def from_history(day_iso: str) -> dict:
+    return _FROM_HISTORY.get("rows") or {} if _FROM_HISTORY.get("day") == day_iso else {}
+
+
+def action_from_history(pos, today_iso: str, price) -> Optional[dict]:
+    """The split `price` shows on this holding, with the ratio read from Upstox, or
+    None. Only for a holding bought before today with no share action applied or
+    open in the last ten sessions, and only when `price` itself is one session's
+    move or less from the new basis. A price on the old basis changes nothing: the
+    holding and its stop stay as they are."""
+    sym = bare(pos.ticker)
+    ratio = from_history(today_iso).get(sym)
+    if not ratio or not decisive(ratio) or _ist_date(pos.entry_date).isoformat() >= today_iso:
+        return None
+    for key in [*(getattr(pos, "ca_applied", None) or []), *(getattr(pos, "ca_pending", None) or {})]:
+        day = _ex_day(key)
+        if not day or sessions_between(day, today_iso) <= DUPLICATE_SESSIONS:
+            return None
+    ca = {"symbol": sym, "ex_date": today_iso, "ratio": float(ratio), "kind": "split", "source": "upstox_history",
+          "subject": f"1 share becomes {ratio:g} (read from Upstox's price history; no announcement on record)"}
+    ref, q = reference_mark(pos, ca, today_iso), _f(price)
+    if ref is None or not q or q <= 0 or not near_new_basis(ratio, ref[1], q):
+        return None
+    return ca
 
 
 def _restate_session_marks(pos, ca: dict) -> None:

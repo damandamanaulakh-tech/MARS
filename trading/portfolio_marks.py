@@ -68,17 +68,15 @@ def collect(portfolio, quotes, history, fallback, now):
         previous = last_mark(pos)
         source_this_pass = "carried" if previous else "entry_only"
         quote = positive_price((quotes or {}).get(ticker))
-        open_action = False
-        if getattr(pos, "ca_pending", None):
-            # Row S20 (review of 15 Dec): a price on the other basis than the
-            # holding (a split/bonus not settled yet, or an old price on the
-            # day it was confirmed) is never remembered - it would mark the
-            # unadjusted quantity at the new price and could trip the kill
-            # switch. The last observed mark is carried instead.
-            from .corporate_actions import price_conflict, unresolved, _ist_date
-            open_action = unresolved(pos)
-            if quote is not None and price_conflict(pos, quote, _ist_date(now).isoformat()):
-                quote = None
+        # Row S20 (review of 15 Dec): a price on the other basis than the
+        # holding (a split/bonus not settled yet, or an old price on the
+        # day it was confirmed) is never remembered - it would mark the
+        # unadjusted quantity at the new price and could trip the kill
+        # switch. The last observed mark is carried instead.
+        from .corporate_actions import price_conflict, unresolved, _ist_date
+        open_action = unresolved(pos)
+        if quote is not None and price_conflict(pos, quote, _ist_date(now).isoformat()):
+            quote = None
         if quote is not None:
             remember(pos, quote, "quote_response", now)
             source_this_pass = "quote_response"
@@ -161,7 +159,7 @@ def book_prices(portfolio, prices, today_iso: str, due=None):
         return prices
     drop = set()
     for t, pos in list(getattr(portfolio, "positions", {}).items()):
-        if t in prices and getattr(pos, "ca_pending", None) and price_conflict(pos, prices.get(t), today_iso):
+        if t in prices and price_conflict(pos, prices.get(t), today_iso):
             drop.add(t)
         elif t in prices and due and t in due:
             # row S23 (review): its split/bonus is due today and not applied to
