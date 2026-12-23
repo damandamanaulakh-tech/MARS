@@ -1295,6 +1295,34 @@ def save_corporate_actions(rows: list) -> int:
     return new
 
 
+def save_ca_window(snapshot: dict) -> bool:
+    """Row S7: NSE's corporate-action list for every equity, as ONE document
+    replaced whole (never merged into `corporate_actions`: a row NSE moves to
+    another date must not stay). True only when the database confirms it."""
+    if not _CONNECTED or _DB is None:
+        return False
+    try:
+        return _DB.settings.replace_one({"_id": "ca_window"}, {**snapshot, "_id": "ca_window"},
+                                        upsert=True).acknowledged is True
+    except Exception as e:
+        log.warning("Mongo save_ca_window failed: %s", e)
+        return False
+
+
+def load_ca_window():
+    """The stored list, or None (none stored, or the database is down)."""
+    if not _CONNECTED or _DB is None:
+        return None
+    try:
+        doc = _DB.settings.find_one({"_id": "ca_window"})
+    except Exception as e:
+        log.warning("Mongo load_ca_window failed: %s", e)
+        return None
+    if doc:
+        doc.pop("_id", None)
+    return doc or None
+
+
 def load_corporate_actions(symbols=None) -> list:
     """Stored raw CA rows for the symbols (all when None). [] when Mongo is
     down — the reader then falls back to the committed file."""

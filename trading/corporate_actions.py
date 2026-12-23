@@ -40,6 +40,12 @@ from typing import Callable, Optional
 log = logging.getLogger(__name__)
 
 NSE_CA_URL = "https://www.nseindia.com/api/corporates-corporateActions?index=equities&symbol={symbol}"
+# Row S7 part 1: the same list for every equity between two ex-dates, in one call.
+NSE_CA_WINDOW_URL = ("https://www.nseindia.com/api/corporates-corporateActions?index=equities"
+                     "&from_date={start}&to_date={end}")
+WINDOW_BACK_DAYS = 14       # five sessions reached back 10 calendar days once in 2026
+WINDOW_AHEAD_DAYS = 30      # NSE lists an ex-date about a week ahead
+WINDOW_MAX_AGE_DAYS = 7     # an older copy is not read: an ex-date may have been moved since
 NSE_HEADERS = {
     "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                    "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"),
@@ -225,8 +231,8 @@ def parse_dividends(rows) -> list:
 
 
 def dividends_for_many(symbols) -> dict:
-    """{SYMBOL: dividends} from the daily NSE fetch (the store) and this
-    process's own fetch; ONE store read. The committed file is not read: its
+    """{SYMBOL: dividends} from the day's market list, the daily NSE fetch (the
+    store) and this process's own fetch; ONE store read. The committed file is not read: its
     index keeps only share actions."""
     syms = sorted({bare(s) for s in symbols or [] if s})
     if not syms:
@@ -235,7 +241,7 @@ def dividends_for_many(symbols) -> dict:
     for r in store_rows(syms):
         if isinstance(r, dict):
             stored.setdefault(str(r.get("symbol") or "").strip().upper(), []).append(r)
-    return {sym: [d for d in parse_dividends(stored.get(sym, []) + remembered_rows(sym))
+    return {sym: [d for d in parse_dividends(window_rows(sym) + stored.get(sym, []) + remembered_rows(sym))
                   if d["symbol"] == sym] for sym in syms}
 
 
@@ -412,8 +418,12 @@ def fetch_nse_actions(symbol: str, get: Optional[Callable] = None,
     """The symbol's corporate actions from NSE's own API (browser headers;
     answered 200 from the sandbox 2026-10-21). Raw rows, or None when the
     call fails — None is "unknown", never "no actions"."""
+    from urllib.parse import quote
     sym = bare(symbol)
-    url = NSE_CA_URL.format(symbol=sym)
+    # Row S7: "M&M" sent as it is ends the symbol at the "&"; NSE then answers
+    # 200 with an empty list, which reads as "no actions" (23 Dec 2026: M&M 0
+    # rows, M%26M 20; the same for GVT&D and J&KBANK).
+    url = NSE_CA_URL.format(symbol=quote(sym, safe=""))
     try:
         if get is None:
             data = _nse_get(url, timeout)
@@ -429,6 +439,80 @@ def fetch_nse_actions(symbol: str, get: Optional[Callable] = None,
         if isinstance(row, dict):
             out.append({**row, "source": "nse_api"})
     return out
+
+
+# ---------------------------------------------------------------------------
+# Row S7 part 1 (EXR-01): NSE's list for every equity, asked once a day
+# ---------------------------------------------------------------------------
+# One snapshot, replaced whole and never merged into the per-symbol store: a
+# row NSE later moves to another date must not stay behind for a name bought
+# afterwards. {"day": IST day it was read, "at": UTC time, "from", "to", "rows"}.
+_WINDOW: dict = {}
+
+
+def fetch_nse_window(today: date, get: Optional[Callable] = None,
+                     timeout: float = NSE_TIMEOUT_S) -> Optional[dict]:
+    """Every equity's corporate actions with an ex-date from two weeks back to
+    a month ahead, in one call. The snapshot, or None when NSE did not give a
+    list. An empty list is None too: the whole market has never been without
+    one action in six weeks, so it is a refusal, not an answer."""
+    start, end = today - timedelta(days=WINDOW_BACK_DAYS), today + timedelta(days=WINDOW_AHEAD_DAYS)
+    url = NSE_CA_WINDOW_URL.format(start=start.strftime("%d-%m-%Y"), end=end.strftime("%d-%m-%Y"))
+    try:
+        data = get(url) if get is not None else _nse_get(url, timeout)
+    except Exception as e:                      # noqa: BLE001
+        log.info("NSE CA window fetch failed: %s", e)
+        return None
+    if not isinstance(data, list):
+        return None
+    keep = ("symbol", "exDate", "subject", "isin", "series", "faceVal", "recDate")
+    rows = [{**{k: r.get(k) for k in keep}, "source": "nse_api"} for r in data
+            if isinstance(r, dict) and r.get("symbol") and r.get("subject") and iso_date(r.get("exDate"))]
+    if not rows:
+        return None
+    return {"schema": 1, "day": today.isoformat(), "from": start.isoformat(), "to": end.isoformat(),
+            "at": datetime.now(timezone.utc).isoformat(), "rows": rows}
+
+
+def set_window(snapshot) -> bool:
+    """Hold `snapshot` as the only one. False (and nothing changes) for a shape
+    this module did not write, or for a day older than the one held."""
+    global _WINDOW
+    if (not isinstance(snapshot, dict) or snapshot.get("schema") != 1
+            or not isinstance(snapshot.get("rows"), list) or not iso_date(snapshot.get("day"))):
+        return False
+    if _WINDOW and str(_WINDOW["day"]) > str(snapshot["day"]):
+        return False
+    by: dict = {}
+    for r in snapshot["rows"]:
+        if isinstance(r, dict):
+            by.setdefault(str(r.get("symbol") or "").strip().upper(), []).append(r)
+    _WINDOW = {**snapshot, "by_symbol": by}
+    return True
+
+
+def clear_window() -> None:
+    global _WINDOW
+    _WINDOW = {}
+
+
+def window_info() -> dict:
+    """What is held, without the rows (the health page prints it)."""
+    return {k: _WINDOW.get(k) for k in ("day", "at", "from", "to")} | {"rows": len(_WINDOW.get("rows") or [])}
+
+
+def window_rows(symbol: str, today: Optional[date] = None) -> list:
+    """The held list's rows for one symbol; [] when it is over a week old."""
+    if not _WINDOW:
+        return []
+    today = today or _ist_date(datetime.now(timezone.utc))
+    try:
+        age = (today - date.fromisoformat(str(_WINDOW["day"]))).days
+    except (KeyError, ValueError):
+        return []
+    if age > WINDOW_MAX_AGE_DAYS:
+        return []
+    return list(_WINDOW["by_symbol"].get(bare(symbol), []))
 
 
 def bare(ticker: str) -> str:
@@ -464,8 +548,8 @@ def actions_for(symbol: str, extra_rows=None) -> list:
     symbol: the store (daily NSE fetch) + this process's own fetch + the
     committed file (+ rows the caller fetched itself), merged and deduped."""
     sym = bare(symbol)
-    raw = (list(store_rows([sym])) + remembered_rows(sym) + committed_rows(sym)
-           + list(extra_rows or []))
+    raw = (window_rows(sym) + list(store_rows([sym])) + remembered_rows(sym)
+           + committed_rows(sym) + list(extra_rows or []))
     return [c for c in parse_rows(raw) if c["symbol"] == sym]
 
 
@@ -482,7 +566,10 @@ def actions_for_many(symbols) -> dict:
             stored.setdefault(str(r.get("symbol") or "").strip().upper(), []).append(r)
     out = {}
     for sym in syms:
-        raw = stored.get(sym, []) + remembered_rows(sym) + committed_rows(sym)
+        # the day's market list first: of two rows of one kind on one ex-date
+        # the first is used, and a ratio NSE has corrected stays in the store
+        # beside its old row
+        raw = window_rows(sym) + stored.get(sym, []) + remembered_rows(sym) + committed_rows(sym)
         out[sym] = [c for c in parse_rows(raw) if c["symbol"] == sym]
     return out
 

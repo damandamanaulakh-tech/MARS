@@ -1545,6 +1545,9 @@ def _bootstrap() -> None:
     try:
         from trading import corporate_actions as _tca
         _tca.set_store_reader(db.load_corporate_actions)
+        # row S7: the last market-wide list, so a restart before NSE answers
+        # still knows the splits it announced
+        _tca.set_window(db.load_ca_window())
     except Exception:
         log.exception("corporate-actions store reader attach failed")
 
