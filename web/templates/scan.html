@@ -600,7 +600,7 @@
   <div class="overflow-x-auto">
   <table class="w-full text-sm">
     <thead class="text-[10px] tracking-widest text-ink-faint uppercase border-b border-line">
-      <tr><th class="text-left px-4 lg:px-6 py-2 whitespace-nowrap">Ticker</th><th class="text-right px-4 py-2 whitespace-nowrap">Score</th>
+      <tr><th class="text-left px-4 lg:px-6 py-2 whitespace-nowrap">Ticker</th><th class="text-left px-4 py-2 whitespace-nowrap">Skipped on</th><th class="text-right px-4 py-2 whitespace-nowrap">Score</th>
           <th class="text-right px-4 py-2 whitespace-nowrap">Entry ₹</th><th class="text-right px-4 py-2 whitespace-nowrap">Now ₹</th>
           <th class="text-right px-4 py-2 whitespace-nowrap">Virtual P&amp;L</th><th class="text-left px-4 py-2 whitespace-nowrap">Status</th>
           <th class="text-left px-4 lg:px-6 py-2 whitespace-nowrap">Why skipped</th></tr>
@@ -609,6 +609,7 @@
       {% for v in vbook %}
       <tr class="border-b border-line last:border-0">
         <td class="px-4 lg:px-6 py-2 font-semibold whitespace-nowrap">{{ v.ticker }}</td>
+        <td class="px-4 py-2 text-xs whitespace-nowrap">{{ (v.first_seen or '—')[:10] }}</td>
         <td class="px-4 py-2 tabular-nums text-right whitespace-nowrap">{{ v.score }}</td>
         <td class="px-4 py-2 tabular-nums text-right whitespace-nowrap">₹{{ v.entry_px | inr(2) }}</td>
         <td class="px-4 py-2 tabular-nums text-right whitespace-nowrap">₹{{ v.last_px | inr(2) }}</td>

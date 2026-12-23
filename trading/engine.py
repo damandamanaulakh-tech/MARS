@@ -1831,7 +1831,8 @@ class TradingEngine:
             # cap the shadow book so it can't grow unbounded (512 MB)
             if len(self.portfolio.virtual_book) > 300:
                 keep = sorted(self.portfolio.virtual_book.items(),
-                              key=lambda kv: kv[1].get("first_seen", ""))[-300:]
+                              # one still followed is never dropped to keep a finished one
+                              key=lambda kv: (kv[1].get("status") == "open", kv[1].get("first_seen", "")))[-300:]
                 self.portfolio.virtual_book = dict(keep)
             mark_virtual(self.portfolio.virtual_book, prices, now.isoformat())
         except Exception as e:

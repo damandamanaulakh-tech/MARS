@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from trading import reports, virtual
+from trading import fees, reports, virtual
 from trading.config import Config
 from trading.paper import ClosedTrade, PaperPosition, Portfolio, net_return_pct
 from web import trade_report as R
@@ -55,17 +55,83 @@ def test_partial_sales_of_one_buy_are_one_trade_and_the_money_still_adds_up():
     c = of(rep(p, {}), "swing")
     assert (c["buys"], c["done"], c["held"]) == (2, 2, 0)
     assert c["net"] == pytest.approx(sum(t.net_pnl for t in p.trades)) and c["costs"] == 15.0
-    assert c["win"] == 50.0                                        # +40-5 and -60-5 of one buy are one loss
+    assert c["win"] is None and sorted(b["net"] > 0 for b in R.buys(p)[0]) == [False, True]          # +40-5 and -60-5 of one buy are one loss
 
 
 def test_a_part_sold_while_the_rest_is_held_counts_its_money_but_is_no_finished_trade():
     p = book([sold("A.NS", 100, 110, 0, 5, tid="x", qty=4)], [held("A.NS", 100, 0, qty=6, tid="x")])
     c = of(rep(p, {"A.NS": bars([100, 101, 102, 103, 104, 110, 120])}), "swing")
     assert (c["buys"], c["done"], c["held"]) == (1, 0, 1) and "win" not in c and c["net"] == 35.0
-    assert c["open_net"] == pytest.approx(6 * 20)
+    paid = sum(o["remaining_fee"] for o in fees.basis_for(p.positions["A.NS"])["orders"])
+    assert paid > 0 and c["open_net"] == pytest.approx(6 * 20 - paid, abs=0.01)                   # its buying charges are off, as on a sale
+
+
+def test_one_buy_keeps_its_parts_together_whatever_their_records_say():
+    """Review: a half sold before trades had records and the rest later read as two trades."""
+    early, late = sold("A.NS", 100, 110, 0, 5, qty=50), sold("A.NS", 100, 80, 0, 9, qty=50, tid="later")
+    early.trade_evidence = {}
+    rows, _ = R.buys(book([early, late]))
+    assert len(rows) == 1 and rows[0]["net"] == 490 - 1010 + 10 and rows[0]["risk"] == pytest.approx(.05)
+    rows, _ = R.buys(book([early], [held("A.NS", 100, 0, qty=50)]))
+    assert len(rows) == 1 and rows[0]["open"]
+
+
+def test_a_split_between_two_sales_moves_no_figure():
+    """Half sold at 110, a 1:5 split, the rest (250 at 22): +10% before charges, on Rs 10,000."""
+    p = book([sold("A.NS", 100, 110, 0, 2, qty=50, costs=0), sold("A.NS", 20, 22, 0, 4, qty=250, costs=0)] + [sold(f"S{n}.NS", 100, 110, 0, 2, costs=0) for n in range(9)])
+    prices = {"A.NS": bars([20, 21, 22, 21, 22]), **{f"S{n}.NS": bars([100, 105, 110]) for n in range(9)}}
+    b = next(b for b in R.buys(p)[0] if b["ticker"] == "A.NS")
+    assert b["spent"] == 10_000 and b["net"] == 1000 and b["entry"] == 20
+    c = of(rep(p, prices), "swing")
+    assert c["each_pct"] == pytest.approx(10) and c["r"] == pytest.approx(2) and c["seen"]["n"] == 10 and c["seen"]["got"] == pytest.approx(10)
+    s = R.series([b], prices, DAYS[:5])
+    assert list(s["used"]) == [10_000, 10_000, 5000, 5000, 0] and s["unmarked"] == 1 and s["pnl"].sum() == pytest.approx(1000)
+
+
+def test_shares_added_later_are_counted_at_what_they_cost():
+    pos = held("A.NS", 110, 0, qty=100)                                             # 50 left of 100 at 100, 50 more at 120
+    c = of(rep(book([sold("A.NS", 100, 105, 0, 1, qty=50)], [pos]), {"A.NS": bars([110, 112, 115])}), "swing")
+    assert c["open_net"] == pytest.approx(500 - R._charged(pos), abs=.01)
+
+
+def test_the_first_stop_of_a_trade_whose_record_left_the_book_is_read_back():
+    """Review: 164 of 200 trades fell out of 'Per rupee risked' as the book moved their records away."""
+    trades = [sold(f"S{n}.NS", 100, 90, 0, 5, tid=f"id{n}", costs=0) for n in range(12)]
+    for t in trades[:11]:
+        t.trade_evidence = {"schema": 1, "trade_id": t.trade_evidence["trade_id"], "archived": True}
+    asked = []
+    older = lambda ids: asked.append(ids) or {i: {"fill": {"price": 100, "stop": 95, "target": 110}} for i in ids if i != "id3"}
+    c = of(rep(book(trades), {}, older=older), "swing")
+    assert (c["r_n"], c["r"]) == (11, pytest.approx(-2)) and asked == [sorted(f"id{n}" for n in range(11))]
+    assert of(rep(book(trades), {}), "swing")["r"] is None                          # nothing to read them with
+    whole = book([sold("A.NS", 100, 90, 0, 5)])
+    assert rep(whole, {}, older=lambda ids: 1 / 0)["cards"]                         # nothing is asked when nothing left
+    # the first part's record away, the second's whole
+    a, b = sold("A.NS", 100, 110, 0, 3, qty=5), sold("A.NS", 100, 90, 0, 5, qty=5)
+    a.trade_evidence = {"trade_id": "x", "archived": True}
+    assert R.buys(book([a, b]), older=lambda ids: 1 / 0)[0][0]["risk"] == pytest.approx(.05)
+
+
+def test_an_idle_segment_keeps_its_return():
+    """Review: -10% became -60% in sixty days without one new trade."""
+    trades = [sold("A.NS", 100, 99, n, n + 1, qty=1000, costs=0) for n in range(10)]
+    for days in (12, 60):
+        c = of(rep(book(trades), {"A.NS": bars([100, 99] * 5 + [99] * (days - 10))}), "swing")
+        assert c["days"] == days and c["on_money"] == pytest.approx(-10) and c["money"] == 100_000
+
+
+def test_a_figure_from_a_handful_of_trades_is_not_shown():
+    few, prices = ten(105, [100, 109, 108, 105])
+    del few.trades[9]
+    c = of(rep(few, prices), "swing")
+    assert c["win"] is c["avg_win"] is None and c["each_pct"] > 0
+    few.trades.append(sold("L.NS", 100, 97, 0, 3)); prices["L.NS"] = bars([100, 108, 99, 97])
+    c = of(rep(few, prices), "swing")
+    assert c["win"] == 90 and c["avg_win"] is c["avg_loss"] is None and c["seen"]["n"] == 10 and c["seen"]["kept"] is c["seen"]["losers_up"] is None
 
 
 @pytest.mark.parametrize("t,group", [
+    (sold("A.NS", 100, 110, 0, 5, tags=["manual_import"]), "own"),
     (sold("A.NS", 100, 110, 0, 5, reason="OWNER_SELL"), "own"), (sold("A.NS", 100, 110, 0, 5, reason="DRAWDOWN_LADDER"), "own"),
     (sold("A.NS", 100, 110, 0, 5, tags=["buy_desk"]), "own"), (sold("A.NS", 100, 110, 0, 5, mode="intraday", reason="SQUARE_OFF"), "intraday"),
     (sold("A.NS", 100, 110, 0, 5, tags=["ocean"]), "ocean"), (sold("A.NS", 100, 110, 0, 5, mode=""), "unknown")])
@@ -100,7 +166,7 @@ def test_prices_on_another_share_basis_are_not_read():
     p = book([sold("A.NS", 100, 104, 0, 3)], [held("B.NS", 100, 0)])
     r = rep(p, {"A.NS": bars([50, 45, 47, 52]), "B.NS": bars([50, 45, 47, 52])})
     c = of(r, "swing")
-    assert c["unmarked"] == 2 and c["open_net"] == 0 and c["worst"] == 0 and c["net"] == 35.0 and c["path"] == []
+    assert c["unmarked"] == 2 and -30 < c["open_net"] < 0 and c["worst"] == c["open_net"] and c["net"] == 35.0 and c["path"] == []
 
 
 def test_falls_reads_the_depth_the_longest_stay_and_the_present_one():
@@ -130,7 +196,10 @@ def test_bad_luck_is_the_same_every_time_and_between_the_best_and_the_worst_orde
 def test_bad_luck_does_not_depend_on_how_many_orders_are_drawn_at_once(monkeypatch):
     nets = list(np.random.default_rng(3).normal(5, 60, 800))
     a = R.bad_luck(nets)
-    assert a["one_in_20"] < a["middle"] < 0 and R.SHUFFLES == 10_000
+    monkeypatch.setattr(R, "CELLS", 800 * 700)
+    b = R.bad_luck(nets)
+    assert a["orders"] == b["orders"] == 10_000 and a["one_in_20"] < a["middle"] < 0
+    assert b["one_in_20"] == pytest.approx(a["one_in_20"], rel=.03) and b["middle"] == pytest.approx(a["middle"], rel=.03)
 
 
 def test_streaks_go_by_the_day_of_the_sale():
@@ -163,6 +232,12 @@ def test_the_path_counts_from_the_buy_and_goes_on_after_the_sale_and_for_holding
     path = {x["h"]: x for x in of(rep(p, prices), "swing")["path"]}
     assert path[1]["n"] == 11 and path[1]["mean"] == pytest.approx(2.0) and path[1]["middle"] == pytest.approx(1.0)
     assert path[5]["n"] == 10 and path[5]["mean"] == pytest.approx(5.0) and 10 not in path       # sold on day 3, followed on
+
+
+def test_the_path_starts_at_the_price_paid_not_at_that_days_close():
+    p = book([sold(f"S{n}.NS", 99, 103, 0, 3) for n in range(10)])
+    path = of(rep(p, {f"S{n}.NS": bars([100, 101, 102, 103]) for n in range(10)}), "swing")["path"]
+    assert path[0]["mean"] == pytest.approx(100 * (101 / 99 - 1))
 
 
 def test_the_chart_holds_the_stop_the_target_and_every_point():
@@ -203,7 +278,11 @@ def test_unbought_picks_come_from_the_stored_passes_and_the_journals_daily_line(
     monkeypatch.setattr(db, "load_scan_readings", lambda segment, since: iter([doc]) if segment == "intraday" else iter([]))
     p = book()
     p.decision_journal = [{"action": "INTRADAY_ENTRIES_OFF", "ts": "2026-12-02T03:55:00", "picks": ["J.NS"]}, {"action": "BUY", "ts": "2026-12-02", "picks": ["NO.NS"]}]
-    assert R.unbought_picks(p) == [("2026-12-02", "J.NS"), ("2026-12-20", "X.NS")]
+    limited = []
+    monkeypatch.setattr(db, "bounded", lambda label: limited.append(label) or __import__("contextlib").nullcontext())
+    assert R.unbought_picks(p) == [("2026-12-02", "J.NS"), ("2026-12-20", "X.NS")] and limited == ["scan readings"]
+    monkeypatch.setattr(db, "buy_records", lambda ids: {"asked": ids})
+    assert R.older_buys(["a"]) == {"asked": ["a"]} and limited[1:] == ["buy records"]                # a hanging database gives up
 
 
 # ---------------------------------------------------------------- the store --
@@ -235,6 +314,27 @@ def test_the_report_is_kept_until_a_trade_is_added(monkeypatch):
     assert R.view() is first and len(n) == 1
     p.trades.append(sold("B.NS", 100, 110, 0, 6))
     assert R.view()["cards"][0]["buys"] == 2 and len(n) == 2
+    monkeypatch.setattr(R.time, "monotonic", lambda real=R.time.monotonic: real() + R.KEEP_S + 1)
+    R.view()
+    assert len(n) == 3                                                              # and half an hour at most
+    monkeypatch.setattr(R, "WAIT_S", 0.01)
+    with R._LOCK:
+        assert "another visit" in R.view()["error"]
+    assert "error" not in R.view()
+    R._KEPT.clear()
+
+
+def test_the_report_reads_the_moved_records(monkeypatch):
+    from web import state
+    t = sold("A.NS", 100, 110, 0, 5, tid="gone")
+    t.trade_evidence = {"trade_id": "gone", "archived": True}
+    asked = []
+    monkeypatch.setattr(state, "portfolio", lambda: book([t]))
+    monkeypatch.setattr(R, "unbought_picks", lambda _p: [])
+    monkeypatch.setattr(R, "load_prices", lambda *a: {})
+    monkeypatch.setattr(R, "older_buys", lambda ids: asked.append(ids) or {})
+    R._KEPT.clear()
+    assert R.view()["cards"] and asked == [["gone"]]
     R._KEPT.clear()
 
 
@@ -247,6 +347,41 @@ def test_net_percent_is_after_charges_and_the_file_names_the_segment(tmp_path, m
     rows = list(csv.DictReader(open(reports.write_trades_csv(p))))
     assert (rows[0]["net_pct"], rows[0]["price_change_pct"], rows[0]["segment"]) == ("-2.80", "0.20", "swing") and rows[1]["segment"] == ""
     assert list(rows[0])[-2:] == ["price_change_pct", "segment"]                   # older readers find every old column in its place
+
+
+def test_every_sale_line_of_the_journal_file_says_the_same_thing(tmp_path, monkeypatch):
+    """A line written before this change held the price change under net_pct."""
+    p = book()
+    line = {"action": "SELL", "ticker": "A.NS", "qty": 10, "entry_price": 100.0, "exit_price": 100.2, "net_pnl": -28.0}
+    p.decision_journal = [{**line, "net_pct": 0.2}, {**line, "net_pct": -2.8, "price_change_pct": 0.2}, {**line, "action": "SELL_PARTIAL"}, {**line, "entry_price": None, "net_pct": 5}, {"action": "HOLD", "net_pct": 7}]
+    monkeypatch.setattr(reports, "_ensure_dir", lambda _p: str(tmp_path))
+    rows = list(csv.DictReader(open(reports.write_journal_csv(p))))
+    assert [(r["net_pct"], r["price_change_pct"]) for r in rows] == [("-2.8", "0.2")] * 3 + [("5", ""), ("7", "")] and list(rows[0])[-1] == "price_change_pct"
+
+
+def test_the_sale_line_and_the_list_of_losing_intraday_trades_are_after_charges(tmp_path, monkeypatch):
+    from trading.tests.test_multi_formula_gate import _engine
+    from web import exit_rule_check
+    e = _engine(tmp_path, monkeypatch, gate=False)
+    e.scan()
+    pos = e.portfolio.positions["UPP.NS"]
+    e._close("UPP.NS", pos.entry_price * 0.99, "OWNER_SELL", datetime.utcnow())
+    t, line = e.portfolio.trades[-1], next(x for x in reversed(e.portfolio.decision_journal) if x["action"] == "SELL")
+    assert line["net_pct"] == pytest.approx(net_return_pct(t), abs=.01) and line["price_change_pct"] == pytest.approx(100 * (t.exit_price / t.entry_price - 1), abs=.01) and line["net_pct"] < line["price_change_pct"]
+    x = sold("I.NS", 100, 99, 0, 1, mode="intraday", costs=30.0)
+    assert exit_rule_check.losing_intraday([x])["rows"][0]["net_pct"] == pytest.approx(-4.0)
+
+
+def test_a_skipped_pick_still_followed_is_never_dropped_to_keep_a_finished_one(tmp_path, monkeypatch):
+    """Review: 587 followed picks were dropped in 120 days, mostly the ones on their way to a target."""
+    from trading.tests.test_multi_formula_gate import _engine
+    e = _engine(tmp_path, monkeypatch, gate=False)
+    shape = {"entry_px": 100.0, "last_px": 100.0, "target_px": 120.0, "stop_px": 95.0, "pnl_pct": 0.0, "score": 70}
+    e.portfolio.virtual_book = {"OLD.NS": {**shape, "ticker": "OLD.NS", "status": "open", "first_seen": "2026-01-01"},
+                                **{f"D{n}.NS": {**shape, "ticker": f"D{n}.NS", "status": "stop", "first_seen": f"2026-06-{n % 28 + 1:02d}T{n // 28:02d}"} for n in range(305)}}
+    e.scan()
+    left = e.portfolio.virtual_book
+    assert len(left) == 300 and "OLD.NS" in left and "D0.NS" not in left
 
 
 def test_a_finished_skipped_pick_keeps_its_result_when_the_stock_is_skipped_again():
@@ -283,7 +418,21 @@ def test_the_page_shows_every_part_and_the_closed_trades_page_links_to_it(owner,
         assert mark in html, mark
     assert "data-report-error" not in html and "data-report-no-prices" in html
     page = owner.get("/trades").text
-    assert 'href="/trades/report"' in page and "price +1.00%" in page
+    assert 'href="/trades/report"' in page and "price +1.00%" in page and "+0.50%<span" in page       # after charges, the price change under it
+    assert "Intraday buying is off since 1 December; its picks" not in html and "The picks refused while" in html
+    monkeypatch.setattr(state.cfg(), "intraday_entries_enabled", False)
+    assert "Intraday buying is off since 1 December; its picks" in owner.get("/trades/report").text and "real ₹" in html
+
+
+def test_the_scan_page_lists_followed_and_finished_skipped_picks_with_their_day(owner, monkeypatch):
+    from web import state
+    p = state.portfolio()
+    shape = {"entry_px": 100.0, "last_px": 110.0, "score": 70, "skip_reason": "cash"}
+    book_ = {f"D{n}.NS": {**shape, "ticker": f"D{n}.NS", "status": "target", "pnl_pct": 20.0, "first_seen": "2026-12-01T04", "exit_at": f"2026-12-{n % 20 + 1:02d}"} for n in range(60)}
+    monkeypatch.setattr(p, "virtual_book", {**book_, "O.NS": {**shape, "ticker": "O.NS", "status": "open", "pnl_pct": -3.0, "first_seen": "2026-12-09T04:00:00"}})
+    page = owner.get("/scan").text
+    table = page[page.index("Skipped on"):]
+    assert "O.NS" in table and "2026-12-09<" in table and table.count(">target<") == 15 and "D19.NS" in table and "D0.NS" not in table
     R._KEPT.clear()
 
 

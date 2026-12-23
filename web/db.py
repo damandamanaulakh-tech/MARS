@@ -2014,7 +2014,7 @@ def load_scan_readings(segment: str, since: str):
 
 
 def buy_records(trade_ids: list) -> dict:
-    """{trade id: the buy's score, its parts and volume readings} of trades whose record
+    """{trade id: the buy's score, its parts, volume readings, fill and price day} of trades whose record
     was moved out of the book (state._archive_trade_overflow). Raises as above."""
     if not trade_ids:
         return {}
@@ -2022,7 +2022,8 @@ def buy_records(trade_ids: list) -> dict:
         raise RuntimeError("buy records: no database")
     gates = {f"entry.gates.{g}.value": 1 for g in ("score", "volume", "volume_spike")}
     _DB.trade_evidence.create_index("trade_id")
-    rows = _DB.trade_evidence.find({"trade_id": {"$in": list(trade_ids)}}, {"_id": 0, "trade_id": 1, "entry.components": 1, **gates})
+    rows = _DB.trade_evidence.find({"trade_id": {"$in": list(trade_ids)}}, {"_id": 0, "trade_id": 1, "entry.components": 1, **gates,
+                                                                                         **{f"entry.fill.{k}": 1 for k in ("price", "stop", "target")}, "entry.bar.interval": 1, "entry.bar.last_bar": 1})
     return {r["trade_id"]: r["entry"] for r in rows if r.get("entry")}
 
 

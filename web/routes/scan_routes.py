@@ -173,7 +173,7 @@ def scan_view(request: Request, error: str | None = None):
     vbook = list((p.virtual_book or {}).values())
     vbook.sort(key=lambda v: -(v.get("pnl_pct") or 0))
     v_open = [v for v in vbook if v.get("status") == "open"]
-    v_closed = [v for v in vbook if v.get("status") != "open"]
+    v_closed = sorted((v for v in vbook if v.get("status") != "open"), key=lambda v: str(v.get("exit_at") or ""), reverse=True)
     v_summary = {
         "count": len(vbook),
         "open": len(v_open),
@@ -218,7 +218,7 @@ def scan_view(request: Request, error: str | None = None):
             "running": running,
             "error": error or last_err,
             "sector_counts": sorted(sector_counts.items(), key=lambda kv: -kv[1]),
-            "vbook": vbook[:40],
+            "vbook": v_open[:25] + v_closed[:15],       # both kinds, whichever fills up first
             "v_summary": v_summary,
             "holdings": holdings,
             "nse_tags": nse_files.tags_for([pk["ticker"] for pk in picks if pk.get("ticker")]),

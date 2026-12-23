@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import logging
 import math
+from bisect import bisect_left
 import threading
 import time
 from datetime import datetime, timedelta
 
 import numpy as np
 
+from trading import fees
 from trading.history_store import records_to_df
 from trading.measured_kelly import classify
 
@@ -25,11 +27,12 @@ OWN = "own"
 LABEL = {**SEGMENTS, "unknown": "Unknown / legacy", OWN: "Yours and book-wide"}
 FEW = 10                        # fewer buys than this: the figure is not shown
 FEW_DAYS = 40                   # trading days a Sharpe or Sortino needs
-SHUFFLES = 10_000
+SHUFFLES, CELLS = 10_000, 2_000_000      # orders drawn, and results held in memory at once
 HORIZONS = (1, 2, 3, 5, 10, 15, 20, 30, 40, 60)
 AFTER = (5, 10, 20)
 NEAR = 0.02                     # a fill this far outside its day's low-high: the stored prices are on another share basis
 KEEP_S = 1800
+WAIT_S = 25                     # a second visitor waits this long for the first one's answer
 CHUNK = 60
 
 
@@ -46,38 +49,59 @@ def _num(v):
 
 
 # ------------------------------------------------------------------ one row per buy --
-def buys(portfolio) -> tuple:
-    """([buy], left out). Every closed record belongs to exactly one buy; a holding is one too."""
+def _entry(rec) -> dict:
+    """The buy's own record inside a trade's or a holding's evidence, or {}."""
+    e = (getattr(rec, "trade_evidence", None) or {}).get("entry")
+    return e if isinstance(e, dict) and isinstance(e.get("fill"), dict) else {}
+
+
+def _charged(pos) -> float:
+    """Buying charges of a holding that no sale has taken into its result yet."""
+    try:
+        return float(sum(o["remaining_fee"] for o in fees.basis_for(pos)["orders"]))
+    except ValueError:                                      # a fund: no charge table
+        return 0.0
+
+
+def buys(portfolio, older=None) -> tuple:
+    """([buy], left out). Every closed record belongs to exactly one buy; a holding is one too.
+    A buy is one stock at one moment: partial sales, splits and corrections all keep it.
+    `older` reads the buy records of trades whose evidence was moved out of the book."""
     groups, bad = {}, 0
     for n, t in enumerate(list(portfolio.trades)):
         net, entry, gone = _num(t.net_pnl), _num(t.entry_price), _num(t.exit_price)
         if net is None or not entry or entry <= 0 or not gone or gone <= 0 or not t.qty or not isinstance(t.entry_date, datetime) or not isinstance(t.exit_date, datetime):
             bad += 1
             continue
-        key = (getattr(t, "trade_evidence", None) or {}).get("trade_id") or f"{t.ticker}|{t.entry_date.isoformat()}|{t.entry_price}"
-        groups.setdefault(key, []).append(t)
+        groups.setdefault((t.ticker, t.entry_date), []).append(t)
     held = {}
     for ticker, pos in list(portfolio.positions.items()):
         if _num(pos.entry_price) and pos.entry_price > 0 and pos.qty and isinstance(pos.entry_date, datetime):
-            held[(getattr(pos, "trade_evidence", None) or {}).get("trade_id") or f"{ticker}|{pos.entry_date.isoformat()}|{pos.entry_price}"] = pos
+            held[(ticker, pos.entry_date)] = pos
         else:
             bad += 1
+    keys = [*groups, *(k for k in held if k not in groups)]
+    seen = {k: next((e for e in map(_entry, [*groups.get(k, []), held.get(k)]) if e), {}) for k in keys}
+    away = {k: [t.trade_evidence["trade_id"] for t in groups.get(k, []) if (getattr(t, "trade_evidence", None) or {}).get("archived")] for k in keys if not seen[k]}
+    read = older(sorted({i for ids in away.values() for i in ids})) if older and any(away.values()) else {}
+    seen.update({k: next((read[i] for i in ids if i in read), {}) for k, ids in away.items()})
     out = []
-    for key in [*groups, *(k for k in held if k not in groups)]:
+    for key in keys:
         parts, pos = groups.get(key, []), held.get(key)
         one = parts[0] if parts else pos
         tags = set(getattr(one, "tags", None) or [])
-        mine = bool(tags & {"owner_pick", "buy_desk"}) or any(classify(t.reason) == "excluded" and not str(t.reason).startswith("SQUARE_OFF") for t in parts)
-        qty = sum(t.qty for t in parts) + (pos.qty if pos else 0)
-        fill = (((getattr(one, "trade_evidence", None) or {}).get("entry") or {}).get("fill")) or {}
+        mine = bool(tags & {"owner_pick", "buy_desk", "manual_import"}) or any(classify(t.reason) == "excluded" and not str(t.reason).startswith("SQUARE_OFF") for t in parts)
+        sales = sorted(({"qty": t.qty, "entry": float(t.entry_price), "day": _day(t.exit_date), "at": t.exit_date, "price": float(t.exit_price), "net": float(t.net_pnl),
+                         "costs": _num(t.costs) or 0.0, "gross": _num(t.gross_pnl) or 0.0} for t in parts), key=lambda x: x["at"])
+        # a split between two sales moves the buy price: each part keeps its own, the newest is the one the stored prices are on
+        price = float(pos.entry_price) if pos else sales[-1]["entry"]
+        fill = seen[key].get("fill") or {}
         first, paid, aim = _num(fill.get("stop")), _num(fill.get("price")), _num(fill.get("target"))
         out.append({
-            "ticker": one.ticker if parts else pos.ticker, "group": OWN if mine else segment_of(one), "entry": float(one.entry_price), "qty": qty,
+            "ticker": one.ticker if parts else pos.ticker, "group": OWN if mine else segment_of(one), "entry": price,
             "day": _day(one.entry_date), "at": one.entry_date + timedelta(hours=5, minutes=30), "open": pos is not None,
-            "parts": sorted(({"qty": t.qty, "day": _day(t.exit_date), "at": t.exit_date, "price": float(t.exit_price), "net": float(t.net_pnl),
-                              "costs": _num(t.costs) or 0.0, "gross": _num(t.gross_pnl) or 0.0} for t in parts), key=lambda x: x["at"]),
-            "left": pos.qty if pos else 0, "net": sum(float(t.net_pnl) for t in parts), "gross": sum(_num(t.gross_pnl) or 0.0 for t in parts),
-            "costs": sum(_num(t.costs) or 0.0 for t in parts), "spent": qty * float(one.entry_price),
+            "parts": sales, "left": pos.qty if pos else 0, "fee": _charged(pos) if pos else 0.0, "net": sum(float(t.net_pnl) for t in parts), "gross": sum(_num(t.gross_pnl) or 0.0 for t in parts),
+            "costs": sum(_num(t.costs) or 0.0 for t in parts), "spent": sum(p["qty"] * p["entry"] for p in sales) + (pos.qty * price if pos else 0.0),
             # the first stop and target as shares of the price paid: a split never moves a share
             "risk": (paid - first) / paid if paid and first and 0 < first < paid else None,
             "aim": aim / paid - 1 if paid and aim and aim > paid > 0 else None})
@@ -114,7 +138,7 @@ def _on(bars, day: str, price: float):
     if bars is None:
         return None
     days, h, low, _ = bars
-    i = int(np.searchsorted(days, day))
+    i = bisect_left(days, day)
     if i >= len(days) or days[i] != day or not low[i] * (1 - NEAR) <= price <= h[i] * (1 + NEAR):
         return None
     return i
@@ -129,19 +153,19 @@ def series(rows: list, prices: dict, days: list) -> dict:
     pnl, used, unmarked = np.zeros(len(days)), np.zeros(len(days)), 0
     for b in rows:
         bars = prices.get(b["ticker"])
-        i = _on(bars, b["day"], b["entry"])
         a = at[b["day"]]
-        for p in [*b["parts"], *([{"qty": b["left"], "day": None, "net": None, "price": None}] if b["left"] else [])]:
-            closed = p["day"] is not None
+        pnl[a] -= b["fee"]
+        for p in [*b["parts"], *([{"qty": b["left"], "entry": b["entry"], "day": None, "net": None, "price": None}] if b["left"] else [])]:
+            closed, i = p["day"] is not None, _on(bars, b["day"], p["entry"])
             z = at[p["day"]] if closed else len(days) - 1
-            used[a:max(z, a + 1) if closed else z + 1] += p["qty"] * b["entry"]
+            used[a:max(z, a + 1) if closed else z + 1] += p["qty"] * p["entry"]
             j = _on(bars, p["day"], p["price"]) if closed else (len(bars[0]) - 1 if bars is not None else None)
             if i is None or j is None:
                 unmarked += 1
                 if closed:
                     pnl[z] += p["net"]
                 continue
-            last, total = b["entry"], 0.0
+            last, total = p["entry"], 0.0
             for k in range(i, j if closed else j + 1):
                 n = at.get(bars[0][k])
                 if n is None:
@@ -180,7 +204,7 @@ def bad_luck(nets: list, seed: int = 20261224) -> dict | None:
     if len(nets) < FEW:
         return None
     x, rng, worst = np.asarray(nets, dtype=float), np.random.default_rng(seed), []
-    size = max(1, min(SHUFFLES, 2_000_000 // len(x)))
+    size = max(1, min(SHUFFLES, CELLS // len(x)))
     done = 0
     while done < SHUFFLES:
         n = min(size, SHUFFLES - done)
@@ -188,7 +212,7 @@ def bad_luck(nets: list, seed: int = 20261224) -> dict | None:
         worst.append((total - np.maximum(np.maximum.accumulate(total, axis=1), 0.0)).min(axis=1))
         done += n
     w = np.concatenate(worst)
-    return {"middle": float(np.median(w)), "one_in_20": float(np.percentile(w, 5)), "real": falls(x)["worst"], "n": len(x)}
+    return {"middle": float(np.median(w)), "one_in_20": float(np.percentile(w, 5)), "real": falls(x)["worst"], "n": len(x), "orders": len(w)}
 
 
 def streaks(rows: list) -> dict:
@@ -211,7 +235,7 @@ def excursion(rows: list, prices: dict) -> dict:
         i, j = _on(bars, b["day"], b["entry"]), _on(bars, gone["day"], gone["price"])
         if i is None or j is None or j <= i:
             continue
-        out = sum(p["qty"] * p["price"] for p in b["parts"]) / sum(p["qty"] for p in b["parts"])
+        out = b["entry"] * sum(p["qty"] * p["price"] for p in b["parts"]) / sum(p["qty"] * p["entry"] for p in b["parts"])
         seen = [out, b["entry"]]
         best.append(max(*seen, *bars[1][i + 1:j]) / b["entry"] - 1)
         worst.append(min(*seen, *bars[2][i + 1:j]) / b["entry"] - 1)
@@ -221,8 +245,8 @@ def excursion(rows: list, prices: dict) -> dict:
     best, worst, got = map(np.array, (best, worst, got))
     won, lost = (got > 0) & (best > 0), got < 0
     return {"n": len(got), "best": 100 * float(best.mean()), "worst": 100 * float(worst.mean()), "got": 100 * float(got.mean()),
-            "kept": 100 * float(np.median(got[won] / best[won])) if won.sum() else None,
-            "losers_up": 100 * float((best[lost] >= 0.03).mean()) if lost.sum() else None}
+            "kept": 100 * float(np.median(got[won] / best[won])) if won.sum() >= FEW else None,
+            "losers_up": 100 * float((best[lost] >= 0.03).mean()) if lost.sum() >= FEW else None}
 
 
 def path(rows: list, prices: dict) -> list:
@@ -273,7 +297,7 @@ def pick_moves(picks: list, prices: dict) -> list:
     out = []
     for day, ticker in picks:
         bars = prices.get(ticker)
-        i = int(np.searchsorted(bars[0], day)) if bars is not None else 0
+        i = bisect_left(bars[0], day) if bars is not None else 0
         if bars is not None and i < len(bars[0]) and bars[0][i] == day:
             out.append(_later(bars, i, bars[3][i]))
     return out
@@ -303,20 +327,20 @@ def card(key: str, rows: list, prices: dict, days: list) -> dict:
     done = [b for b in rows if not b["open"]]
     out = {"key": key, "label": LABEL.get(key, key), "buys": len(rows), "done": len(done), "held": len(rows) - len(done),
            "net": sum(b["net"] for b in rows), "gross": sum(b["gross"] for b in rows), "costs": sum(b["costs"] for b in rows)}
-    sold = sum(p["qty"] * b["entry"] for b in rows for p in b["parts"])
+    sold = sum(p["qty"] * p["entry"] for b in rows for p in b["parts"])
     out["costs_pct"] = 100 * out["costs"] / sold if sold else None
     if done:
         pct = [100 * b["net"] / b["spent"] for b in done]
         won, lost = [x for x, b in zip(pct, done) if b["net"] > 0], [x for x, b in zip(pct, done) if b["net"] < 0]
         r = [b["net"] / (b["spent"] * b["risk"]) for b in done if b["risk"]]
-        out.update(win=100 * len(won) / len(done), avg_win=float(np.mean(won)) if won else None, avg_loss=float(np.mean(lost)) if lost else None,
+        out.update(win=100 * len(won) / len(done) if len(done) >= FEW else None, avg_win=float(np.mean(won)) if len(won) >= FEW else None, avg_loss=float(np.mean(lost)) if len(lost) >= FEW else None,
                    each=float(np.mean([b["net"] for b in done])), each_pct=float(np.mean(pct)), r=float(np.mean(r)) if len(r) >= FEW else None, r_n=len(r), **streaks(done))
     s = series(rows, prices, days)
     first = next((n for n, u in enumerate(s["used"]) if u > 0), len(days))
     pnl, used = s["pnl"][first:], s["used"][first:]
     f = falls(pnl)
     out.update(days=len(pnl), worst=f["worst"], under=f["longest"], under_now=f["now"], open_net=round(float(pnl.sum()) - out["net"], 2), unmarked=s["unmarked"],
-               money=float(used.mean()) if len(used) else 0.0, luck=bad_luck([b["net"] for b in sorted(done, key=lambda b: b["parts"][-1]["at"])]))
+               money=float(used[used > 0].mean()) if (used > 0).any() else 0.0, luck=bad_luck([b["net"] for b in sorted(done, key=lambda b: b["parts"][-1]["at"])]))
     out["on_money"] = 100 * float(pnl.sum()) / out["money"] if out["money"] else None
     out["sharpe"], out["sortino"] = ratios(pnl)
     out["seen"], out["path"] = excursion(done, prices), path(rows, prices)
@@ -332,8 +356,8 @@ def card(key: str, rows: list, prices: dict, days: list) -> dict:
     return out
 
 
-def report(portfolio, prices_of, picks: list | None = None) -> dict:
-    rows, bad = buys(portfolio)
+def report(portfolio, prices_of, picks: list | None = None, older=None) -> dict:
+    rows, bad = buys(portfolio, older)
     picks = picks or []
     if not rows:
         return {"cards": [], "bad": bad, "patterns": [], "days": 0, "picks": [], "n_picks": 0}
@@ -358,9 +382,16 @@ def unbought_picks(portfolio) -> list:
         if e.get("action") == "INTRADAY_ENTRIES_OFF":
             out |= {(str(e.get("ts"))[:10], t) for t in e.get("picks") or []}
     since = (datetime.utcnow() - timedelta(days=180)).date().isoformat()
-    for doc in db.load_scan_readings("intraday", since):
-        out |= {(doc["day"], t) for t, why in _open(doc)[1].items() if why == "intraday_entries_off"}
+    with db.bounded("scan readings"):
+        for doc in db.load_scan_readings("intraday", since):
+            out |= {(doc["day"], t) for t, why in _open(doc)[1].items() if why == "intraday_entries_off"}
     return sorted(out)
+
+
+def older_buys(ids: list) -> dict:
+    from . import db
+    with db.bounded("buy records"):
+        return db.buy_records(ids)
 
 
 _LOCK, _KEPT = threading.Lock(), {}
@@ -371,15 +402,19 @@ def view() -> dict:
     from . import state
     p = state.portfolio()
     sig = (len(p.trades), str(p.trades[-1].exit_date) if p.trades else "", len(p.positions))
-    with _LOCK:
+    if not _LOCK.acquire(timeout=WAIT_S):
+        return {"error": "another visit is still working it out", "cards": []}
+    try:
         if _KEPT.get("sig") == sig and time.monotonic() - _KEPT["t"] < KEEP_S:
             return _KEPT["r"]
         t = time.monotonic()
         try:
-            r = report(p, load_prices, unbought_picks(p))
+            r = report(p, load_prices, unbought_picks(p), older_buys)
         except Exception as e:                                  # noqa: BLE001
             log.exception("trade report card")
             return {"error": type(e).__name__, "cards": []}
         r["took"], r["asof"] = round(time.monotonic() - t, 1), datetime.utcnow() + timedelta(hours=5, minutes=30)
         _KEPT.update(sig=sig, t=time.monotonic(), r=r)
         return r
+    finally:
+        _LOCK.release()

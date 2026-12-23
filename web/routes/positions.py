@@ -1597,7 +1597,7 @@ def trade_report_view(request: Request):
     if not user or user.get("role") != "owner":
         return RedirectResponse("/login", status_code=303)
     return templates.TemplateResponse(request, "trade_report.html", {
-        "user": user, "active": "trades", "r": trade_report.view(), "few": trade_report.FEW, "few_days": trade_report.FEW_DAYS,
+        "user": user, "active": "trades", "r": trade_report.view(), "few": trade_report.FEW, "few_days": trade_report.FEW_DAYS, "intraday_off": not state.cfg().intraday_entries_enabled,
         "intraday_removed": _intraday_removed(state.portfolio())})
 
 
