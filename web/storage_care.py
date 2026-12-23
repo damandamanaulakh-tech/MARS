@@ -16,6 +16,7 @@ import logging
 import os
 import tempfile
 import threading
+import uuid
 from datetime import datetime, timedelta
 
 log = logging.getLogger(__name__)
@@ -24,6 +25,9 @@ KEEP_DAYS = 120                 # daily size readings kept
 DRILL_EVERY_DAYS = 30
 DRILL_SUFFIX = "_restore_test"
 DRILL_MARK = "_restore_test_owner"
+DRILL_LEASE_MIN = 30            # a run older than this died
+SOURCE_READ_MS = 60_000         # no single read of the live database may take longer
+JOURNAL_ORDER = [("ts", -1), ("_id", -1)]        # the archive's own index
 _DRILL_LOCK = threading.Lock()
 
 #: The one reading taken before the daily ones exist (/healthz, 27 Nov 2026).
@@ -58,8 +62,9 @@ RULES = {
     "upstox_token": ("Today's broker login", "replaced daily", "Never copied by the restore test."),
 }
 #: Copied by the restore test: what no feed can give back. (collection, only the last full day)
-DRILL_SCOPE = (("portfolio", False), ("trades", False), ("trade_evidence", False), ("validation_runs", False),
-               ("journal_archive", True))
+DRILL_SCOPE = (("portfolio", False), ("portfolio_archive", False), ("trades", False), ("trade_evidence", False),
+               ("validation_events", False), ("validation_runs", False), ("journal_archive", True))
+ONE_DOCUMENT = {"portfolio", "upstox_token"}     # rewritten in place, never a yearly figure
 
 
 # ------------------------------------------------------------------ growth
@@ -72,8 +77,9 @@ def record_sizes(today=None, stats=None) -> bool:
     got = stats if stats is not None else db.storage_stats(top=80)
     if not got or not got.get("collections"):
         return False
-    days = dict((db.load_settings(doc_id=LOG_DOC) or {}).get("days") or {})
-    days[day] = {c["name"]: [round(c["data_mb"] + c["index_mb"], 1), c["count"]] for c in got["collections"]}
+    # strict: a failed read must not be taken for "no readings yet" and saved over them
+    days = dict((db.load_settings_strict(doc_id=LOG_DOC) or {}).get("days") or {})
+    days[day] = {c["name"]: [round(c["data_mb"] + c["index_mb"], 3), c["count"]] for c in got["collections"]}
     days = {d: days[d] for d in sorted(days)[-KEEP_DAYS:]}
     return db.save_settings({"days": days}, doc_id=LOG_DOC) is not False
 
@@ -92,22 +98,30 @@ def growth(days: dict) -> list:
         gap = (datetime.fromisoformat(last) - datetime.fromisoformat(seen[0])).days if seen else 0
         rate = (mb - known[seen[0]][name][0]) / gap if gap else None
         what, rule, why = RULES.get(name, (name.replace("_", " "), "no rule yet", "New since the rules were written."))
-        out.append({"name": name, "what": what, "mb": mb, "records": n, "mb_day": round(rate, 2) if rate is not None else None,
+        out.append({"name": name, "what": what, "mb": mb, "records": n, "mb_day": round(rate, 3) if rate is not None else None,
                     "records_day": round((n - known[seen[0]][name][1]) / gap) if gap else None,
-                    "year_mb": round(mb + rate * 365) if rate is not None else None, "since": seen[0] if seen else "",
+                    # only growth is projected
+                    "year_mb": round(mb + rate * 365) if rate is not None and rate > 0 and name not in ONE_DOCUMENT else None, "since": seen[0] if seen else "",
                     "rule": rule, "why": why})
     return out
 
 
 # ------------------------------------------------------------------ restore test
 
+class Busy(RuntimeError):
+    """Another run holds the test database: not a failure, nothing to record."""
+
+
 def _last_full_day(collection):
-    """The query for the newest complete IST day in the journal archive."""
-    row = next(iter(collection.find({"ts": {"$type": "string"}}, {"ts": 1}).sort([("ts", -1), ("_id", -1)]).limit(1)), None)
-    if row is None:
+    """The query for the newest complete IST day that has journal lines; None
+    when there is no such day (one read of the ts index each)."""
+    newest = lambda q: next(iter(collection.find({"ts": q}, {"ts": 1}).sort(JOURNAL_ORDER).limit(1)), None)      # noqa: E731
+    row = newest({"$type": "string"})
+    row = row and newest({"$lt": str(row["ts"])[:10], "$type": "string"})
+    if not row:
         return None
-    end = datetime.fromisoformat(str(row["ts"])[:10])
-    return {"ts": {"$gte": (end - timedelta(days=1)).isoformat()[:10], "$lt": end.isoformat()[:10]}}
+    day = datetime.fromisoformat(str(row["ts"])[:10])
+    return {"ts": {"$gte": day.isoformat()[:10], "$lt": (day + timedelta(days=1)).isoformat()[:10]}}
 
 
 def _raw(collection):
@@ -116,55 +130,73 @@ def _raw(collection):
     return collection.with_options(codec_options=CodecOptions(document_class=RawBSONDocument))
 
 
+def _claim(client, name, run) -> None:
+    """Take the test database for this run, or raise."""
+    from pymongo.errors import DuplicateKeyError
+    test, now = client[name], datetime.utcnow()
+    if test.list_collection_names():
+        mark = test[DRILL_MARK].find_one({"_id": "mars"})
+        if mark is None:
+            raise RuntimeError(f"a database called {name} exists and was not made by this test: left alone")
+        if str(mark.get("at")) > (now - timedelta(minutes=DRILL_LEASE_MIN)).isoformat():
+            raise Busy("a restore test is already running in another copy of the app")
+        client.drop_database(name)                        # what a run that died left behind
+    try:
+        test[DRILL_MARK].insert_one({"_id": "mars", "run": run, "at": now.isoformat()})
+    except DuplicateKeyError:
+        raise Busy("a restore test is already running in another copy of the app") from None
+
+
 def restore_test(client, source, workdir=None) -> dict:
     """Copy DRILL_SCOPE from database `source` to files, load the files into a
     separate database, compare, remove that database. Bytes are compared, not
-    values: a record that comes back changed in any way fails."""
+    values: a record that comes back changed in any way fails.
+
+    The source is read in the order its own indexes give. Asking for the
+    journal day sorted by _id made the server walk the whole archive (620,000
+    rows read for 19,000; row D11, review)."""
     from bson import decode_file_iter
     from bson.codec_options import CodecOptions
     from bson.raw_bson import RawBSONDocument
     raw_opts = CodecOptions(document_class=RawBSONDocument)
-    test_name = source.name + DRILL_SUFFIX
+    test_name, run = source.name + DRILL_SUFFIX, uuid.uuid4().hex
+    _claim(client, test_name, run)
     test = client[test_name]
-    if test.list_collection_names() and test[DRILL_MARK].find_one({"_id": "mars"}) is None:
-        raise RuntimeError(f"a database called {test_name} exists and was not made by this test: left alone")
-    client.drop_database(test_name)                       # this test's own leftover, or nothing
     out = {"database": test_name, "collections": [], "ok": True}
     try:
-        test[DRILL_MARK].insert_one({"_id": "mars", "at": datetime.utcnow().isoformat()})
         with tempfile.TemporaryDirectory(dir=workdir, prefix="mars_restore_") as folder:
             for name, one_day in DRILL_SCOPE:
-                src = _raw(source[name])
-                query = _last_full_day(source[name]) if one_day else {}
+                src, query = _raw(source[name]), (_last_full_day(source[name]) if one_day else {})
                 path = os.path.join(folder, name + ".bson")
-                want, n = hashlib.sha256(), 0
+                want = []
                 with open(path, "wb") as fh:
                     if query is not None:
-                        for doc in src.find(query).sort("_id", 1):
+                        cur = src.find(query).max_time_ms(SOURCE_READ_MS)
+                        for doc in cur.sort(JOURNAL_ORDER) if one_day else cur:
                             fh.write(doc.raw)
-                            want.update(doc.raw)
-                            n += 1
-                batch = []
+                            want.append(hashlib.sha256(doc.raw).digest())
+                into, batch, size = _raw(test[name]), [], 0
                 with open(path, "rb") as fh:              # from the FILE: what a real restore would have
                     for doc in decode_file_iter(fh, codec_options=raw_opts):
                         batch.append(doc)
-                        if len(batch) == 200:
-                            _raw(test[name]).insert_many(batch, ordered=False)
-                            batch = []
+                        size += len(doc.raw)
+                        if len(batch) == 200 or size > 8_000_000:
+                            into.insert_many(batch, ordered=False)
+                            batch, size = [], 0
                 if batch:
-                    _raw(test[name]).insert_many(batch, ordered=False)
-                got, m = hashlib.sha256(), 0
-                for doc in _raw(test[name]).find({}).sort("_id", 1):
-                    got.update(doc.raw)
-                    m += 1
-                same = m == n and got.digest() == want.digest()
+                    into.insert_many(batch, ordered=False)
+                got = [hashlib.sha256(doc.raw).digest() for doc in into.find({})]
+                same = sorted(got) == sorted(want)
                 out["ok"] = out["ok"] and same
-                out["collections"].append({"name": name, "records": n, "restored": m, "same": same,
+                out["collections"].append({"name": name, "records": len(want), "restored": len(got), "same": same,
                                            "mb": round(os.path.getsize(path) / 1048576, 2),
-                                           "part": "the last full day" if one_day else "all of it"})
+                                           "part": ("all of it" if not one_day else "no full day yet" if query is None
+                                                    else query["ts"]["$gte"])})
                 os.remove(path)
     finally:
-        client.drop_database(test_name)
+        # only while it is still ours: a run that lost its lease leaves the next one alone
+        if (test[DRILL_MARK].find_one({"_id": "mars"}) or {}).get("run") == run:
+            client.drop_database(test_name)
     return out
 
 
@@ -180,17 +212,21 @@ def run_drill(where: str) -> dict:
         at = datetime.utcnow()
         try:
             rep = restore_test(db._CLIENT, db._DB)
+        except Busy as e:
+            return {"ok": False, "error": str(e)}
         except Exception as e:                                  # noqa: BLE001
             log.exception("restore test")
             rep = {"ok": False, "collections": [], "error": f"{type(e).__name__}: {e}"[:300]}
         rep.update(at=at.isoformat(), where=where, seconds=round((datetime.utcnow() - at).total_seconds(), 1))
-        old = db.load_settings(doc_id=DRILL_DOC) or {}
-        db.save_settings({"last": rep, "last_ok": at.isoformat() if rep["ok"] else old.get("last_ok")}, doc_id=DRILL_DOC)
+        # a failed test leaves the last pass as it is
+        db.save_settings({"last": rep, **({"last_ok": at.isoformat()} if rep["ok"] else {})}, doc_id=DRILL_DOC)
         p = state.portfolio()
         n = sum(c["records"] for c in rep["collections"])
+        day = next((c["part"] for c in rep["collections"] if c["name"] == "journal_archive"), "")
         p.decision_journal.append({
             "ts": at.isoformat(), "action": "RESTORE_TEST_PASSED" if rep["ok"] else "RESTORE_TEST_FAILED", "where": where,
-            "why": (f"A copy of {n:,} records (the book, closed trades and their evidence, run settings, one day of the journal) "
+            "why": (f"A copy of {n:,} records (the book, closed trades and their evidence, decision records, run settings and "
+                    f"{'no journal line: ' + day if day == 'no full day yet' else 'the journal of ' + day}) "
                     "was written to a file, loaded into a separate test database and compared: every record came back the same. "
                     "The test database was removed." if rep["ok"] else
                     "The restore test did not pass: " + (rep.get("error") or ", ".join(

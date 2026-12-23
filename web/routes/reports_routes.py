@@ -281,8 +281,10 @@ def restore_test(request: Request):
         return RedirectResponse("/login", status_code=303)
     if user.get("role") != "owner":
         return RedirectResponse("/reports", status_code=303)
-    from trading.calendars import is_market_open
-    if is_market_open():
+    from trading.calendars import is_trading_day
+    from ..clock import ist_now
+    now = ist_now()
+    if is_trading_day(now.date()) and (8, 30) <= (now.hour, now.minute) < (15, 45):
         return RedirectResponse("/reports?generated=restore_wait#stored-data", status_code=303)
     import threading
     threading.Thread(target=storage_care.run_drill, args=("your tap",), daemon=True, name="restore-test").start()

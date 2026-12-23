@@ -12,14 +12,18 @@ whole. The sizes themselves were on /healthz only.
 
 - **Sizes and growth.** One reading an evening (21:40 IST) of every collection, kept for 120 days. The page shows the size now,
   the growth a day measured between readings of the last 30 days, and what a year of that would be. With one reading the
-  growth reads "not known yet"; it is never guessed.
+  growth reads "not known yet"; it is never guessed. Sizes are read in bytes (the server cuts scaled figures to whole MB), only
+  growth is projected, and the book has no yearly figure (one document, 16 MB at most).
 - **A proposed keep-rule for every collection**, with its reason. They are proposals. **Nothing is removed**: this row contains no
   code that can delete the app's data (pinned by a test on the source). Any removal is a change of its own.
-- **The restore test**, by itself once a month at 21:40, or on the owner's tap outside market hours. The records no feed can give
-  back (the book, closed trades, trade evidence, run settings, the last full day of the journal) are written to files; the
+- **The restore test**, by itself once a month at 21:40, or on the owner's tap (not between 08:30 and 15:45 on a trading day). The records no feed can give
+  back (the book, older filed books, closed trades, trade evidence, decision records, run settings, and the last full day that has
+  journal lines) are written to files; the
   files are loaded into a separate database; every record is compared byte for byte; that database is removed. The result is
   kept, journaled (RESTORE_TEST_PASSED / _FAILED) and shown. It only ever writes to, and removes, the database it made: one
-  with that name that it did not make is left alone and the test refuses to run. The broker login is never copied.
+  with that name that it did not make is left alone and the test refuses to run. A run marks the database as its own: a second copy of the app waits, and a run that died
+  is cleared after 30 minutes. Each read of the live database uses its index order and stops at 60 seconds. The broker login is
+  never copied.
 
 ## Measured, 23 Dec 2026 (/healthz, 09:49 IST)
 
@@ -35,8 +39,9 @@ whole. The sizes themselves were on /healthz only.
 At that rate the journal archive alone reaches about 16 GB in a year. Nearly all of it is one line for each stock a scan looked at
 and did not buy (94% on 26 Nov, RUN-20261126-01).
 
-Restore test on a real MongoDB 8 server with a 12 MB book, 1,200 trades, 400 evidence records and 24,000 journal lines: 0.7 s,
-9,791 records identical, source unchanged, nothing left behind, a foreign database of the same name refused and kept.
+Restore test on a real MongoDB 8 server: a 12 MB book, 3,000 decision records and one journal day of 14,000 lines out of 196,000 in
+0.7 s, all identical, source unchanged, nothing left behind, a foreign database of the same name refused and kept, two runs at
+once: one passes, the other waits. The journal day reads 14,000 rows to return 14,000; the first version walked all 196,000.
 
 ## Money impact
 
@@ -49,7 +54,14 @@ None. Nothing here reads or changes a trading rule, a holding or an order.
 - Whether the live database user may create a second database is known only after the first live run; if not, the page says so.
 - The first growth figure for kinds other than the journal needs two evenings.
 
+## Independent review (23 Dec: a reviewer on a live-size copy, then a skeptic)
+
+Seven points, all fixed: the journal day was read by walking the whole archive (620,000 rows for 19,000; an estimated minutes of
+disk work on the live server); one failed settings read could wipe the stored readings or the date of the last pass; sizes cut
+to whole MB; a shrinking collection projected below zero; two copies of the app failing each other's test; a quiet weekend
+making the test check no journal line; decision records and older books left out of the copy.
+
 ## Tests
 
-- `web/tests/test_storage_care_2026_12_23.py` (16). Mutation check: 27 of 27 guards caught.
+- `web/tests/test_storage_care_2026_12_23.py` (21). Mutation check: 39 of 39 guards caught.
 - Full suite pending.
