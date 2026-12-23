@@ -20,6 +20,8 @@ import numpy as np
 from trading import category_budget as cb
 from trading import stock_profile as SP
 
+from . import score_record
+
 log = logging.getLogger("sourceborn.web")
 FOLDER = Path(__file__).resolve().parents[1] / "research" / "formula_batch_2026_12_24"
 BARS = 1500                     # days read: the slow averages remember far back
@@ -183,11 +185,15 @@ def view(ticker: str) -> dict:
     df = df.dropna(subset=["Close"]) if df is not None else None
     out["stored"] = df is not None and not df.empty
     part("standing", lambda: scan_standing(p, ticker))
+    part("signals", lambda: score_record.signals(p, ticker))
     part("parts", lambda: parts(p, ticker))
     part("peers", lambda: SP.among_peers(symbol, *company_table(today)))
     if out["stored"]:
         from .sector_labels import nse_index
         out["day"] = df.index[-1].date()
+        s, c = out["standing"], df["Close"]
+        if s and s["segment"] == cb.LABELS[cb.MOMENTUM] and len(c) >= 200:
+            part("odds", lambda: score_record.odds(s["score"], c.iloc[-1] > c.iloc[-200:].mean()))
         part("levels", lambda: SP.levels(df, day))
         part("shape", lambda: SP.shape(df))
         part("graham", lambda: graham(ticker, float(df["Close"].iloc[-1]), SP.one_basis(df)[1], (nse_index()["rows"].get(ticker) or {}).get("industry", "")))

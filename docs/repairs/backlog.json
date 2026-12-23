@@ -7026,5 +7026,33 @@
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": "P7, P8, B3, B2, P4, A24, U7, U19"
+  },
+  {
+    "id": "NEW-51",
+    "priority": "P3",
+    "area": "Reports",
+    "finding": "No screen said which inputs of the scores were followed by better returns in the past, or what the odds behind a pick's score and signals are (rows P12, A5).",
+    "impact": "Information only.",
+    "source_severity": "LOW",
+    "source_status": "Owner request 24 Dec 2026 (rows P7 P8 B3 B2 P4 A24 U7 U19)",
+    "updated_state": "LOCAL_TESTED",
+    "review_note": "",
+    "draft_state": "BUILT",
+    "proposed_fix": "The 11-year record of each input beside its weight in MARS Den; past odds on the Scan page and a stock's page. Display only.",
+    "effort": "M",
+    "source_evidence": "MARS Upgrade Table rows P12, A5",
+    "source_origin": "MARS Upgrade Table, Shipment set 2, part 6",
+    "owner_decision": "24 Dec 2026: make a fresh set of shipment with all formula addition where the table says not in MARS.",
+    "owner_note": "",
+    "current_evidence": "docs/repairs/releases/2026-12-24-which-inputs-earn.md",
+    "related_id": "",
+    "acceptance": "The table lists every input of every live score with its record; no score or buy reads it.",
+    "workflow": "IN_PROGRESS",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "web/tests/test_score_record_2026_12_24.py (10); mutation check 21 of 21. Full suite pending.",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": "P7, P8, B3, B2, P4, A24, U7, U19"
   }
 ]

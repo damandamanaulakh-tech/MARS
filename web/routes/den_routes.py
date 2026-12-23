@@ -44,7 +44,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 
 from trading import entry_rules
 
-from .. import auth, db, state
+from .. import auth, db, score_record, state
 from ..templating import templates
 
 log = logging.getLogger(__name__)
@@ -1597,6 +1597,7 @@ def den_page(request: Request, draft: Optional[str] = None,
         "seq": _safe(_sequence, cfg, default={}),
         "eng": eng,
         "wts": _safe(_weights, cfg, default={}),
+        "rec": _safe(score_record.inputs, cfg, default=None),
         "trg": _safe(_triggers, p, default={}),
         "tim": _safe(_timing, cfg, p, eng.get("categories") or [], default={}),
         "cap": _safe(_capacity, cfg, default={}),

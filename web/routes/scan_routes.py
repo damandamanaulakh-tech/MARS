@@ -9,8 +9,17 @@ from trading import decision_evidence as de, entry_rules, quote_evidence as qe
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from .. import auth, market_gate, market_panels as mp, market_whatif, nse_files, state, stock_checks
+from .. import auth, market_gate, market_panels as mp, market_whatif, nse_files, score_record, state, stock_checks
 from ..templating import templates
+
+
+def _odds_bands() -> list:
+    """What followed a Momentum score in 11 years; a missing file costs the card, never the page."""
+    try:
+        return score_record.bands()
+    except Exception:                                   # noqa: BLE001
+        log.exception("past odds")
+        return []
 
 
 def _funnel(p) -> list:
@@ -204,6 +213,8 @@ def scan_view(request: Request, error: str | None = None):
             "scan_mode": scan_mode,
             "picks": picks,
             "beats": stock_checks.beats(p),
+            "signals": score_record.signals_of(p, [k.get("ticker") for k in (picks or []) if isinstance(k, dict)]),
+            "odds_bands": _odds_bands(),
             "funnel": _funnel(p),
             "watch": watch,
             "volume_view": _volume_gates_view(p.scan_matrix or {}, cfg),
