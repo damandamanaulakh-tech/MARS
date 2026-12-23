@@ -73,3 +73,11 @@ prices, a 10:1 consolidation of one peer (IDEA) more than doubled INDUSTOWER's t
   `test_valuation_precompute_2026_10_21.py` and `test_stock_card_2026_11_26.py` now name the statement year and a
   known list; their assertions are unchanged, and the stock card's test gained two.
 - Mutation check: 42 of 42 guards caught.
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#279 squash-merged 17:31 IST 23 Dec 2026 under the owner's standing go of 23 Dec ("Keep shipping the pending
+approved"). All 12 CI checks passed on a3ef324; full local suite 5,609 passed; market closed, both rotations complete, write_error None,
+pending exports 0. Main = `0019e02c0c21dc791f6d806e2f50f90836442679`. Live 17:33 IST: `/healthz` `build_commit` = `0019e02c0c21dc791f6d806e2f50f90836442679`, book save confirmed 17:33:09 IST by the new process,
+write_error None, pending exports 0, and `/healthz corporate_actions share_log` shows the list since 23 Nov 2024 read that day (194 rows).
+Still to see: the next 16:50 valuation rebuild, whose records name the statement year; until then a new buy takes the normal ATR target.

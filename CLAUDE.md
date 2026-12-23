@@ -14,6 +14,11 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **23 DEC 17:33 IST (read first; supersedes the 16:34 bullet below for "what is live"). MAIN = `0019e02` = S29 (PR #279: a new buy never
+  takes a valuation target from before a split), LIVE 17:33 IST 23 Dec** (`/healthz build_commit`, save 17:33:09 IST, write_error None,
+  pending 0; `corporate_actions.share_log` 194 rows). Queue after it: D7+D10 -> D27 -> D11 -> stock lists -> price bars -> NSE evening files ->
+  open interest -> small rows -> more data -> labels, news and filings -> company facts -> S7 part 2 -> A20+A21 (New strategy).
+  **Until the next 16:50 valuation rebuild every new buy takes the normal ATR target: older valuation records name no statement year.**
 - **23 DEC 16:34 IST (read first; supersedes the 15:04 bullet below for "what is live"). MAIN = `150e110` = S7 part 1 (PR #278: a split or
   bonus NSE has announced reaches the app before the stop is checked), LIVE 16:34 IST 23 Dec** (`/healthz build_commit`, save 16:33:50 IST,
   write_error None, pending 0; `/healthz corporate_actions` shows whether today's NSE list was read). Queue after it, one PR at a time, each
