@@ -55,7 +55,7 @@ def test_a_hanging_step_is_abandoned_and_the_block_goes_on(monkeypatch):
     assert 'DATA_REFRESH_STEP_TIMEOUT' in actions, actions
     why = [w for a, w in rows if a == 'DATA_REFRESH_STEP_TIMEOUT'][0]
     assert 'a feed that hangs' in why, why
-    assert 'LEFT RUNNING' in why and 'already stored is kept' in why
+    assert 'given up on' in why and 'stops at its next checkpoint' in why and 'already stored is kept' in why
 
 
 def test_a_step_that_finishes_is_unaffected(monkeypatch):
