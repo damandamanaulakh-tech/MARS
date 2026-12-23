@@ -49,4 +49,4 @@ refused. FII: the guessed row was one to two months old, outside the five days t
 - `web/tests/test_price_bars_2026_12_23.py` (26). Mutation check: 46 of 46 guards caught.
 - Independent review (one reader, then a skeptic): four points; three upheld (a download merged across a split; a full re-fetch
   written over; a flow lost when a month did not answer), one refuted (memory). All four fixed.
-- Full suite pending.
+- Full local suite 5,747 passed, none failed.
