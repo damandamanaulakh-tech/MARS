@@ -334,6 +334,14 @@ def healthz() -> dict:
                       if isinstance(_rec, dict) else {"state": "not_run"})
     except Exception:
         pass
+    # Row S7 part 1: has NSE's corporate-action list been read today? Dates and
+    # a count from memory, own guard (probe path).
+    corporate_actions = None
+    try:
+        from .scheduler import ca_window_status
+        corporate_actions = ca_window_status()
+    except Exception:
+        pass
     # OWNER'S PENDING LIST 2026-12-01 (row P13): which build is live, readable
     # without a login. Render's own build variable; a value that is not a git
     # commit id prints null, never a guess. Own guard: this is the probe path.
@@ -351,6 +359,7 @@ def healthz() -> dict:
             "daily_kill_switch": daily_kill_switch,
             "drawdown_deep_steps": drawdown_deep_steps,
             "stop_reset": stop_reset,
+            "corporate_actions": corporate_actions,
             "build_commit": build_commit,
             "memory": memory, "mongo": mongo,
             # audit M-3: structure only (key names / types / list lengths)

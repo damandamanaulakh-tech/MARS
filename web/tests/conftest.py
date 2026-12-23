@@ -109,6 +109,14 @@ def _no_nse_or_candle_network(monkeypatch):
     fetcher. Blocked here = an honest "fetch failed", never a live GET."""
     import trading.corporate_actions as tca
     monkeypatch.setattr(tca, "_nse_get", lambda url, timeout=None: None)
+    # row S7: the market-wide list and its ask are process-wide; no test may
+    # inherit another's
+    monkeypatch.setattr(tca, "_WINDOW", {})
+    try:
+        from web import scheduler
+        monkeypatch.setattr(scheduler, "_CA_WINDOW_LAST", {})
+    except Exception:                                   # noqa: BLE001
+        pass
     try:
         from web import trade_audit as ta
         monkeypatch.setattr(ta, "_get_json", lambda url: None)

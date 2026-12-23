@@ -301,6 +301,8 @@ def _run(engine, request_id, rotation_lock):
                 # Existing positions retain protective exits. The scoped
                 # engine context suppresses ALL pyramid adds, including an
                 # existing intraday holding. Pending owner orders are not run.
+                from .scheduler import ask_nse_before_exit_check
+                ask_nse_before_exit_check("strategy batch")         # row S7
                 engine.refresh()
                 if portfolio.entry_block_reason():
                     _update(portfolio, record, status="save_failed", reason=portfolio.entry_block_reason())

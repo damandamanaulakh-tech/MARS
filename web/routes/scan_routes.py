@@ -1275,6 +1275,8 @@ def refresh(request: Request):
     from trading.modes import ModeBusy, MODE_LOCK_WAIT_S, holding_mode_lock
     try:
         with holding_mode_lock(MODE_LOCK_WAIT_S):     # audit S-6
+            from ..scheduler import ask_nse_before_exit_check
+            ask_nse_before_exit_check("owner refresh")          # row S7: before any stop is checked
             eng.refresh()
     except ModeBusy:
         return RedirectResponse("/scan?error=scan_busy", status_code=303)

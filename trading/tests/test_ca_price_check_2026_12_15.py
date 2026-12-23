@@ -423,7 +423,7 @@ def test_refresh_settles_the_action_on_its_own_quotes_before_the_stop(eng, monke
     pos = _pos()
     eng.portfolio.positions = {pos.ticker: pos}
     lookup = lambda s: [_act()]                                      # noqa: E731
-    monkeypatch.setattr("trading.corporate_actions.actions_for_many", lambda syms: {"BLSE": [_act()]})
+    monkeypatch.setattr("trading.corporate_actions.actions_for_many", lambda syms, *a: {"BLSE": [_act()]})
 
     def frame():
         idx = pd.bdate_range(end=pd.Timestamp("2026-12-14"), periods=300)
@@ -435,7 +435,7 @@ def test_refresh_settles_the_action_on_its_own_quotes_before_the_stop(eng, monke
                                                        ([tickers] if isinstance(tickers, str) else tickers)})
     calls = []
     monkeypatch.setattr("trading.corporate_actions.actions_for_many",
-                        lambda syms: calls.append(list(syms)) or {"BLSE": [_act()]})
+                        lambda syms, *a: calls.append(list(syms)) or {"BLSE": [_act()]})
     monkeypatch.setattr("trading.engine.routed_fetch_quotes",
                         lambda tickers, upstox_client=None: _quotes(160.0, AT_10))
     import trading.engine as engine_mod
