@@ -98,6 +98,9 @@
     <div data-stock-card-nse="1">{% from "_nse_tags.html" import nse_tags as nse_tag_list %}<span class="font-semibold text-ink">On NSE's lists{% if nse_facts.day %} ({{ nse_facts.day }}){% endif %}:</span>
       {% if not nse_facts.day %}no list stored in the last days.{% elif nse_facts.tags %}{{ nse_tag_list(nse_facts.tags) }}{% endif %}{% if nse_facts.day and nse_facts.none_of %} {{ nse_facts.none_of | join(', ') }}.{% endif %}{% if nse_facts.day and nse_facts.missing %} <span data-nse-missing>Not known today: {{ nse_facts.missing | join(', ') }}.</span>{% endif %}
       {% if nse_facts.limit_used is not none %}Futures and options open: {{ nse_facts.limit_used }}% of the limit (new positions stop above 95%).{% endif %} A label only; it blocks nothing.</div>
+    {% if nse_facts.oi %}
+    <div data-stock-card-oi="{{ nse_facts.oi.score }}"><span class="font-semibold text-ink">Open futures:</span> {{ '%+.1f' % nse_facts.oi.oi_pct }}% from {{ nse_facts.oi.since }} to {{ nse_facts.oi.day }}, price {{ '%+.1f' % nse_facts.oi.price_pct }}%: {{ nse_facts.oi.what }} (reading {{ nse_facts.oi.score }}, 50 is neutral). {% if nse_facts.oi_scored %}Counts 5% in the Swing and Positional score.{% else %}Not in the score: tested, no information found in it.{% endif %}</div>
+    {% endif %}
     {% if nse_facts.shorts %}
     <div data-stock-card-shorts="1"><span class="font-semibold text-ink">Shares sold short:</span> {% for s in nse_facts.shorts %}<span class="whitespace-nowrap">{{ s.day }} {{ s.qty | inr(0) }}</span>{% if not loop.last %} · {% endif %}{% endfor %}. NSE reports it a session later; no score uses it.</div>
     {% endif %}

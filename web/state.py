@@ -1567,8 +1567,13 @@ def _bootstrap() -> None:
         from .scheduler import keep_scan_downloads
         _tdata.set_history_saver(keep_scan_downloads)          # row D29
         from trading import external_panels as _panels
-        from .nse_files import stored_deals
+        from trading.signals import flows as _fl, futures_oi as _foi
+        from .nse_files import stored_cash, stored_deals, stored_oi
         _panels.set_deals_reader(stored_deals)                 # row D31
+        _panels.set_fo_oi_reader(stored_oi)                    # row D2
+        _foi.set_reader(stored_oi)
+        _foi.set_switch(lambda: bool(getattr(_CFG, "futures_oi_score_enabled", False)))
+        _fl.set_daily_reader(stored_cash)                      # row D45
     except Exception:
         log.exception("history store reader attach failed")
 

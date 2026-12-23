@@ -538,9 +538,11 @@ _PARAM_DEFS: dict[str, dict] = {
                  "OI falling while price rises = short covering = HIGH. Only "
                  "~278 F&O names have futures; everything else reads neutral "
                  "50, and so does a panel older than 10 days — stale OI is "
-                 "never dressed up as today's shorts."),
-        "rule": "0–100; 50 = neutral / no F&O / stale panel. Weight 5% in swing & positional only.",
-        "knob": "trading/signals/futures_oi.py · panel: data/fo_oi_daily_2024_2026.csv"},
+                 "never dressed up as today's shorts. SWITCHED OFF in the score by "
+                 "default since 23 Dec 2026 (it then reads neutral 50 for every "
+                 "stock): tested over two years, it said nothing about later returns."),
+        "rule": "0–100; 50 = neutral / switched off / no F&O / stale panel. Weight 5% in swing & positional only.",
+        "knob": "MARS Den, Algo settings: Futures Open Interest in Score · trading/signals/futures_oi.py · NSE's daily F&O file"},
     "analyst_revision": {
         "title": "Analyst revisions",
         "what": "Are analysts raising or cutting their estimates for this stock?",

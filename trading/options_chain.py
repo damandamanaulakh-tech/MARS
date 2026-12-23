@@ -184,7 +184,7 @@ def is_fresh(asof: str, today: Optional[date] = None,
         d = date.fromisoformat(str(asof)[:10])
     except (ValueError, TypeError):
         return False
-    return ((today or date.today()) - d).days <= max_age_days
+    return 0 <= ((today or date.today()) - d).days <= max_age_days      # a day ahead is no reading (row D2)
 
 
 def snapshot_universe(broker, tickers: list, key_of, today: date,

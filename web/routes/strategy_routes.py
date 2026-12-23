@@ -26,7 +26,7 @@ COMPONENT_DESCRIPTIONS = {
     "catalyst":          ("AI-scored news sentiment over the last 7 days of headlines, plus the FII flow tilt", "live (needs ANTHROPIC_API_KEY or OPENAI_API_KEY; neutral 50 without either)"),
     "relative_strength": ("63-day (3-month) return minus Nifty 50's over the same 63 days: 50 + 5 x the gap", "live"),
     "vol_adj_upside":    ("1-month return ÷ annual volatility (a return-to-vol ratio, not a Sharpe)", "live"),
-    "short_interest":    ("Futures open-interest proxy (OI up + price down = short build-up) — true short interest has no free NSE source; neutral 50 for non-F&O names or a stale panel", "proxy (live since 2026-08-23)"),
+    "short_interest":    ("Futures open-interest proxy (OI up + price down = short build-up) — true short interest has no free NSE source; neutral 50 for non-F&O names or a stale panel, and for every stock while its switch is off (default since 23 Dec 2026: tested, no information found)", "proxy (switch)"),
     "analyst_revision":  ("yfinance consensus — LIVE since 2026-07-16, neutral 50 only when unfetchable", "live"),
     "breakout_quality":  ("Distance below the 20-day closing high: at the high = 100, 5% below = 0", "live"),
     "sector_alignment":  ("Sector-peer avg momentum + PIB policy boost", "live"),
