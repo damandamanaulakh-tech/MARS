@@ -136,12 +136,23 @@ def test_the_valuation_target_is_the_engines_own_rule(tmp_path, monkeypatch):
         seen.update(rec=rec, fill=fill)
         return round(fill * 1.30, 2), {"reason": ""}
     monkeypatch.setattr(VE, "ready", lambda: True)
-    monkeypatch.setattr(VE, "records_for", lambda names: {"ABC.NS": {"asof": "2026-11-20", "verdict": "attractive"}})
+    from trading import corporate_actions as ca
+    monkeypatch.setattr(ca, "_SHARE_LOG", {"schema": 1, "day": "2099-01-01", "from": "2024-01-01", "rows": []})
+    monkeypatch.setattr(ca, "_WINDOW", {})
+    monkeypatch.setattr(VE, "records_for", lambda names: {"ABC.NS": {"asof": "2026-11-20", "verdict": "attractive",
+                                                                     "statement_period_end": "2026-03-31"}})
     monkeypatch.setattr(VE, "target_from_record", target_from_record)
     card, _, _ = _card(tmp_path, df)
     v = card["valuation"]
     assert v["target"] == round(last * 1.30, 2) and v["upside_pct"] == pytest.approx(30.0, abs=0.01)
     assert seen["fill"] == last and seen["rec"]["verdict"] == "attractive"
+    # row S29: a bonus since those statements - the engine would refuse it, so the card does
+    monkeypatch.setattr(ca, "_SHARE_LOG", {"schema": 1, "day": "2099-01-01", "from": "2024-01-01", "rows": [
+        {"symbol": "ABC", "ex_date": "2026-06-04", "kind": "bonus", "ratio": 2.0, "subject": "Bonus 1:1"}]})
+    v = _card(tmp_path, df)[0]["valuation"]
+    assert v["target"] is None and "split or gave a bonus after the statements" in v["text"]
+    monkeypatch.setattr(ca, "_SHARE_LOG", {})
+    assert "has not been read" in _card(tmp_path, df)[0]["valuation"]["text"]
     # and when the rule gives none, the reason is in plain words
     monkeypatch.setattr(VE, "target_from_record", lambda *a, **k: (None, {"reason": "not_judged:insufficient"}))
     v = _card(tmp_path, df)[0]["valuation"]

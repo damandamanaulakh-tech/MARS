@@ -30,6 +30,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from trading import corporate_actions as ca
 from trading import valuation_exit as VE
 from trading.config import Config
 from trading.engine import TradingEngine
@@ -48,7 +49,8 @@ def _rec(base=130.0, verdict="attractive", asof="2026-10-19", status="OK",
          "high": None if base is None else base * 1.2,
          "family": "earnings", "method": "pe",
          "sector_index": sector, "beta": beta, "version": "2026-10-14",
-         "drafted": False, "note": "test"}
+         "drafted": False, "note": "test",
+         "statement_period_end": "2026-03-31"}          # row S29: the year the per-share figures are from
     r.update(kw)
     return r
 
@@ -88,6 +90,9 @@ def readers(monkeypatch):
                         lambda tickers: {t: store["records"][t] for t in tickers
                                          if t in store["records"]})
     monkeypatch.setattr(VE, "_LEVEL_READER", lv)
+    # row S29: the market's splits since 2024 are known, and none is for these names
+    monkeypatch.setattr(ca, "_SHARE_LOG", {"schema": 1, "day": "2099-01-01", "from": "2024-01-01", "rows": []})
+    monkeypatch.setattr(ca, "_WINDOW", {})
     store["levels"] = lv
     return store
 

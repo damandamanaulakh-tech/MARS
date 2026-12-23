@@ -81,6 +81,9 @@ def levels(monkeypatch):
                         lambda tickers: {t: lv.records[t] for t in tickers
                                          if t in lv.records})
     monkeypatch.setattr(VE, "_LEVEL_READER", lv)
+    # row S29: the market's splits since 2024 are known, none for these names
+    monkeypatch.setattr(ca, "_SHARE_LOG", {"schema": 1, "day": "2099-01-01", "from": "2024-01-01", "rows": []})
+    monkeypatch.setattr(ca, "_WINDOW", {})
     return lv
 
 
@@ -693,7 +696,8 @@ def _record(asof, base, **kw):
     r = {"ticker": "TCS.NS", "asof": asof, "verdict": "watch", "range_status": "OK",
          "base_target": base, "low": base * 0.8, "high": base * 1.2,
          "family": "earnings", "method": "pe", "sector_index": "IT", "beta": 1.2,
-         "version": "2026-10-14", "drafted": False, "note": "fixture"}
+         "version": "2026-10-14", "drafted": False, "note": "fixture",
+         "statement_period_end": "2026-03-31"}
     r.update(kw)
     return r
 

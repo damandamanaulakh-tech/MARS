@@ -112,6 +112,7 @@ def _no_nse_or_candle_network(monkeypatch):
     # row S7: the market-wide list and its ask are process-wide; no test may
     # inherit another's
     monkeypatch.setattr(tca, "_WINDOW", {})
+    monkeypatch.setattr(tca, "_SHARE_LOG", {})
     try:
         from web import scheduler
         monkeypatch.setattr(scheduler, "_CA_WINDOW_LAST", {})

@@ -154,6 +154,32 @@ def as_date(x: Any) -> Optional[date]:
 
 # ------------------------------------------------------------------ rule
 
+def share_basis(rec: Optional[dict], ticker: str, today: date) -> dict:
+    """Row S29 (VAL-17): may this record's base be compared with a price paid
+    now? {} = yes, else {"reason": ...}.
+
+    The base is built from per-share figures in the company's last yearly
+    statements. After a split or bonus the price divides and those figures do
+    not, until the next statements: a base of Rs 980 then meets a Rs 100 share
+    and becomes its target. The record's own date does not help, it is the
+    date of the PRICE it was valued at. So the base is used only when no share
+    action has taken effect since the statements - and when the app cannot
+    know that, it is not used either (the k x ATR target stands, and a later
+    pass re-targets the holding once it is known)."""
+    from . import corporate_actions as ca
+    period = as_date((rec or {}).get("statement_period_end"))
+    if period is None:
+        return {"reason": "statement_date_unknown"}
+    acts = ca.share_actions_between(ticker, period.isoformat(), today)
+    if acts is None:
+        return {"reason": "share_actions_not_known"}
+    if acts:
+        last = acts[-1]
+        return {"reason": "share_action_after_statements", "statement_period_end": period.isoformat(),
+                "ex_date": last["ex_date"], "action": last.get("subject"), "ratio": last.get("ratio")}
+    return {}
+
+
 def target_from_record(rec: Optional[dict], fill_price: Any, today: date,
                        enabled: bool = True) -> Tuple[Optional[float], dict]:
     """(target, diag). target = the record's base target when the record is

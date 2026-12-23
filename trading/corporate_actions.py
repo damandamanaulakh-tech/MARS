@@ -554,6 +554,75 @@ def rows_in_force(symbol: str, rows, dropped: Optional[list] = None) -> list:
     return out
 
 
+# ---------------------------------------------------------------------------
+# Row S29 (VAL-17): every split, bonus and consolidation since the companies'
+# last yearly statements, for stocks the app does not hold
+# ---------------------------------------------------------------------------
+# One list, replaced whole. ONLY the valuation target's check reads it; the
+# ex-date adjuster never does (it works from the day's window above).
+SHARE_LOG_BACK_DAYS = 760       # a March year-end is up to ~26 months old before the next one is read
+_SHARE_LOG: dict = {}
+
+
+def fetch_share_log(today: date, get: Optional[Callable] = None,
+                    timeout: float = NSE_TIMEOUT_S) -> Optional[dict]:
+    """The market's split/bonus/consolidation rows of the last two years, in
+    one call (about 1.2 MB, 150 rows kept). None when NSE did not give a list."""
+    start, end = today - timedelta(days=SHARE_LOG_BACK_DAYS), today + timedelta(days=WINDOW_AHEAD_DAYS)
+    url = NSE_CA_WINDOW_URL.format(start=start.strftime("%d-%m-%Y"), end=end.strftime("%d-%m-%Y"))
+    try:
+        data = get(url) if get is not None else _nse_get(url, timeout)
+    except Exception as e:                      # noqa: BLE001
+        log.info("NSE share-action list fetch failed: %s", e)
+        return None
+    if not isinstance(data, list):
+        return None
+    rows = [{k: r[k] for k in ("symbol", "ex_date", "kind", "ratio", "subject")}
+            for r in parse_rows(data) if r["kind"] != "rights"]
+    # two years of the whole market without a single split is a refusal
+    if not rows:
+        return None
+    return {"schema": 1, "day": today.isoformat(), "from": start.isoformat(),
+            "at": datetime.now(timezone.utc).isoformat(), "rows": rows}
+
+
+def set_share_log(snapshot) -> bool:
+    """Hold `snapshot` as the only one; False (nothing changes) for another shape."""
+    global _SHARE_LOG
+    if (not isinstance(snapshot, dict) or snapshot.get("schema") != 1 or not isinstance(snapshot.get("rows"), list)
+            or not iso_date(snapshot.get("day")) or not iso_date(snapshot.get("from"))):
+        return False
+    if _SHARE_LOG and str(_SHARE_LOG["day"]) > str(snapshot["day"]):
+        return False
+    _SHARE_LOG = dict(snapshot)
+    return True
+
+
+def share_log_info() -> dict:
+    return {k: _SHARE_LOG.get(k) for k in ("day", "from")} | {"rows": len(_SHARE_LOG.get("rows") or [])}
+
+
+def share_actions_between(symbol: str, after: str, today: date) -> Optional[list]:
+    """The splits, bonuses and consolidations of `symbol` with an ex-date after
+    `after` and not later than `today`; None when the app cannot know: no list,
+    one that starts later than `after`, or none read in the last week (the
+    day's window carries it on when the two touch)."""
+    if not _SHARE_LOG or str(_SHARE_LOG["from"]) > str(after):
+        return None
+    known_to = str(_SHARE_LOG["day"])
+    if _WINDOW and str(_WINDOW.get("from")) <= known_to:
+        known_to = max(known_to, str(_WINDOW["day"]))
+    if (today - date.fromisoformat(known_to)).days > WINDOW_MAX_AGE_DAYS:
+        return None
+    sym = bare(symbol)
+    seen: dict = {}
+    recent = [r for r in parse_rows(window_rows(sym, today)) if r["kind"] != "rights" and r["symbol"] == sym]
+    for r in recent + [r for r in _SHARE_LOG["rows"] if r.get("symbol") == sym]:
+        if str(after) < str(r["ex_date"]) <= today.isoformat():
+            seen.setdefault(r["ex_date"], r)
+    return [seen[k] for k in sorted(seen)]
+
+
 def bare(ticker: str) -> str:
     t = (ticker or "").strip().upper()
     for suf in (".NS", ".BO"):
