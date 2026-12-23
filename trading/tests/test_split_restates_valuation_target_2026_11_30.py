@@ -653,6 +653,7 @@ def test_the_price_fields_named_are_the_ones_the_engine_writes():
     not_per_share = {"source", "asof", "verdict", "family", "sensex_entry",
                      "sector_entry", "sector_index", "beta", "entry_fill_date",
                      "anchor_date", "last_remark_month", "remarks", "exit_due",
+                     "exit_due_month",   # row S28 (23 Dec 2026): the month that set the mark - not a price
                      "retargeted", "retarget_date", "reason", "replaced"}
     assert keys - not_per_share == set(ca.VAL_TARGET_PRICE_FIELDS)
     row = VE.remark_entry("2026-10", date(2026, 10, 30), 0.1, 0.15, 1.2, 141.12,

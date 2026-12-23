@@ -110,3 +110,10 @@ None. The script is a research tool run by hand; the live app does not import it
 - Independent review, two rounds (23 Dec): 14 points, then 3 on the fixes; every one reproduced was fixed. On Windows the
   token file is only as private as its folder; the script says so there instead of calling it private.
 - Full suite: 5,446 passed, none failed (23 Dec 2026).
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#275 squash-merged 11:20 IST 23 Dec 2026 under the owner's standing go of 23 Dec ("Keep shipping the pending
+approved"). All 12 CI checks passed on 183d495, the 11:00 exit check had saved, write_error None, pending exports 0. Main =
+`5020c139d55c8f71b2b51f9da951a346d7d6d95e`. Live 11:22 IST: `/healthz` `build_commit` = `5020c139d55c8f71b2b51f9da951a346d7d6d95e`, book save confirmed 11:22:07 IST by the new process,
+write_error None, pending exports 0. Still to see: the sector-lists row on /resources with no failing list (owner login).
