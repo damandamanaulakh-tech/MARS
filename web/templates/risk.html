@@ -11,15 +11,15 @@
 
 <div class="bg-white border border-line p-4 lg:p-6 mb-6" data-portfolio-mark-evidence>
   <div class="font-bold">Portfolio valuation: ₹{{ equity | inr }}</div>
-  <p class="mt-2 text-sm text-ink-soft">Last observed prices are retained when a quote is missing. They are estimates for valuation, never prices used to fill an exit. Receipt time is shown in UTC; provider quote age is not yet verified.</p>
+  <p class="mt-2 text-sm text-ink-soft">Last observed prices are retained when a quote is missing. They are estimates for valuation, never prices used to fill an exit. Times are India time, when the app received the price.</p>
   {% if mark_missing %}<p class="mt-2 text-sm text-amber-800">Entry-only estimates: {{ mark_missing | join(', ') }}. These gaps cannot create a loss halt. Automatic scan entries wait for observed prices; protective exits with valid quotes continue.</p>{% endif %}
   {% if mark_rows %}
   <div class="overflow-x-auto mt-3"><table class="w-full text-sm">
-    <thead><tr><th class="text-left">Stock</th><th class="text-right">Valuation price</th><th class="text-left pl-3">Source</th><th class="text-left pl-3">Source date / receipt time (UTC)</th></tr></thead>
+    <thead><tr><th class="text-left">Stock</th><th class="text-right">Valuation price</th><th class="text-left pl-3">What it is</th><th class="text-left pl-3">Source</th></tr></thead>
     <tbody>{% for m in mark_rows %}<tr class="border-t border-line">
       <td class="py-1">{{ m.ticker }}</td><td class="text-right">₹{{ m.price | inr }}</td>
+      <td class="pl-3">{{ m.label }}</td>
       <td class="pl-3">{{ (m.source or 'entry_only') | replace('_', ' ') }}</td>
-      <td class="pl-3">{{ m.asof or 'date unavailable' }} / {{ m.received_at or 'not recorded' }}</td>
     </tr>{% endfor %}</tbody>
   </table></div>
   {% endif %}

@@ -28,7 +28,8 @@ def risk_view(request: Request):
     # Unknown legacy holdings remain labelled entry-only estimates.
     from trading.portfolio_marks import last_mark, missing_marks, valuation_price
     equity = eng.portfolio.equity({})
-    mark_rows = [{"ticker": t, "price": valuation_price(pos), **last_mark(pos)}
+    from .. import price_labels
+    mark_rows = [{"ticker": t, "price": valuation_price(pos), "label": price_labels.of(pos, {})["text"], **last_mark(pos)}
                  for t, pos in eng.portfolio.positions.items()]
     mark_missing = missing_marks(eng.portfolio)
     try:

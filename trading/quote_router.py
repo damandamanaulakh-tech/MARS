@@ -14,6 +14,7 @@ care which source produced the price.
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from typing import Dict, Optional
 
 from .brokers.upstox import UpstoxClient
@@ -30,6 +31,8 @@ log = logging.getLogger(__name__)
 # a yfinance daily close as "live". Updated on every fetch; read-only for
 # callers.
 LAST_SOURCES: dict = {}
+#: {"at": when Upstox last answered with a real-time price} (row D23, the header)
+LAST_LIVE: dict = {}
 
 
 def fetch_quotes(
@@ -82,6 +85,7 @@ def fetch_quotes(
             ev = (getattr(prices_by_key, "evidence", {}) or {}).get(ikey)
             out.evidence[ticker] = ev or qe.make(float(px), "upstox")
             LAST_SOURCES[ticker] = "upstox"
+            LAST_LIVE["at"] = datetime.now(timezone.utc)
         else:
             missing.append(ticker)
 

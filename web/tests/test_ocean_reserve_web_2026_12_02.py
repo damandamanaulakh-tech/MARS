@@ -152,7 +152,7 @@ def test_the_reserved_tile_holds_the_pool_and_free_to_buy_matches_the_gate():
     cfg.ocean_reserve_pct = 0.05
     p = _book_with(cfg, 4_00_00_000.0, 5_00_000.0, 95_00_000.0)
     prices = {"M.NS": 100.0, "O.NS": 100.0}
-    f = mp.fund_summary(p, cfg, prices, live_count=2)
+    f = mp.fund_summary(p, cfg, prices, kinds=["live"] * 2)
     hold = f["hold"]
     assert hold["ocean_pool"] == pytest.approx(25_00_000.0)
     assert hold["ocean_left"] == pytest.approx(20_00_000.0)
@@ -161,7 +161,7 @@ def test_the_reserved_tile_holds_the_pool_and_free_to_buy_matches_the_gate():
     assert hold["free"] + hold["blocked"] == pytest.approx(f["cash"])
     # no reserve: the tile is the old one
     cfg.ocean_reserve_pct = 0.0
-    f0 = mp.fund_summary(p, cfg, prices, live_count=2)
+    f0 = mp.fund_summary(p, cfg, prices, kinds=["live"] * 2)
     assert f0["hold"]["ocean_pool"] == 0.0
     assert f0["hold"]["free"] == pytest.approx(95_00_000.0)
 

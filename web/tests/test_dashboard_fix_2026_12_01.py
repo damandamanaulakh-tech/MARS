@@ -123,7 +123,7 @@ def test_bought_today_counts_every_buy_once_and_the_day_walk_balances(tmp_path):
     assert t["by_cat"]["positional"] == {"cost": 600.0, "n": 1}
     assert cb.MOMENTUM not in t["by_cat"]
     # the fund rows and the day walk read the same trail
-    f = mp.fund_summary(p, cfg, {}, live_count=0)
+    f = mp.fund_summary(p, cfg, {}, kinds=["live"] * 0)
     rows = {r["category"]: r for r in f["rows"]}
     assert (rows["short"]["bought_today"], rows["short"]["bought_today_n"]) == (1800.0, 2)
     walk = f["trail"]
@@ -277,7 +277,7 @@ def _hold(cash, invested_cost, value_now, pct):
     p = Portfolio.fresh(cfg)
     p.cash = cash
     p.positions = {"A.NS": _pos("A.NS", 1, invested_cost, "swing")}
-    f = mp.fund_summary(p, cfg, {"A.NS": value_now}, live_count=1)
+    f = mp.fund_summary(p, cfg, {"A.NS": value_now}, kinds=["live"] * 1)
     return f, f["hold"]
 
 
@@ -295,7 +295,7 @@ def test_free_to_buy_is_exactly_what_the_buying_gate_allows():
     p.positions = {"A.NS": _pos("A.NS", 8000, 100.0, "swing")}
     p.cash = 2_00_000.0
     for mark, free, loss in ((100.0, 1_00_000, 0), (95.0, 64_000, 40_000)):
-        f = mp.fund_summary(p, cfg, {"A.NS": mark}, live_count=1)
+        f = mp.fund_summary(p, cfg, {"A.NS": mark}, kinds=["live"] * 1)
         h = f["hold"]
         ok, why, qty = can_open(RiskState(cfg, f["equity"]), p.cash, f["equity"], p.positions,
                                 "B.NS", 1.0, cfg, notional_override=5_00_000.0,
@@ -317,11 +317,11 @@ def test_the_reserve_shown_is_the_one_the_next_scan_applies():
     p.last_regime = "bull_extension"
     p.cash = 7_673_111.0
     p.positions = {"A.NS": _pos("A.NS", 1, 42_014_747.0, "swing")}
-    h = mp.fund_summary(p, cfg, {"A.NS": 42_301_758.0}, live_count=1)["hold"]
+    h = mp.fund_summary(p, cfg, {"A.NS": 42_301_758.0}, kinds=["live"] * 1)["hold"]
     assert h["pct"] == 0.0 and h["per_state"] and h["blocked"] == 0.0
     p.last_regime = "correction"
     cfg.cash_reserve_pct = 0.0
-    h = mp.fund_summary(p, cfg, {"A.NS": 42_301_758.0}, live_count=1)["hold"]
+    h = mp.fund_summary(p, cfg, {"A.NS": 42_301_758.0}, kinds=["live"] * 1)["hold"]
     assert h["pct"] == 0.20 and h["free"] == 0.0
 
 

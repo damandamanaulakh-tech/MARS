@@ -10,7 +10,7 @@ from datetime import datetime
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from .. import auth, market_gate, nse_files, sector_labels, state
+from .. import auth, market_gate, nse_files, price_labels, sector_labels, state
 from ..templating import templates
 from trading import decision_evidence as de, quote_evidence as qe
 from trading.paper import PaperPosition
@@ -338,7 +338,8 @@ def positions_view(
         available = bool(_live_px and _live_px > 0)
         quote_ev = qe.observation(prices, pos.ticker)
         ltp_is_live = qe.executable(prices, pos.ticker, live_only=True)
-        ltp = _live_px if available else pos.entry_price
+        label = price_labels.of(pos, prices)
+        ltp = label["price"]
         invested = pos.qty * pos.entry_price
         value = pos.qty * ltp
         pnl = value - invested
@@ -376,6 +377,7 @@ def positions_view(
             "ltp": ltp,
             "ltp_live": ltp_is_live,
             "ltp_available": available,
+            "price_label": label,
             "quote_evidence": quote_ev,
             "trade_id": (getattr(pos, "trade_evidence", {}) or {}).get("trade_id"),
             "value": value,

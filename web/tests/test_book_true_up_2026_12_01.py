@@ -144,10 +144,10 @@ def test_the_dashboard_identity_balances_after_the_true_up(monkeypatch):
     store = _Store(monkeypatch)
     cfg, p = _book()
     store.attach(p)
-    before = mp.fund_summary(p, cfg, {"A.NS": 112.0}, live_count=1)
+    before = mp.fund_summary(p, cfg, {"A.NS": 112.0}, kinds=["live"] * 1)
     assert before["reconcile"]["other"] == pytest.approx(-9_000.0 - 20.0)
     state._migrate_book_true_up(cfg, p)
-    f = mp.fund_summary(p, cfg, {"A.NS": 112.0}, live_count=1)
+    f = mp.fund_summary(p, cfg, {"A.NS": 112.0}, kinds=["live"] * 1)
     assert f["reconcile"]["other"] == pytest.approx(0.0, abs=0.01)
     assert f["equity"] == pytest.approx(BASE + f["reconcile"]["listed_booked"] + f["pnl"])
     # today's cash line names the correction, so it still adds up
@@ -156,7 +156,7 @@ def test_the_dashboard_identity_balances_after_the_true_up(monkeypatch):
     assert walk["start_cash"] + walk["back"] - walk["spent"] + walk["adjust"] == pytest.approx(f["cash"])
     # the journal in memory is trimmed through the day; the stamp is not
     p.decision_journal.clear()
-    assert mp.fund_summary(p, cfg, {"A.NS": 112.0}, live_count=1)["trail"]["adjust"] == pytest.approx(9_520.0)
+    assert mp.fund_summary(p, cfg, {"A.NS": 112.0}, kinds=["live"] * 1)["trail"]["adjust"] == pytest.approx(9_520.0)
 
 
 def test_a_retry_never_takes_a_second_worst_half(monkeypatch):
@@ -267,7 +267,7 @@ def test_charges_of_buys_after_1_dec_stay_paid_and_the_identity_still_holds(monk
     assert p.positions["A.NS"].cost_basis["orders"][0]["cash_paid"] is False
     assert p.positions["B.NS"].cost_basis["orders"][0]["cash_paid"] is True
     assert rec["charges_moved_to_sale"] == 20.0 and rec["charges_still_paid_after_1_dec"] == 30.0
-    f = mp.fund_summary(p, cfg, {"A.NS": 112.0, "B.NS": 210.0}, live_count=2)
+    f = mp.fund_summary(p, cfg, {"A.NS": 112.0, "B.NS": 210.0}, kinds=["live"] * 2)
     eq = f["equation"]
     assert eq["charges"] == pytest.approx(30.0) and eq["other"] == pytest.approx(0.0, abs=0.01)
     assert f["equity"] == pytest.approx(BASE + eq["booked"] + eq["open"] - eq["charges"])

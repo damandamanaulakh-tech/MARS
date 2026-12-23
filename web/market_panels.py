@@ -967,7 +967,7 @@ def money_trail_today(p, today: str) -> dict:
             "bought_n": n_buys, "back": back, "exact": exact, "adjust": adjust}
 
 
-def fund_summary(p, cfg, prices: dict, live_count: int) -> dict:
+def fund_summary(p, cfg, prices: dict, kinds) -> dict:
     """Capital · allocated · reserved · used · cash · P&L, per segment and
     in total (owner order 2026-10-12, item 30b).
 
@@ -983,10 +983,9 @@ def fund_summary(p, cfg, prices: dict, live_count: int) -> dict:
       free       = share − allocated, what the category may still spend.
       P&L        = now − allocated; "vs cost" over allocated, "vs capital"
                    over the starting capital (total) or the share (segment).
-    `prices` carries live marks where the router had them and the entry
-    price elsewhere; `live_count` says how many names were live so the
-    block can label itself honestly instead of wearing "live" over an
-    entry mark.
+    `prices` carries what each holding is valued at and `kinds` where each of
+    those prices comes from (price_labels.of), so the block never wears "live"
+    over a delayed, kept or entry price.
 
     Closed trades (owner order 2026-11-26: "its not adding the margin
     released in the total, it should add the amount, and must match with
@@ -1094,14 +1093,8 @@ def fund_summary(p, cfg, prices: dict, live_count: int) -> dict:
     allocated = sum(r["allocated"] for r in rows)
     now_val = sum(r["now"] for r in rows)
     pnl = now_val - allocated
-    if n == 0:
-        marks = "no open positions"
-    elif live_count >= n:
-        marks = "live marks"
-    elif live_count == 0:
-        marks = "entry marks — connect Upstox for live P&L"
-    else:
-        marks = f"{live_count} of {n} names live, the rest at entry marks"
+    from .price_labels import summary
+    marks = summary(kinds)
     # The capital the book was actually funded with (Settings changes move
     # cash and this base together); an old book with no stored base reads
     # the configured capital, the same fallback the engine uses.
@@ -1216,7 +1209,7 @@ def fund_summary(p, cfg, prices: dict, live_count: int) -> dict:
         "budgets_on": budgets_on,
         "share_total": (cb.share_total(cfg) if budgets_on else None),
         "rows": rows, "open": n,
-        "marks": marks, "live": bool(n and live_count >= n),
+        "marks": marks, "live": bool(n) and set(kinds) == {"live"},
         "ladder": reserve_ladder_text(),
     }
 

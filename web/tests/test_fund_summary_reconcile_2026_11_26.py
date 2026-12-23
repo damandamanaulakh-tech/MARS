@@ -62,7 +62,7 @@ def _book(tmp_path):
 
 def test_each_segment_shows_what_it_booked_and_what_came_back_today(tmp_path):
     cfg, p, prices = _book(tmp_path)
-    rows = {r["category"]: r for r in mp.fund_summary(p, cfg, prices, live_count=1)["rows"]}
+    rows = {r["category"]: r for r in mp.fund_summary(p, cfg, prices, kinds=["live"] * 1)["rows"]}
     intraday, momentum, swing = rows["intraday"], rows[cb.MOMENTUM], rows["swing"]
     assert (intraday["booked"], intraday["closed"]) == (-1_000.0, 1)
     assert (intraday["released_today"], intraday["closed_today"]) == (5_000.0, 1)
@@ -74,7 +74,7 @@ def test_each_segment_shows_what_it_booked_and_what_came_back_today(tmp_path):
 
 def test_the_two_lines_end_on_the_same_rupee(tmp_path):
     cfg, p, prices = _book(tmp_path)
-    f = mp.fund_summary(p, cfg, prices, live_count=1)
+    f = mp.fund_summary(p, cfg, prices, kinds=["live"] * 1)
     rc = f["reconcile"]
     equity = p.equity(prices)
     assert rc["capital"] == cfg.starting_capital
@@ -99,7 +99,7 @@ def test_a_book_with_no_closed_trade_and_no_stored_base_still_balances(tmp_path)
     p.capital_base = 0.0                      # a book saved before the base was stored
     p.positions = {"OPEN.NS": _pos("OPEN.NS", 100, 1000.0, "swing")}
     p.cash = cfg.starting_capital - 100_000.0
-    rc = mp.fund_summary(p, cfg, {"OPEN.NS": 900.0}, live_count=1)["reconcile"]
+    rc = mp.fund_summary(p, cfg, {"OPEN.NS": 900.0}, kinds=["live"] * 1)["reconcile"]
     assert rc["capital"] == cfg.starting_capital
     assert (rc["realised"], rc["unrealised"]) == (pytest.approx(0.0), -10_000.0)
     assert rc["listed_closed"] == 0 and rc["closed_today"] == 0 and rc["balances"] is True
@@ -107,10 +107,10 @@ def test_a_book_with_no_closed_trade_and_no_stored_base_still_balances(tmp_path)
 
 def test_a_capital_change_in_settings_is_not_read_as_profit(tmp_path):
     cfg, p, prices = _book(tmp_path)
-    before = mp.fund_summary(p, cfg, prices, 1)["reconcile"]["realised"]
+    before = mp.fund_summary(p, cfg, prices, ["live"])["reconcile"]["realised"]
     cfg.starting_capital += 10_000_000.0       # owner raises the paper capital
     p.sync_capital(cfg)
-    rc = mp.fund_summary(p, cfg, prices, 1)["reconcile"]
+    rc = mp.fund_summary(p, cfg, prices, ["live"])["reconcile"]
     assert rc["capital"] == cfg.starting_capital
     assert rc["realised"] == pytest.approx(before) and rc["balances"] is True
 
@@ -128,7 +128,7 @@ def test_an_odd_stored_trade_never_breaks_the_block(tmp_path, damage):
     else:
         odd.qty = "ten"
     p.trades.append(odd)
-    f = mp.fund_summary(p, cfg, prices, live_count=1)
+    f = mp.fund_summary(p, cfg, prices, kinds=["live"] * 1)
     assert f["reconcile"]["balances"] is True
     swing = {r["category"]: r for r in f["rows"]}["swing"]
     assert swing["closed"] == (0 if damage == "text_qty" else 1)

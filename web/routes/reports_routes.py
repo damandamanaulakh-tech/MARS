@@ -157,7 +157,7 @@ def _generate_all(only: str | None = None) -> Dict[str, Optional[str]]:
     # AUDIT FIX B4 (2026-08-09): this export used to pass ENTRY prices as
     # "current_price", so unrealised P&L was always 0.00 — fabricated flat
     # marks in the owner's own download. Live marks now; a name without a
-    # live quote falls back to entry and the row SAYS so (price_source).
+    # quote shows the last kept price, else entry, and the row SAYS so (price_source).
     prices, price_source = {}, {}
     # Historical downloads need no current quotes. Generating every report
     # here made a journal/trade CSV wait for unrelated provider calls, and
@@ -165,14 +165,10 @@ def _generate_all(only: str | None = None) -> Dict[str, Optional[str]]:
     if only in (None, "positions"):
         tickers = [pos.ticker for pos in portfolio.positions.values()]
         live, _ = app_state.marks(tickers)
-        prices = {pos.ticker: live.get(pos.ticker, pos.entry_price)
-                  for pos in portfolio.positions.values()}
-        srcs = app_state.marks_sources(tickers)
-        price_source = {
-            pos.ticker: ("live" if srcs.get(pos.ticker) == "upstox"
-                         else "delayed_close" if pos.ticker in live
-                         else "entry")
-            for pos in portfolio.positions.values()}
+        from .. import price_labels                       # row D23: the screens' own words
+        said = {pos.ticker: price_labels.of(pos, live) for pos in portfolio.positions.values()}
+        prices = {t: x["price"] for t, x in said.items()}
+        price_source = {t: x["text"] for t, x in said.items()}
 
     paths: Dict[str, Optional[str]] = {}
     writers = [

@@ -1972,17 +1972,6 @@ def marks(tickers: list[str], max_age: float = MARKS_MAX_AGE_SEC
     return out, any(qe.executable(out, t, live_only=True) for t in out)
 
 
-def marks_sources(tickers) -> dict:
-    """{ticker: 'upstox'|'yf_close'} for the tickers we have prices for —
-    External review on PR#40: an export must know whether a mark was a real
-    live tick or a delayed daily close."""
-    with _MARKS_LOCK:
-        ev = _MARKS_CACHE.get("evidence", {})
-        prices = _MARKS_CACHE["prices"]
-        return {t: ev[t].get("source") for t in tickers if t in prices and t in ev
-                and ev[t].get("price") == prices[t][0]}
-
-
 def marks_age(tickers: list[str]) -> float | None:
     """Seconds since the OLDEST live price among `tickers` was fetched.
     None when nothing live is cached. Lets the UI state the age instead of

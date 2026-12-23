@@ -184,7 +184,6 @@ def test_history_download_remains_available_when_live_quotes_are_unavailable(mon
     def unrelated(*args,**kwargs):
         raise AssertionError('History export called an unrelated quote provider or archive')
     monkeypatch.setattr(state,'marks',unrelated)
-    monkeypatch.setattr(state,'marks_sources',unrelated)
     monkeypatch.setattr(db,'list_trades',(lambda:[]) if name=='trades' else unrelated)
     monkeypatch.setattr(db,'iter_journal_archive',
         (lambda:iter([{'ts':'2026-11-19T04:00:00','action':'SCAN_DECISION'}])) if name=='decision_journal' else unrelated)
