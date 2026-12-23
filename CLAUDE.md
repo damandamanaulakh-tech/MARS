@@ -14,6 +14,10 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **23 DEC 18:47 IST (read first; supersedes the 17:33 bullet below for "what is live"). MAIN = `b48eff6` = D7+D10 (PR #280: a data job is
+  done only when what it fetched was saved; a step given up on stops), LIVE 18:47 IST 23 Dec** (`/healthz build_commit`, save 18:47:27 IST,
+  write_error None, pending 0). Queue after it: D27 -> D11 -> stock lists -> price bars -> NSE evening files -> open interest -> small rows ->
+  more data -> labels, news and filings -> company facts -> S7 part 2 -> A20+A21 (New strategy).
 - **23 DEC 17:33 IST (read first; supersedes the 16:34 bullet below for "what is live"). MAIN = `0019e02` = S29 (PR #279: a new buy never
   takes a valuation target from before a split), LIVE 17:33 IST 23 Dec** (`/healthz build_commit`, save 17:33:09 IST, write_error None,
   pending 0; `corporate_actions.share_log` 194 rows). Queue after it: D7+D10 -> D27 -> D11 -> stock lists -> price bars -> NSE evening files ->
