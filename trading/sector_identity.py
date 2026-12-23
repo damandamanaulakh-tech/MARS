@@ -32,6 +32,13 @@ URLS = {name: 'https://archives.nseindia.com/content/indices/' + file for name, 
 # NSE's legacy archive mirror does not publish this newly launched basket.
 URLS['Cement'] = 'https://www.niftyindices.com/IndexConstituent/' + FILES['Cement']
 SEED = Path(__file__).resolve().parents[1] / 'data' / 'sector_identity_snapshot.json'
+# Row D37 (23 Dec 2026). One probe of every list from the app's own client:
+# archives.nseindia.com answers 200 with NO redirect, so redirects stay off
+# (a moved address then fails by name, see `failed_since`). niftyindices.com
+# (the Cement list) never answers a client that sends no browser User-Agent:
+# the read ran to its time limit on every attempt and answered in under a
+# second with this header. The other NSE fetchers already send one.
+HEADERS = {'User-Agent': 'Mozilla/5.0', 'Accept': 'text/csv,*/*'}
 _reader = None
 
 
@@ -42,18 +49,27 @@ def set_reader(reader):
 
 def snapshot():
     """Read once per batch. No network on a decision or page request."""
+    return read_snapshot()[0]
+
+
+def read_snapshot():
+    """(lists, where they came from): 'stored' = the refreshed copy in the
+    database; 'seed' = the copy shipped with the app because none is stored;
+    'store_unreadable' = the same seed because the read failed. A page must
+    not describe the third as the second (row D37)."""
+    where = 'seed'
     try:
         stored = _reader() if _reader else None
         if stored and stored.get('schema') == 1:
-            return stored
-        return json.loads(SEED.read_text())
+            return stored, 'stored'
     except Exception:
         # A failed store read cannot be called a current observation. The
         # bundled dated source remains useful only until its normal expiry.
-        try:
-            return json.loads(SEED.read_text())
-        except (OSError, ValueError):
-            return {}
+        where = 'store_unreadable'
+    try:
+        return json.loads(SEED.read_text()), where
+    except (OSError, ValueError):
+        return {}, where
 
 
 def parse(raw, name, now=None, *, url=None):
@@ -100,7 +116,8 @@ def refresh(previous, now=None, fetcher=None):
         else:
             import httpx
             # Stream with an explicit size ceiling (Content-Length is not trusted).
-            with httpx.stream('GET', URLS[name], timeout=8.0, follow_redirects=False) as response:
+            with httpx.stream('GET', URLS[name], timeout=8.0, follow_redirects=False,
+                              headers=HEADERS) as response:
                 response.raise_for_status()
                 chunks, size = [], 0
                 for chunk in response.iter_bytes():
@@ -110,6 +127,7 @@ def refresh(previous, now=None, fetcher=None):
                     chunks.append(chunk)
                 raw = b''.join(chunks)
         return parse(raw, name, now)
+    before = (previous or {}).get('attempts') or {}
     attempts = {}
     with ThreadPoolExecutor(max_workers=4, thread_name_prefix='sector-identity') as pool:
         futures = {pool.submit(one, name): name for name in URLS}
@@ -120,9 +138,70 @@ def refresh(previous, now=None, fetcher=None):
                 attempts[name] = {'status': 'observed', 'at': now.isoformat(), 'count': sources[name]['count']}
             except Exception as exc:
                 attempts[name] = {'status': 'unavailable', 'at': now.isoformat(), 'error_type': type(exc).__name__,
-                                  'retained_observation': sources.get(name, {}).get('observed_at')}
+                                  'retained_observation': sources.get(name, {}).get('observed_at'),
+                                  'failed_since': failed_since(before.get(name), now)}
+                status = getattr(getattr(exc, 'response', None), 'status_code', None)
+                if isinstance(status, int):
+                    # 301 / 302 here means the address moved (redirects are off).
+                    attempts[name]['http_status'] = status
     out['attempts'] = attempts
     return out
+
+
+def failed_since(previous_attempt, now=None):
+    """When this run of failures began: the first failed attempt since the
+    last good one. A record written before row D37 carries no start, so its
+    own time is the earliest failure known."""
+    if isinstance(previous_attempt, dict) and previous_attempt.get('status') == 'unavailable':
+        earlier = previous_attempt.get('failed_since') or previous_attempt.get('at')
+        if isinstance(earlier, str) and earlier:
+            return earlier
+    return utc(now).isoformat()
+
+
+def age_reason(observed_at, now=None):
+    """Why a list read at `observed_at` may not be used now; None = it may.
+    The one rule `resolve` applies, so a page cannot disagree with it."""
+    now = utc(now)
+    # Our fetcher records timezone-aware receipt times. A legacy date or
+    # naive value cannot prove when a source was observed; do not silently
+    # invent UTC for that stored evidence as we do for the engine's clock.
+    try:
+        stamp = (observed_at if isinstance(observed_at, datetime) else
+                 datetime.fromisoformat(str(observed_at).replace('Z', '+00:00')))
+        at = utc(stamp) if stamp.tzinfo is not None and stamp.utcoffset() is not None else None
+    except (TypeError, ValueError):
+        at = None
+    return ('source_time_unavailable' if at is None else 'source_observed_in_future' if at > now
+            else 'source_stale' if (now-at).total_seconds() > MAX_AGE_DAYS * 86400 else None)
+
+
+def health(data, now=None):
+    """What the data pages print about the lists. No network, no store read:
+    the caller hands in the snapshot it already holds."""
+    now = utc(now)
+    data = data if isinstance(data, dict) else {}
+    sources = data.get('sources') if isinstance(data.get('sources'), dict) else {}
+    attempts = data.get('attempts') if isinstance(data.get('attempts'), dict) else {}
+    rows = []
+    for name in FILES:
+        seen = sources.get(name) if isinstance(sources.get(name), dict) else {}
+        attempt = attempts.get(name) if isinstance(attempts.get(name), dict) else {}
+        failing = attempt.get('status') == 'unavailable'
+        observed = seen.get('observed_at') or ''
+        rows.append({'name': name, 'url': URLS[name], 'observed_at': observed,
+                     'usable': bool(observed) and age_reason(observed, now) is None,
+                     'last_attempt': attempt.get('at') or '', 'failing': failing,
+                     'failed_since': (attempt.get('failed_since') or attempt.get('at') or '') if failing else '',
+                     'error_type': (attempt.get('error_type') or '') if failing else '',
+                     'http_status': attempt.get('http_status') if failing else None})
+    held = [r['observed_at'] for r in rows if r['observed_at']]
+    return {'rows': rows, 'total': len(FILES), 'usable': sum(r['usable'] for r in rows),
+            'failing': [r for r in rows if r['failing']],
+            'never_observed': [r['name'] for r in rows if not r['observed_at']],
+            'too_old': [r['name'] for r in rows if r['observed_at'] and not r['usable']],
+            'oldest_observation': min(held, default=''), 'newest_observation': max(held, default=''),
+            'last_attempt': max((r['last_attempt'] for r in rows), default='')}
 
 
 def resolve(ticker, data, now=None, *, configured_label=None, instrument_isin=None):
@@ -137,18 +216,7 @@ def resolve(ticker, data, now=None, *, configured_label=None, instrument_isin=No
         row = (src.get('rows') or {}).get(ticker)
         if not row or name not in FILES:
             continue
-        # Our fetcher records timezone-aware receipt times. A legacy date or
-        # naive value cannot prove when a source was observed; do not silently
-        # invent UTC for that stored evidence as we do for the engine's clock.
-        try:
-            raw_at = src.get('observed_at')
-            stamp = (raw_at if isinstance(raw_at, datetime) else
-                     datetime.fromisoformat(str(raw_at).replace('Z', '+00:00')))
-            at = utc(stamp) if stamp.tzinfo is not None and stamp.utcoffset() is not None else None
-        except (TypeError, ValueError):
-            at = None
-        reason = ('source_time_unavailable' if at is None else 'source_observed_in_future' if at > now
-                  else 'source_stale' if (now-at).total_seconds() > MAX_AGE_DAYS * 86400 else None)
+        reason = age_reason(src.get('observed_at'), now)
         base['evidence'].append({'index': name, 'url': src.get('url'), 'sha256': src.get('sha256'),
                                  'observed_at': src.get('observed_at'), 'publication_at': src.get('publication_at'),
                                  'effective_at': src.get('effective_at'), 'status': reason or 'verified_observation'})

@@ -238,3 +238,12 @@ the real job in both orders; every name readable in the journal download with 17
 gone, served only to a signed-in owner.
 Mutation check: 105 of 105 guards caught. Whole queue (S31 to S53) full suite: 5,393 passed on the fifth
 review's code (23 Dec).
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#274 squash-merged 10:02 IST 23 Dec 2026. The change list was shown on 22 and 23 Dec; the owner
+answered "Ship S53 once its 12 checks pass?" with "Keep shipping the pending approved" (23 Dec). All 12 CI checks passed on
+de49341, the 09:20 rotation was complete, the 10:00 exit check had saved (10:01 IST), write_error None, pending exports 0.
+Main = `6eb73c03be1aeeeb40630c8394de3ba764c06e8d`. Live 10:03 IST: `/healthz` `build_commit` = `6eb73c03be1aeeeb40630c8394de3ba764c06e8d`, book save confirmed 10:03:33 IST by the new
+process, write_error None, pending exports 0, `stop_reset` "not_run" (it waits 15 minutes after start-up). The step's own
+result is recorded with the next row's deploy.

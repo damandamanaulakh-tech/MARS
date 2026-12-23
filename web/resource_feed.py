@@ -169,6 +169,9 @@ def resource_view(now: datetime | None = None) -> dict:
             item["status"] = attempt["status"]
         if attempt.get("persisted") is False:
             item["status"] = "NOT_STORED"
+    sector_row = _sector_lists_row(now)
+    if sector_row:
+        sources.append(sector_row)
     from trading.quote_router import status as quote_status
     quote = quote_status(getattr(getattr(state, "_ENGINE", None), "broker", None))
     sources.append({"key": "upstox", "name": "NSE / BSE prices and option chains", "url": "https://upstox.com/developer/api-documentation/",
@@ -240,3 +243,73 @@ def resource_view(now: datetime | None = None) -> dict:
             warnings.insert(0, error)
     return {"sources": sources, "notices": sorted(notices, key=lambda x: x.get("published_at", ""), reverse=True)[:160],
             "updated_at": max((s.get("last_attempt", "") for s in sources), default=""), "warnings": warnings}
+
+
+def _ist(value: str) -> str:
+    """A stored UTC stamp as an India date and time; the raw text if unreadable."""
+    try:
+        from .clock import to_ist
+        return to_ist(value) or str(value)
+    except Exception:
+        return str(value)
+
+
+def _sector_lists_row(now: datetime) -> dict | None:
+    """Row D37: the NSE membership lists. One that stops answering keeps its
+    last copy, so the page must say that it failed, since when, and whether
+    that copy may still be used. No network: the stored snapshot and this
+    process's own refresh record. A fault here costs this one row."""
+    try:
+        from trading import sector_identity as si
+        from . import sector_context
+        data, where = si.read_snapshot()
+        info = si.health(data, now)
+        attempt = (sector_context.status() or {}).get("last_attempt") or {}
+    except Exception:
+        return None
+    limit = f"{si.MAX_AGE_DAYS} days"
+    # A refresh that ran and could not be saved leaves the stored copy looking
+    # untouched: this process is the only place that knows.
+    unsaved = attempt.get("status") in ("write_unacknowledged", "store_unavailable", "failed_retained")
+    if where == "store_unreadable":
+        status = "UNKNOWN"
+    elif unsaved:
+        status = "NOT_STORED"
+    elif info["failing"] and len(info["failing"]) == info["total"]:
+        status = "FAILED"
+    elif not info["usable"]:
+        status = "STALE" if info["too_old"] else "DATA_NEEDED"
+    elif info["usable"] < info["total"] or info["failing"]:
+        status = "PARTIAL"
+    else:
+        status = "STORED"
+    problems = []
+    if unsaved:
+        problems.append(f"The refresh at {_ist(attempt.get('at'))} was not saved "
+                        f"({str(attempt['status']).replace('_', ' ')}), so failures since then are not listed here")
+    for row in info["failing"]:
+        why = f"HTTP {row['http_status']}" if row["http_status"] else (row["error_type"] or "no answer")
+        kept = ("no earlier copy is held" if not row["observed_at"] else
+                f"still using the list read {_ist(row['observed_at'])}" if row["usable"] else
+                f"the list read {_ist(row['observed_at'])} is over {limit} old and is no longer used")
+        problems.append(f"{row['name']}: refresh failed since {_ist(row['failed_since'])} ({why}); {kept}")
+    reason = f"{info['usable']} of {info['total']} official lists usable (read within {limit})."
+    named = {row["name"] for row in info["failing"]}
+    if [n for n in info["too_old"] if n not in named]:
+        reason += " Too old to use: " + ", ".join(n for n in info["too_old"] if n not in named) + "."
+    if [n for n in info["never_observed"] if n not in named]:
+        reason += " Not held: " + ", ".join(n for n in info["never_observed"] if n not in named) + "."
+    if where == "store_unreadable":
+        reason = ("The saved lists could not be read from the database just now, so their state is unknown. "
+                  "Until it answers, the app falls back to the lists shipped with it. ") + reason
+    elif where == "seed":
+        reason += " No refresh has been saved yet; these are the lists shipped with the app."
+    return {"key": "sector_lists", "name": "NSE index and sector membership lists",
+            "url": si.URLS["Total Market"], "kind": "Market data", "status": status,
+            "as_of": info["oldest_observation"],
+            "last_attempt": max(info["last_attempt"], str(attempt.get("at") or "")) if unsaved else info["last_attempt"],
+            # the shipped copy's date is not the date of the last refresh
+            "last_success": "" if where == "store_unreadable" else info["newest_observation"], "error": ". ".join(problems), "reason": reason,
+            "remedy": ("Automatic refresh at 08:50, 12:50 and 16:50 IST and at start-up; a list that fails is tried again "
+                       "at the next slot. The danger layer's peer check needs the Total Market list; the sector lists "
+                       "name the sector index a decision is compared with.")}
