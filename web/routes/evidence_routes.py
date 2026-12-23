@@ -93,6 +93,7 @@ def market_context(request: Request):
         'source_count': len(registry.get('sources', {})), 'source_total': len(si.FILES),
         'sources': [{'name': name, 'url': si.URLS[name],
                      'observation': (registry.get('sources') or {}).get(name),
+                     'usable': si.age_reason(((registry.get('sources') or {}).get(name) or {}).get('observed_at')) is None,
                      'attempt': (registry.get('attempts') or {}).get(name)} for name in si.FILES]})
 
 

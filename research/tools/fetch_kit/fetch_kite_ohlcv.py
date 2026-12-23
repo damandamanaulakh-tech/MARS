@@ -8,31 +8,27 @@ existed but never implemented it).
 
 TOKENS (row S47, 23 Dec 2026). A token is a password for the day:
 
-* The one-time LOGIN token (Kite calls it the request token) is read from a
-  hidden prompt, or from the environment variable KITE_REQUEST_TOKEN. It is
-  never taken as a word on the command line: other programs on the machine
-  and the shell's history can read those.
-* The ACCESS token Kite hands back is written straight to a private file
-  (owner read/write only) and is never printed. The file is
-  `.kite_access_token` in the folder you run from; set KITE_TOKEN_FILE to
-  put it elsewhere. `--sample` reads KITE_ACCESS_TOKEN if it is set, else
-  that file.
+* The one-time LOGIN token (Kite calls it the request token) is asked for at
+  a hidden prompt. A program that starts this one may pass it in the
+  environment variable KITE_REQUEST_TOKEN instead. It is never taken as a word
+  on the command line: other programs and the shell's history can read those.
+* The ACCESS token Kite hands back is written straight to a file and is never
+  printed: `.kite_access_token` in the folder you run from, or the path in
+  KITE_TOKEN_FILE. The fetch uses that file; KITE_ACCESS_TOKEN is used only
+  when there is no such file.
 
-    python fetch_kite_ohlcv.py --auth          # asks for the login token, hidden
-    python fetch_kite_ohlcv.py --sample 25
+    python fetch_kite_ohlcv.py --auth                # log in: asks, hidden
+    python fetch_kite_ohlcv.py --sample 25           # fetch
+    python fetch_kite_ohlcv.py --auth --sample 25    # log in, then fetch
 """
+import argparse
 import csv
 import datetime as dt
 import getpass
 import os
 import sys
 import time
-
-try:  # optional: a .env file is a convenience, not a requirement
-    from dotenv import load_dotenv
-    load_dotenv()
-except ImportError:  # pragma: no cover - depends on the machine
-    pass
+import warnings
 
 DEFAULT_TOKEN_FILE = ".kite_access_token"
 REQUEST_TOKEN_ENV = "KITE_REQUEST_TOKEN"
@@ -42,9 +38,20 @@ TOKEN_FILE_ENV = "KITE_TOKEN_FILE"
 _kite = None
 
 
+def load_env():
+    """Read a .env file, if the machine has one and python-dotenv. Called when
+    the script is RUN, never when it is imported: importing must not change
+    another program's environment."""
+    try:
+        from dotenv import load_dotenv
+    except ImportError:
+        return
+    load_dotenv()
+
+
 def client():
-    """The Kite client, built on first use so this file can be read, tested
-    and asked for --help without the kiteconnect package or any key."""
+    """The Kite client, built on first use: loading this file needs neither
+    the kiteconnect package nor a key."""
     global _kite
     if _kite is None:
         from kiteconnect import KiteConnect
@@ -53,53 +60,78 @@ def client():
 
 
 def token_file() -> str:
-    return os.getenv(TOKEN_FILE_ENV) or DEFAULT_TOKEN_FILE
+    return os.path.expanduser(os.getenv(TOKEN_FILE_ENV) or DEFAULT_TOKEN_FILE)
 
 
 def read_request_token() -> str:
-    """Environment first, else a prompt that does not echo. Never argv."""
+    """The login token from the environment, else a prompt that does not echo.
+    Where the typing cannot be hidden it stops instead of showing it."""
     token = (os.getenv(REQUEST_TOKEN_ENV) or "").strip()
-    if not token:
-        token = getpass.getpass("Kite login (request) token, typing is hidden: ").strip()
+    if token:
+        print(f"Using the login token in {REQUEST_TOKEN_ENV}. It works once: "
+              "remove it before the next login.")
+        return token
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            token = getpass.getpass("Kite login (request) token, typing is hidden: ").strip()
+        except getpass.GetPassWarning:
+            raise SystemExit("This window cannot hide what you type. Run the script in a normal "
+                             "terminal. Nothing was sent to Kite.") from None
     if not token:
         raise SystemExit("No login token given. Nothing was sent to Kite.")
     return token
 
 
-def save_access_token(token: str, path: str | None = None) -> str:
-    """Write the token to a file only its owner can read. The file is created
-    private (never widened afterwards) and an older, looser file is tightened
-    before the new token goes in."""
-    path = path or token_file()
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+def open_token_file(path: str) -> int:
+    """Open (create) the token file for writing, readable by its owner only,
+    without emptying it. Done BEFORE the login token is spent: that token
+    works once, so a path that cannot be written must stop the login first."""
     try:
-        if hasattr(os, "fchmod"):  # not on Windows, where the mode above is all there is
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
+    except OSError as exc:
+        raise SystemExit(f"The token file {path} cannot be written ({exc.strerror}). Set {TOKEN_FILE_ENV} "
+                         "to a file you can write. Nothing was sent to Kite.") from None
+    try:
+        if hasattr(os, "fchmod"):      # not on Windows
             os.fchmod(fd, 0o600)
-        os.write(fd, (token + "\n").encode())
-    finally:
+    except OSError as exc:
         os.close(fd)
-    return path
+        raise SystemExit(f"The token file {path} cannot be made private ({exc.strerror}). Set {TOKEN_FILE_ENV} "
+                         "to a file of your own. Nothing was sent to Kite.") from None
+    return fd
 
 
 def load_access_token() -> str:
-    token = (os.getenv(ACCESS_TOKEN_ENV) or "").strip()
-    if token:
-        return token
+    """The file --auth wrote, else KITE_ACCESS_TOKEN. The file first: an old
+    token left in .env must not beat the one just logged in for."""
+    path = token_file()
     try:
-        with open(token_file(), encoding="utf-8") as fh:
-            return fh.read().strip()
-    except OSError:
-        return ""
+        with open(path, encoding="utf-8") as fh:
+            token = fh.read().strip()
+    except FileNotFoundError:
+        token = ""
+    except OSError as exc:
+        raise SystemExit(f"The token file {path} cannot be read ({exc.strerror}).") from None
+    return token or (os.getenv(ACCESS_TOKEN_ENV) or "").strip()
 
 
-def auth(request_token: str | None = None, kite=None) -> str:
-    """Trade the login token for the day's access token and store it. Prints
+def auth(kite=None) -> str:
+    """Trade the login token for the day's access token and store it. Says
     where it was stored, never the token itself."""
-    kite = kite or client()
-    session = kite.generate_session(request_token or read_request_token(),
-                                    api_secret=os.getenv("KITE_API_SECRET"))
-    path = save_access_token(session["access_token"])
-    print(f"Access token saved to {path} (private file). It is not shown here.")
+    path = token_file()
+    fd = open_token_file(path)
+    try:
+        request_token = read_request_token()
+        kite = kite or client()
+        session = kite.generate_session(request_token, api_secret=os.getenv("KITE_API_SECRET"))
+        os.ftruncate(fd, 0)
+        os.write(fd, (session["access_token"] + "\n").encode())
+    finally:
+        os.close(fd)
+    print(f"Access token saved to {path}. It is not shown here."
+          + ("" if os.name == "posix" else " On this system the file is as private as its folder:"
+             " keep it where only you can read."))
     return path
 
 
@@ -138,21 +170,27 @@ def run(sample_n=25, kite=None):
           "these closes against the Upstox files on shared dates.")
 
 
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        """argparse repeats the word it could not place. That word may be a
+        token, so say what is accepted instead and repeat nothing."""
+        print("Not understood. Accepted: --auth, --sample <number>, --help. Never type a token here: "
+              "other programs and the shell's history can read the command line. Run --auth alone and "
+              "paste it at the hidden prompt. Nothing was sent to Kite.", file=sys.stderr)
+        raise SystemExit(2)
+
+
 def main(argv=None) -> int:
-    argv = list(sys.argv if argv is None else argv)
-    if "--auth" in argv[1:]:
-        extra = [a for a in argv[1:] if a != "--auth"]
-        if extra:
-            # The old form was `--auth <token>`. Refuse it without repeating
-            # what was typed: the point is that it should not have been there.
-            print("Do not put the login token on the command line: other programs "
-                  "and the shell history can read it. Run `--auth` alone and paste "
-                  f"the token at the hidden prompt, or set {REQUEST_TOKEN_ENV}. "
-                  "Nothing was sent to Kite.", file=sys.stderr)
-            return 2
+    ap = _Parser(allow_abbrev=False, description="Fetch a sample of symbols from Kite to cross-check Upstox.")
+    ap.add_argument("--auth", action="store_true", help="log in: asks for the login token, hidden")
+    ap.add_argument("--sample", type=int, metavar="N", help="how many symbols to fetch (25 if not given)")
+    args = ap.parse_args(sys.argv[1:] if argv is None else argv)
+    load_env()
+    if args.auth:
         auth()
-        return 0
-    run(int(argv[argv.index("--sample") + 1]) if "--sample" in argv else 25)
+        if args.sample is None:
+            return 0
+    run(25 if args.sample is None else args.sample)
     return 0
 
 

@@ -116,35 +116,57 @@ def test_health_names_the_failing_list_its_date_and_what_is_still_used(two_lists
     good = si.refresh(None, T0, fetcher())
     bad = si.refresh(good, T1, fetcher(fail={"bank"}, error=Moved(302)))
     info = si.health(bad, T2)
-    assert info["total"] == 2 and info["held"] == 2 and info["attempted"] is True
+    assert info["total"] == 2 and info["usable"] == 2
     assert [r["name"] for r in info["failing"]] == ["Bank"]
     row = info["failing"][0]
-    assert row["failed_since"] == T1.isoformat()
-    assert row["observed_at"] == T0.isoformat()      # the copy still in use
-    assert row["http_status"] == 302 and row["error_type"] == "Moved"
+    assert row["failed_since"] == T1.isoformat() and row["observed_at"] == T0.isoformat()
+    assert row["usable"] is True and row["http_status"] == 302 and row["error_type"] == "Moved"
     healthy = next(r for r in info["rows"] if r["name"] == "IT")
     assert healthy["failing"] is False and healthy["failed_since"] == "" and healthy["http_status"] is None
-    assert info["never_observed"] == []
-    assert info["oldest_observation"] == T0.isoformat() and info["last_attempt"] == T1.isoformat()
+    assert info["never_observed"] == [] and info["too_old"] == []
+    assert info["oldest_observation"] == T0.isoformat() and info["newest_observation"] == T1.isoformat()
 
 
-def test_health_says_never_read_and_survives_any_stored_shape(monkeypatch):
+@pytest.mark.parametrize("observed,reason", [
+    (T0, None), (T0 - timedelta(days=si.MAX_AGE_DAYS), None),
+    (T0 - timedelta(days=si.MAX_AGE_DAYS, seconds=1), "source_stale"),
+    (T0 + timedelta(seconds=1), "source_observed_in_future"),
+    ("2026-12-19", "source_time_unavailable"), (None, "source_time_unavailable"), ("junk", "source_time_unavailable")])
+def test_a_decision_and_the_page_apply_one_age_rule(observed, reason):
+    """`resolve` (decisions) and `health` (pages) must agree on every age."""
+    stamp = observed.isoformat() if isinstance(observed, datetime) else observed
+    data = {"schema": 1, "sources": {"IT": {"observed_at": stamp, "url": "u", "sha256": "0" * 64, "rows": {
+        "AAA.NS": {"company": "AAA", "industry": "IT", "isin": "INE000A01010", "series": "EQ"}}}}}
+    assert si.age_reason(stamp, T0) == reason
+    decision = si.resolve("AAA.NS", data, T0)
+    assert (decision["status"] == "verified") is (reason is None)
+    if reason:
+        assert decision["reason"] == reason
+    it = next(r for r in si.health(data, T0)["rows"] if r["name"] == "IT")
+    assert it["usable"] is (reason is None)
+
+
+def test_where_the_lists_came_from_is_told_apart(monkeypatch):
+    stored = {"schema": 1, "sources": {}}
+    monkeypatch.setattr(si, "_reader", lambda: stored)
+    assert si.read_snapshot() == (stored, "stored") and si.snapshot() is stored
+    monkeypatch.setattr(si, "_reader", lambda: None)
+    data, where = si.read_snapshot()
+    assert where == "seed" and len(data["sources"]) == 14
+
+    def down():
+        raise RuntimeError("store down")
+    monkeypatch.setattr(si, "_reader", down)
+    data, where = si.read_snapshot()
+    assert where == "store_unreadable" and len(data["sources"]) == 14      # still falls back, and says why
+
+
+def test_health_survives_any_stored_shape(monkeypatch):
     monkeypatch.setattr(si, "FILES", {"IT": "a.csv", "Cement": "c.csv"})
     monkeypatch.setattr(si, "URLS", {"IT": "it", "Cement": "cement"})
-    seed_only = {"schema": 1, "sources": {"IT": {"observed_at": T0.isoformat(), "count": 10}}}
-    info = si.health(seed_only, T1)
-    assert info["attempted"] is False and info["failing"] == []
-    assert info["never_observed"] == ["Cement"] and info["held"] == 1
+    info = si.health({"schema": 1, "sources": {"IT": {"observed_at": T0.isoformat(), "count": 10}}}, T1)
+    assert info["failing"] == [] and info["never_observed"] == ["Cement"] and info["usable"] == 1
     for junk in (None, {}, [], "x", {"sources": [], "attempts": "no"},
                  {"sources": {"IT": "text"}, "attempts": {"IT": 7}}):
         out = si.health(junk, T1)
-        assert out["total"] == 2 and out["failing"] == []
-
-
-def test_the_shipped_seed_has_no_cement_list_so_the_page_must_be_able_to_say_so():
-    """The 13 Nov seed carries 14 of the 15 lists. Until a live read of the
-    Cement list succeeds the page reports it as never read, not as fine."""
-    import json
-    seed = json.loads(si.SEED.read_text())
-    info = si.health(seed)
-    assert info["total"] == 15 and "Cement" in info["never_observed"]
+        assert out["total"] == 2 and out["failing"] == [] and out["usable"] == 0

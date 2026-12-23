@@ -49,18 +49,27 @@ def set_reader(reader):
 
 def snapshot():
     """Read once per batch. No network on a decision or page request."""
+    return read_snapshot()[0]
+
+
+def read_snapshot():
+    """(lists, where they came from): 'stored' = the refreshed copy in the
+    database; 'seed' = the copy shipped with the app because none is stored;
+    'store_unreadable' = the same seed because the read failed. A page must
+    not describe the third as the second (row D37)."""
+    where = 'seed'
     try:
         stored = _reader() if _reader else None
         if stored and stored.get('schema') == 1:
-            return stored
-        return json.loads(SEED.read_text())
+            return stored, 'stored'
     except Exception:
         # A failed store read cannot be called a current observation. The
         # bundled dated source remains useful only until its normal expiry.
-        try:
-            return json.loads(SEED.read_text())
-        except (OSError, ValueError):
-            return {}
+        where = 'store_unreadable'
+    try:
+        return json.loads(SEED.read_text()), where
+    except (OSError, ValueError):
+        return {}, where
 
 
 def parse(raw, name, now=None, *, url=None):
@@ -150,9 +159,27 @@ def failed_since(previous_attempt, now=None):
     return utc(now).isoformat()
 
 
+def age_reason(observed_at, now=None):
+    """Why a list read at `observed_at` may not be used now; None = it may.
+    The one rule `resolve` applies, so a page cannot disagree with it."""
+    now = utc(now)
+    # Our fetcher records timezone-aware receipt times. A legacy date or
+    # naive value cannot prove when a source was observed; do not silently
+    # invent UTC for that stored evidence as we do for the engine's clock.
+    try:
+        stamp = (observed_at if isinstance(observed_at, datetime) else
+                 datetime.fromisoformat(str(observed_at).replace('Z', '+00:00')))
+        at = utc(stamp) if stamp.tzinfo is not None and stamp.utcoffset() is not None else None
+    except (TypeError, ValueError):
+        at = None
+    return ('source_time_unavailable' if at is None else 'source_observed_in_future' if at > now
+            else 'source_stale' if (now-at).total_seconds() > MAX_AGE_DAYS * 86400 else None)
+
+
 def health(data, now=None):
     """What the data pages print about the lists. No network, no store read:
     the caller hands in the snapshot it already holds."""
+    now = utc(now)
     data = data if isinstance(data, dict) else {}
     sources = data.get('sources') if isinstance(data.get('sources'), dict) else {}
     attempts = data.get('attempts') if isinstance(data.get('attempts'), dict) else {}
@@ -161,19 +188,20 @@ def health(data, now=None):
         seen = sources.get(name) if isinstance(sources.get(name), dict) else {}
         attempt = attempts.get(name) if isinstance(attempts.get(name), dict) else {}
         failing = attempt.get('status') == 'unavailable'
-        rows.append({'name': name, 'url': URLS[name], 'observed_at': seen.get('observed_at') or '',
-                     'count': seen.get('count'), 'last_attempt': attempt.get('at') or '',
-                     'failing': failing,
+        observed = seen.get('observed_at') or ''
+        rows.append({'name': name, 'url': URLS[name], 'observed_at': observed,
+                     'usable': bool(observed) and age_reason(observed, now) is None,
+                     'last_attempt': attempt.get('at') or '', 'failing': failing,
                      'failed_since': (attempt.get('failed_since') or attempt.get('at') or '') if failing else '',
                      'error_type': (attempt.get('error_type') or '') if failing else '',
                      'http_status': attempt.get('http_status') if failing else None})
-    failing = [r for r in rows if r['failing']]
-    held = [r for r in rows if r['observed_at']]
-    return {'rows': rows, 'total': len(FILES), 'held': len(held), 'failing': failing,
+    held = [r['observed_at'] for r in rows if r['observed_at']]
+    return {'rows': rows, 'total': len(FILES), 'usable': sum(r['usable'] for r in rows),
+            'failing': [r for r in rows if r['failing']],
             'never_observed': [r['name'] for r in rows if not r['observed_at']],
-            'oldest_observation': min((r['observed_at'] for r in held), default=''),
-            'last_attempt': max((r['last_attempt'] for r in rows), default=''),
-            'attempted': bool(attempts)}
+            'too_old': [r['name'] for r in rows if r['observed_at'] and not r['usable']],
+            'oldest_observation': min(held, default=''), 'newest_observation': max(held, default=''),
+            'last_attempt': max((r['last_attempt'] for r in rows), default='')}
 
 
 def resolve(ticker, data, now=None, *, configured_label=None, instrument_isin=None):
@@ -188,18 +216,7 @@ def resolve(ticker, data, now=None, *, configured_label=None, instrument_isin=No
         row = (src.get('rows') or {}).get(ticker)
         if not row or name not in FILES:
             continue
-        # Our fetcher records timezone-aware receipt times. A legacy date or
-        # naive value cannot prove when a source was observed; do not silently
-        # invent UTC for that stored evidence as we do for the engine's clock.
-        try:
-            raw_at = src.get('observed_at')
-            stamp = (raw_at if isinstance(raw_at, datetime) else
-                     datetime.fromisoformat(str(raw_at).replace('Z', '+00:00')))
-            at = utc(stamp) if stamp.tzinfo is not None and stamp.utcoffset() is not None else None
-        except (TypeError, ValueError):
-            at = None
-        reason = ('source_time_unavailable' if at is None else 'source_observed_in_future' if at > now
-                  else 'source_stale' if (now-at).total_seconds() > MAX_AGE_DAYS * 86400 else None)
+        reason = age_reason(src.get('observed_at'), now)
         base['evidence'].append({'index': name, 'url': src.get('url'), 'sha256': src.get('sha256'),
                                  'observed_at': src.get('observed_at'), 'publication_at': src.get('publication_at'),
                                  'effective_at': src.get('effective_at'), 'status': reason or 'verified_observation'})

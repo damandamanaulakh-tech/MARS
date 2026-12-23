@@ -33,22 +33,31 @@ show "refresh failed since <date>" on the data page when it fails.
 - A failed attempt now carries `failed_since`: the time of the first failed attempt since the last good
   read. A repeat failure keeps that time, a good read ends the run, a later failure starts a new one. A
   failure stored before this row has no start, so its own time is used (the earliest failure on record).
-- `sector_identity.health(snapshot)`: per list - last read, last attempt, failing or not, since when, and
-  which lists were never read. No network and no store read of its own.
-- The data page (`/resources`, Source status) gets one row, "NSE sector membership lists (sector peers for the
-  danger check)": STORED / PARTIAL / FAILED / STALE / DATA_NEEDED, with
-  "Cement: refresh failed since 2026-12-20 08:50 IST (ReadTimeout); no earlier copy is held" style text in
-  India time, and "still using the list read <time>" when an older copy is in use. A fault while reading the
-  lists costs that one row, not the page.
+- `sector_identity.age_reason(observed_at)`: the one rule for "may this copy be used now" (time known, not in the
+  future, at most 7 days old). `resolve` (decisions) and the pages both read it, so a page can never say "still
+  using" a copy that decisions refuse. No decision changes: the rule itself is the one `resolve` already had.
+- `sector_identity.read_snapshot()` says where the lists came from: the saved copy, the copy shipped with the app
+  because none is saved, or the shipped copy because the database could not be read. `health(snapshot)`: per
+  list - last read, usable or not, failing or not, since when.
+- The data page (`/resources`, Source status) gets one row, "NSE index and sector membership lists": STORED,
+  PARTIAL, FAILED, STALE, DATA_NEEDED, UNKNOWN (the database could not be read) or NOT_STORED (the last refresh
+  could not be saved), with "Cement: refresh failed since 2026-12-20 08:50 IST (ReadTimeout); no earlier copy is
+  held" style text in India time; "still using the list read <time>" while an older copy is in date, and "is over
+  7 days old and is no longer used" once it is not. A fault while reading the lists costs that one row.
 - `/market-context` (Source freshness and failed attempts): a failing list's line now ends
-  "refresh failed since <time> · still using the list read <time>" (or "no earlier copy is held"), with the
-  HTTP status when there is one.
+  "refresh failed since <time> · still using the list read <time>" (or "no earlier copy is held", or "is too old
+  and is no longer used"), with the HTTP status when there is one.
 
 ### Money impact
 
-No buy, sell, stop or size rule changes. The danger layer's sector check (T12W_0094) can only judge a stock
-whose peers are in a verified list; with the Cement list read, cement holdings can be judged where before
-that check abstained for them. The check can tighten a stop on a held stock; it never buys.
+None. No buy, sell, stop or size rule changes. The danger layer's peer check (T12W_0094) reads each stock's
+industry from the **Total Market** list, which was not failing. Checked with today's real lists: the same 32
+stocks can be judged with and without the Cement list, and no cement name is among them (their peer group mixes
+four official industries, so the check abstains). The Cement list only names the sector index a cement stock's
+decision is compared with in its record.
+
+(The first draft of this record said cement holdings could now be judged by the danger check. The independent
+review measured it and that was wrong.)
 
 ### Known limits
 
@@ -68,14 +77,18 @@ where other programs on the machine and the shell history can read it.
 ### Change
 
 - The login token is read from a hidden prompt (`getpass`), or from the environment variable
-  `KITE_REQUEST_TOKEN`. `--auth <token>` is refused with a message that does not repeat the token, and
-  nothing is sent to Kite.
-- The access token is written straight to a private file (created owner-read/write only; an older, looser
-  file is tightened before the new token goes in) and is never printed. Default `.kite_access_token` in the
-  folder the script runs from (now in `.gitignore`); `KITE_TOKEN_FILE` moves it. `--sample` reads
-  `KITE_ACCESS_TOKEN` if set, else that file, and stops with a plain message when neither exists.
-- The Kite client is built on first use, so the script can be loaded and tested without the `kiteconnect`
-  package or any key. `python-dotenv` is optional.
+  `KITE_REQUEST_TOKEN` when another program starts the script (it says so when it uses it). Where the typing
+  cannot be hidden the script stops instead of showing it. Any word it does not know on the command line
+  (`--auth <token>`, `--auth=<token>`, `<token>`, `--sample <token>`) is refused without repeating it, and
+  nothing is sent to Kite. `--auth --sample 25` logs in and then fetches; `--help` prints help.
+- The access token is written straight to a file created owner-read/write only (an older, looser file is
+  tightened first) and is never printed. Default `.kite_access_token` in the folder the script runs from (now
+  in `.gitignore`); `KITE_TOKEN_FILE` moves it, `~` included. The file is opened **before** the login token is
+  asked for, because that token works once: a path that cannot be written stops the login instead of losing it.
+- The fetch reads the saved file first and `KITE_ACCESS_TOKEN` only when there is none, so a day-old token left
+  in `.env` by the old instructions cannot beat today's login.
+- The Kite client is built on first use and `.env` is read only when the script is run, so it can be loaded and
+  tested without the `kiteconnect` package, a key, or touching the machine's own environment.
 - `research/tools/fetch_kit/README_FETCH_GUIDE.md` is not changed: it is one of the files the combined study
   pins by hash, and its one Kite line (`--sample 25`) is still right. The new usage is in the script's own
   header.
@@ -86,16 +99,13 @@ None. The script is a research tool run by hand; the live app does not import it
 
 ## Tests
 
-- `trading/tests/test_sector_lists_failed_since_2026_12_23.py` (8): first failure dated, repeat keeps the
-  date, a good read ends the run, an old record uses its own time, a moved address keeps its HTTP status, the
-  fetch sends a browser header with redirects off, the health summary, the seed has no Cement list.
-- `web/tests/test_sector_lists_pages_2026_12_23.py` (8): the `/resources` row in every state (stored, failing
-  with and without an older copy, all failing, seed only, stale, future-dated, empty), a fault costs only the
-  row, the page prints it and a viewer is still refused; `/market-context` marks only the failing list, renders
-  records stored before this row and a moved address.
-- `trading/tests/test_kite_script_tokens_2026_12_23.py` (11): no token on screen, private file (also where the
-  mode cannot be changed afterwards), command-line token refused and not repeated, hidden prompt, environment
-  first, empty token sends nothing, file location, the fetch reads the stored token, the file is git-ignored.
-- 26 of the 27 fail on the code before this change (the other pins that a fault reading the lists cannot
-  take the page down, which is true without the row too).
-- Mutation check: 37 of 37 guards caught.
+- `trading/tests/test_sector_lists_failed_since_2026_12_23.py` (15): the failure date, the browser header with
+  redirects off, one age rule for decisions and pages, where the lists came from, any stored shape.
+- `web/tests/test_sector_lists_pages_2026_12_23.py` (14): the `/resources` row in every state, an expired copy never
+  called "in use", an unreadable database, an unsaved refresh, a fault costs only the row, a viewer is still
+  refused; `/market-context` marks only the failing list.
+- `trading/tests/test_kite_script_tokens_2026_12_23.py` (24): no token on screen in any command-line form, private file,
+  path checked before the token is spent, today's token wins, no `.env` read on import.
+- Mutation check: 55 of 55 guards caught.
+- Independent review (two readers, 23 Dec): 14 points raised; every one reproduced was fixed. On Windows the
+  token file is only as private as its folder; the script says so there instead of calling it private.
