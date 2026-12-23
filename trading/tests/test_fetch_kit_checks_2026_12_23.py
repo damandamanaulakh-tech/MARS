@@ -103,6 +103,53 @@ def test_raw_cleaned_and_rejected_stay_apart(kit, monkeypatch):
     assert _verdict(v) == 0                                                      # the checker reads the newest cleaned folder
 
 
+def _earlier(folder):
+    """The last cleaning was an hour ago."""
+    for p in folder.glob("*"):
+        os.utime(p, (p.stat().st_mtime - 3600,) * 2)
+
+
+def test_a_new_download_is_not_passed_on_the_old_cleaned_copy(kit, capsys):
+    v, c, root = kit
+    raw = _put(root, GOOD); c.main("2026-12-15"); assert _verdict(v) == 0
+    raw.write_text(HEAD + GOOD + "2026-12-23,0,0,0,0,5\n"); _earlier(root / "data/ohlcv_upstox_clean_2026-12-15")
+    assert _verdict(v) == 1 and "clean_intake.py first" in capsys.readouterr().out
+    c.main("2026-12-23"); assert _verdict(v) == 0
+    extra = _put(root, GOOD, "BBB.csv"); assert _verdict(v) == 1 and "BBB.csv" in capsys.readouterr().out
+    extra.unlink(); assert _verdict(v) == 0
+    raw.unlink(); assert _verdict(v) == 0                                        # the raw files were moved to another disk
+    assert "Next: python clean_intake.py" in (KIT / "fetch_upstox_ohlcv.py").read_text()
+
+
+def test_a_cleaning_that_stops_leaves_the_whole_copy_as_the_newest(kit, capsys):
+    v, c, root = kit
+    _put(root, GOOD); c.main("2026-12-22")
+    cut = root / "data/ohlcv_upstox/B.csv.gz"
+    cut.write_bytes(gzip.compress((HEAD + GOOD * 50).encode())[:60])
+    with pytest.raises(EOFError):
+        c.main("2026-12-23")
+    assert not (root / "data/ohlcv_upstox_clean_2026-12-23").exists() and _verdict(v) == 1        # the cut file is not in any copy
+    cut.unlink(); capsys.readouterr(); assert _verdict(v) == 0
+    assert "Reading data/ohlcv_upstox_clean_2026-12-22\n" in capsys.readouterr().out             # never the half-written one
+    c.main("2026-12-23"); assert not list(root.glob("data/*_unfinished"))
+    (root / "data/ohlcv_upstox/A.csv").unlink()
+    with pytest.raises(SystemExit) as e:                                         # nothing to read: the good copy stays
+        c.main("2026-12-23")
+    assert e.value.code == 1 and (root / "data/ohlcv_upstox_clean_2026-12-23/A.csv").exists()
+
+
+def test_a_blank_date_and_a_repeated_day_are_listed(kit):
+    v, c, root = kit
+    _put(root, GOOD + ",100,110,90,105,5\n2026-13-45,100,110,90,105,5\n2026-12-22,1,2,1,2,5\n2026-12-20,1,2,1,2,5\n")
+    _put(root, ",100,110,90,105,5\n", "ONLY.csv")
+    assert _verdict(v) == 1
+    got = [(r[1], r[-1]) for r in csv.reader(open(root / f"REJECTED_ROWS_{date.today().isoformat()}.csv"))][1:]
+    assert got == [("", "date missing or unreadable"), ("2026-13-45", "date missing or unreadable"), ("2026-12-22", "a day already in the file"),
+                   ("2026-12-20", "earlier than the row above"), ("", "date missing or unreadable")]
+    c.main("2026-12-23")
+    assert [r["date"] for r in csv.DictReader(open(root / "data/ohlcv_upstox_clean_2026-12-23/A.csv"))] == ["2026-12-20", "2026-12-21", "2026-12-22"]
+
+
 def test_a_conflict_is_settled_by_the_day_before(kit):
     """20 Dec: 100. 21 Dec: 101 or 200. 22 Dec: 200, which nobody knew on the 21st."""
     c, row = kit[1], lambda d, x: {"date": d, "open": x, "high": x, "low": x, "close": x, "volume": "5"}

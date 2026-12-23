@@ -18,12 +18,12 @@ a conflict was settled by the NEXT day's price, which nobody knew on the day.
 """
 import csv
 import datetime as dt
-import glob
 import gzip
 import os
 import shutil
+import sys
 
-from verify_intake import number, row_fault
+from verify_intake import number, price_files, row_fault
 
 HEAD = ["run", "file", "date", "open", "high", "low", "close", "volume", "reason"]
 
@@ -44,7 +44,7 @@ def clean_rows(rows):
     """(rows to keep, [(row, reason)] left out, echoes dropped, conflicting days)."""
     by_date, keep, out = {}, [], []
     for r in rows:
-        by_date.setdefault(r["date"], []).append(r)
+        by_date.setdefault(r.get("date") or "", []).append(r)
     echoes = conflicts = 0
     for day in sorted(by_date):
         group = by_date[day]
@@ -71,11 +71,14 @@ def main(today=None):
     src = os.getenv("FETCH_OUT", "data/ohlcv_upstox").rstrip("/")
     today = today or dt.date.today().isoformat()
     dst, log = f"{src}_clean_{today}", f"{src}_rejected.csv"
-    files = [f for f in sorted(glob.glob(f"{src}/*.csv") + glob.glob(f"{src}/*.csv.gz"))
-             if "_failures" not in f and "_rejected" not in f]
-    if os.path.isdir(dst):
-        shutil.rmtree(dst)                                   # this script's own output of the same day
-    os.makedirs(dst)
+    files, part = price_files(src), f"{dst}_unfinished"
+    if not files:
+        print(f"No price file in {src}; nothing changed.")
+        sys.exit(1)
+    # written aside and named only when every raw file was read: a run that stops
+    # half way leaves the last whole copy as the newest one
+    shutil.rmtree(part, ignore_errors=True)
+    os.makedirs(part)
     seen = set()
     if os.path.exists(log):
         with open(log, newline="") as f:
@@ -87,7 +90,7 @@ def main(today=None):
             rows, header = list(reader), reader.fieldnames
         kept, out, e, c = clean_rows(rows)
         echoes, conflicts, left_out = echoes + e, conflicts + c, left_out + len(out)
-        with _open(os.path.join(dst, os.path.basename(path)), "wt") as f:
+        with _open(os.path.join(part, os.path.basename(path)), "wt") as f:
             w = csv.DictWriter(f, fieldnames=header or ["date"])
             w.writeheader()
             w.writerows(kept)
@@ -96,6 +99,8 @@ def main(today=None):
             if line not in seen:                             # a second look at the same raw file adds nothing twice
                 seen.add(line)
                 fresh.append((today, *line))
+    shutil.rmtree(dst, ignore_errors=True)                   # this script's own output of the same day
+    os.rename(part, dst)
     new = not os.path.exists(log)
     with open(log, "a", newline="") as f:
         w = csv.writer(f)

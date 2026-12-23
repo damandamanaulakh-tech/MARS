@@ -1304,9 +1304,10 @@ def save_intraday_day(head: dict, docs: list) -> int:
         return -1
     try:
         from pymongo import ReplaceOne
-        got = _DB.intraday_bars.bulk_write([ReplaceOne({"_id": d["_id"]}, d, upsert=True) for d in docs], ordered=False)
-        if not got.acknowledged or got.matched_count + got.upserted_count != len(docs):
-            return -1
+        if docs:
+            got = _DB.intraday_bars.bulk_write([ReplaceOne({"_id": d["_id"]}, d, upsert=True) for d in docs], ordered=False)
+            if not got.acknowledged or got.matched_count + got.upserted_count != len(docs):
+                return -1
         key = f"head|{head['day']}"
         return len(docs) if _DB.intraday_bars.replace_one({"_id": key}, {**head, "_id": key}, upsert=True).acknowledged else -1
     except Exception as e:
@@ -1574,7 +1575,7 @@ def history_tails(rows: int):
         return
 
 
-def history_docs(tickers, rows: int = 0) -> dict:
+def history_docs(tickers, rows: int = 0, strict: bool = False) -> dict:
     """{ticker: doc} for the NAMED tickers, in ONE query.
 
     Added 2026-09-11 for the scan's store-first read (owner: "why system
@@ -1587,6 +1588,8 @@ def history_docs(tickers, rows: int = 0) -> dict:
     the network, exactly as it behaved before the store was consulted.
     """
     if not _CONNECTED or _DB is None:
+        if strict:
+            raise RuntimeError("database_unavailable")
         return {}
     names = [str(t) for t in (tickers or []) if t]
     if not names:
@@ -1606,6 +1609,8 @@ def history_docs(tickers, rows: int = 0) -> dict:
             if t:
                 out[t] = doc
     except Exception as e:
+        if strict:                                         # a refused read is not an empty store
+            raise
         log.warning("Mongo history_docs failed: %s", e)
         return {}
     return out

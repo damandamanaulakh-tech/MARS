@@ -6690,5 +6690,33 @@
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""
+  },
+  {
+    "id": "NEW-39",
+    "priority": "P3",
+    "area": "Data",
+    "finding": "The trigger screens rank a stock in the market of 17 July 2026; foreign money by sector and 5-minute bars are not stored; the research data checker calls an empty or zero-price file clean; the cleaner writes over the download.",
+    "impact": "None. Display, storage and research tools only.",
+    "source_severity": "MEDIUM",
+    "source_status": "Upgrade table rows D25, D26, D35, D38, D39 (approved)",
+    "updated_state": "LOCAL_TESTED",
+    "review_note": "",
+    "draft_state": "BUILT",
+    "proposed_fix": "Read the stored prices for the trigger screens and print their day; store NSDL's fortnightly table and the Intraday list's 5-minute bars; make the checker fail on what it should; keep the download untouched.",
+    "effort": "M",
+    "source_evidence": "docs/repairs/releases/2026-12-23-more-data.md",
+    "source_origin": "MARS Upgrade Table rows D25, D26, D35, D38, D39",
+    "owner_decision": "Rows D25, D26, D35, D38, D39 approved; 23 Dec 2026: Keep shipping the pending approved.",
+    "owner_note": "",
+    "current_evidence": "docs/repairs/releases/2026-12-23-more-data.md",
+    "related_id": "",
+    "acceptance": "/triggers prints today's market day; Scan shows the foreign money table with its two weeks; /resources shows 5-minute bars stored for the last session.",
+    "workflow": "IN_PROGRESS",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "web/tests/test_more_data_2026_12_23.py (43), trading/tests/test_fetch_kit_checks_2026_12_23.py (20). Mutation check 94 of 94. Independent review: 10 points, all fixed. Full suite pending.",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": ""
   }
 ]

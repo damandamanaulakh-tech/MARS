@@ -212,7 +212,7 @@ def trigger_detail(request: Request, ticker: str):
         try:
             from trading import external_panels
             prices, price_info = external_panels.live_prices(
-                [ticker, *(state.cfg().custom_universe or ()), *state.portfolio().positions])
+                [*(state.cfg().custom_universe or ()), *state.portfolio().positions], [ticker])
             # The STORED news verdict goes in with the panels so the nine
             # news-fed triggers compute here exactly as they did in the daily
             # pass. Nothing here fetches news — the page never hits the

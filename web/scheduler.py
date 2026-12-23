@@ -5821,7 +5821,7 @@ def run_trigger_layer(where: str = "manual") -> dict:
         try:
             from trading import external_panels
             # row D35: today's market from the price store, not July's file
-            prices, price_info = external_panels.live_prices([*tickers, *(state.cfg().custom_universe or ()), *p.positions])
+            prices, price_info = external_panels.live_prices([*(state.cfg().custom_universe or ()), *p.positions], tickers)
             # PROD_SOURCES = everything but the delivery file (owner
             # 2026-09-24, "hitting 512+ / layoff unwanted"): that one stream
             # peaked at +153 MB per run for a REJECTED trigger on data frozen

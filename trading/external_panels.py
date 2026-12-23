@@ -163,47 +163,93 @@ def _load_panel(tail: int = _PANEL_TAIL) -> dict[str, pd.DataFrame]:
 
 
 LIVE_MIN_STOCKS = 100              # fewer stored names is no market to rank a stock in (chosen, not measured)
-LIVE_LATE_DAYS = 10                # a stock whose last bar is older than this beside the others is left out
+LIVE_MIN_BARS = 90                 # sessions a stock needs: the longest reading looks 70 back (60, ten days ago)
 LIVE_TTL_S = 1800
 _live: dict = {}
+_live_lock = threading.Lock()
 
 
-def live_prices(names) -> tuple[dict[str, pd.DataFrame], dict]:
+def drop_old_prices() -> None:
+    """Hand the kept market back once its half hour is over (web/memory_relief.py)."""
+    if _live and time.monotonic() >= _live["until"]:
+        _live.clear()
+
+
+def _stored_closes(names) -> pd.DataFrame:
+    """Closes and volumes of the last 420 stored days, side by side. A refused read
+    raises at once: the names behind it are not "not stored"."""
+    from .data import history_store
+    from .history_store import records_to_df
+    reader, close, volume = history_store(), {}, {}
+    # a hundred names at a time (a stored day takes a hundred times the room of its two numbers)
+    for i in range(0, len(names) if reader else 0, 100):
+        for t, doc in (reader(names[i:i + 100], _PANEL_TAIL, strict=True) or {}).items():
+            df = records_to_df(doc)
+            if df is not None:
+                df = df[~df.index.duplicated(keep="last")]
+                df.index = pd.DatetimeIndex(df.index).normalize()
+                close[t], volume[t] = df["Close"].astype(float), df["Volume"].astype(float)
+    return pd.concat({"close": pd.DataFrame(close), "volume": pd.DataFrame(volume)}, axis=1).sort_index()
+
+
+def _frames(wide: pd.DataFrame, days, last) -> dict[str, pd.DataFrame]:
+    """One frame a stock over `days`, from its own first day: only stocks with the
+    newest day's bar and enough of them. A sector's index is the mean of its members'
+    levels, so one member missing on one day reads as a move of the whole sector: a
+    missed day in between keeps the last close, with no volume."""
+    out = {}
+    for t in wide["close"].columns if len(wide) else ():
+        c = wide["close"][t].reindex(days)
+        if last not in c.index or not np.isfinite(c.loc[last]) or c.first_valid_index() is None:
+            continue
+        c = c.loc[c.first_valid_index():]
+        if len(c) >= LIVE_MIN_BARS:
+            out[t] = pd.DataFrame({"close": c.ffill(), "volume": wide["volume"][t].reindex(c.index).fillna(0.0)})
+    return out
+
+
+def live_prices(names, extra=()) -> tuple[dict[str, pd.DataFrame], dict]:
     """Row D35. ({ticker: closes and volumes, the last 420 days}, what they are) for
     the scan list, from the app's own price store; ({}, why) when it cannot serve.
     The committed file these screens read before ends on 17 July 2026.
 
-    The day is the newest one at least half of the stocks have: while a refresh
-    runs, a few stocks a day ahead are no market to be ranked in. Asked a hundred
-    names at a time (a stored day takes a hundred times the room of its two numbers).
+    A day fewer than half of the stocks have is no session yet (a refresh is running)
+    or none at all (a stray bar on a holiday). `extra` =
+    a page's own stock: read beside the kept market, which is not read again for it.
     """
-    from .data import history_store
-    from .history_store import records_to_df
     names = sorted({str(t) for t in names if t})
-    got = dict(_live)
-    if got.get("names") == names and time.monotonic() < got["until"]:
-        return got["frames"], got["info"]
-    reader, frames = history_store(), {}
-    info = {"day": "", "stocks": 0, "asked": len(names), "why": ""}
+    extra = [t for t in dict.fromkeys(str(t) for t in extra if t) if t not in set(names)]
     try:
-        for i in range(0, len(names) if reader else 0, 100):
-            for t, doc in (reader(names[i:i + 100], _PANEL_TAIL) or {}).items():
-                df = records_to_df(doc)
-                if df is not None:
-                    df = df[~df.index.duplicated(keep="last")]
-                    frames[t] = pd.DataFrame({"close": df["Close"].astype(float), "volume": df["Volume"].astype(float)},
-                                             index=pd.DatetimeIndex(df.index).normalize())
+        with _live_lock:                                     # a second request waits for the first one's read
+            if _live.get("names") != names or time.monotonic() >= _live["until"]:
+                _live.clear()
+                got = _market(names)
+                if got["info"]["why"]:
+                    return {}, got["info"]
+                _live.update(got, names=names, until=time.monotonic() + LIVE_TTL_S)
+            kept = dict(_live)
+        own = _frames(_stored_closes(extra), kept["days"], kept["days"][-1]) if extra else {}
     except Exception as e:                                   # noqa: BLE001
         log.warning("live price panel: %s", e)
-        return {}, {**info, "why": "the price store could not be read"}
-    if len(frames) < LIVE_MIN_STOCKS:
-        return {}, {**info, "why": f"the price store holds {len(frames)} of the {len(names)} stocks asked for"}
-    day = sorted(f.index[-1] for f in frames.values())[len(frames) // 2]
-    frames = {t: f[f.index <= day] for t, f in frames.items()}
-    frames = {t: f for t, f in frames.items() if len(f) and (day - f.index[-1]).days <= LIVE_LATE_DAYS}
-    info.update(day=str(day.date()), stocks=len(frames))
-    _live.update(names=names, frames=frames, info=info, until=time.monotonic() + LIVE_TTL_S)
-    return frames, info
+        return {}, {"day": "", "stocks": 0, "asked": len(names), "why": "the price store could not be read"}
+    return {**kept["frames"], **own}, kept["info"]
+
+
+def _market(names) -> dict:
+    info = {"day": "", "stocks": 0, "asked": len(names), "why": ""}
+    wide = _stored_closes(names)
+    stored = wide["close"].shape[1] if len(wide) else 0
+    if stored < LIVE_MIN_STOCKS:
+        return {"info": {**info, "why": f"the price store holds {stored} of the {len(names)} stocks asked for"}}
+    have = wide["close"].notna()
+    on, begun = have.sum(axis=1), have.cummax().sum(axis=1)
+    days = wide.index[on * 2 >= begun]
+    frames = _frames(wide, days, days[-1]) if len(days) else {}
+    if len(frames) < LIVE_MIN_STOCKS or len(frames) * 2 < len(names):
+        when = f" to {days[-1].date()}" if len(days) else ""
+        return {"info": {**info, "why": f"only {len(frames)} of the {len(names)} stocks have enough stored days{when}"}}
+    info.update(day=str(days[-1].date()), stocks=len(frames))
+    return {"frames": frames, "info": info, "days": days}
 
 
 def _load_index_close() -> Optional[pd.Series]:

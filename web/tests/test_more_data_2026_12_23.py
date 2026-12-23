@@ -32,19 +32,24 @@ def client():
 class Prices:
     """The stored prices: every stock to 22 December, 420 days."""
     def __init__(self):
+        self.fail_at, self.start, self.gone, self.sunday = 0, {}, {}, None
         self.asked, self.end, self.fail, self.days = [], {}, False, pd.bdate_range(end="2026-12-22", periods=420)
 
-    def __call__(self, names, rows=0):
+    def __call__(self, names, rows=0, strict=False):
+        assert strict                                       # a refused read must be told apart from an empty store
         self.asked.append((len(names), rows))
-        if self.fail:
+        if self.fail or len(self.asked) == self.fail_at:
             raise RuntimeError("timeout")
         out = {}
         for t in names:
             if self.end.get(t) == "none":
                 continue
-            days = self.days[self.days <= pd.Timestamp(self.end.get(t, "2026-12-22"))]
             up = 1 + 0.0002 * (NAMES.index(t) if t in NAMES else 0)
-            out[t] = {"ticker": t, "candles": [[str(d.date()), 100.0, 101.0, 99.0, 100 * up ** i, 1e5] for i, d in enumerate(days)]}
+            days = [(i, d) for i, d in enumerate(self.days) if d <= pd.Timestamp(self.end.get(t, "2026-12-22"))][-self.start.get(t, 420):]
+            bars = [[str(d.date()), 100.0, 101.0, 99.0, 100 * up ** i, 1e5] for i, d in days if str(d.date()) != self.gone.get(t)]
+            if t == self.sunday:
+                bars = sorted([*bars, ["2026-12-20", 100.0, 101.0, 99.0, 100.0, 1e5]])
+            out[t] = {"ticker": t, "candles": bars}
         return out
 
 
@@ -75,10 +80,94 @@ def test_a_few_stocks_a_day_ahead_do_not_make_the_day(prices):
     assert info["day"] == "2026-12-21" and all(str(f.index[-1].date()) == "2026-12-21" for f in frames.values())
 
 
-def test_a_stock_that_stopped_is_left_out(prices):
-    prices.end.update({NAMES[1]: "2026-12-11", NAMES[2]: "2026-12-14", NAMES[3]: "none"})
+def _sector_readings(frames):
+    ps = XP.PanelSet(["TCS.NS"], sources=("panel",), prices=frames)
+    return {s: (round(float(c.iloc[-1] / c.iloc[-6]), 9), round(float(c.iloc[-1] / c.iloc[-61]), 9)) for s, c in ps.sector_close.items()}
+
+
+def test_a_stock_without_the_newest_day_moves_no_sector(prices):
+    """A sector's index is its members' mean level: one member missing on the last day
+    read as a 7% move of its sector, and trigger verdicts of ten other stocks turned."""
+    whole = _sector_readings({t: f for t, f in XP.live_prices(NAMES)[0].items() if t not in NAMES[60:70]})
+    XP._live.clear()
+    prices.end.update({t: "2026-12-21" for t in NAMES[60:69]}); prices.end[NAMES[69]] = "none"
     frames, info = XP.live_prices(NAMES)
-    assert info["stocks"] == 128 and NAMES[1] not in frames and NAMES[2] in frames and NAMES[3] not in frames
+    assert info["day"] == "2026-12-22" and info["stocks"] == 120 and not set(NAMES[60:70]) & set(frames)
+    assert _sector_readings(frames) == whole
+
+
+def test_a_missed_day_in_between_and_a_new_listing_move_no_sector(prices):
+    late = NAMES[5]
+    whole = _sector_readings(XP.live_prices(NAMES)[0])
+    XP._live.clear(); prices.gone[late] = "2026-12-15"
+    frames, info = XP.live_prices(NAMES)
+    f = frames[late]
+    assert info["stocks"] == 130 and f.loc["2026-12-15", "close"] == f.loc["2026-12-14", "close"] and f.loc["2026-12-15", "volume"] == 0
+    for sector, moves in _sector_readings(frames).items():
+        assert moves == pytest.approx(whole[sector], abs=2e-4), sector                        # one member's one day, not a jump of the level
+    XP._live.clear(); prices.gone.clear(); prices.start.update({late: 89, NAMES[6]: 90})
+    frames, _ = XP.live_prices(NAMES)
+    assert late not in frames and len(frames[NAMES[6]]) == 90
+
+
+def test_one_stray_day_is_no_session(prices):
+    """A Sunday bar in one stock's stored prices emptied the turnover rank of all others for 20 sessions."""
+    prices.sunday = NAMES[7]
+    frames, _ = XP.live_prices(NAMES)
+    assert all(pd.Timestamp("2026-12-20") not in f.index for f in frames.values())
+    got = XP.prepare([NAMES[-1]], sources=("panel",), prices=frames).for_ticker(NAMES[-1])
+    assert got.turnover_rank_now is not None and got.turnover_rank_prev is not None
+
+
+def test_a_page_reads_its_own_stock_and_not_the_market_again(prices):
+    XP.live_prices(NAMES); prices.asked.clear()
+    frames, info = XP.live_prices(NAMES, ["NEW.NS", NAMES[0]])
+    assert prices.asked == [(1, 420)] and "NEW.NS" in frames and info["stocks"] == 130 and "NEW.NS" not in XP.live_prices(NAMES)[0]
+    prices.asked.clear(); XP.live_prices(NAMES, [NAMES[3]]); assert prices.asked == []
+
+
+def test_two_requests_at_once_read_the_market_once(prices):
+    import threading
+    gate, real = threading.Event(), prices.__call__
+    class Slow:
+        def __call__(self, *a, **k):
+            gate.wait(5); return real(*a, **k)
+    tdata._HISTORY_STORE = Slow()
+    ts = [threading.Thread(target=XP.live_prices, args=(NAMES,)) for _ in range(3)]
+    [t.start() for t in ts]; gate.set(); [t.join(20) for t in ts]
+    assert prices.asked == [(100, 420), (30, 420)]
+
+
+def test_the_kept_market_is_handed_back_when_its_time_is_over(prices, monkeypatch):
+    from web import memory_relief
+    XP.live_prices(NAMES); memory_relief.release("x"); assert XP._live
+    monkeypatch.setitem(XP._live, "until", 0.0); memory_relief.release("x"); assert not XP._live
+
+
+def test_half_a_market_is_never_kept(prices):
+    """The second of two reads is refused: no reading, the reason, and nothing kept."""
+    prices.fail_at = 2
+    assert XP.live_prices(NAMES) == ({}, {"day": "", "stocks": 0, "asked": 130, "why": "the price store could not be read"}) and not XP._live
+    prices.asked.clear(); prices.fail_at = 1; XP.live_prices(NAMES)
+    assert len(prices.asked) == 1                                                             # stops at the first refusal
+    prices.fail_at = 0; prices.asked.clear()
+    assert XP.live_prices(NAMES)[1]["stocks"] == 130
+    more = [*NAMES, *(f"X{i}.NS" for i in range(140))]
+    prices.end.update({f"X{i}.NS": "none" for i in range(140)}); XP._live.clear()
+    frames, info = XP.live_prices(more)
+    assert frames == {} and info["why"] == "only 130 of the 270 stocks have enough stored days to 2026-12-22"
+
+
+def test_the_real_reader_tells_a_refusal(monkeypatch):
+    class Dead:
+        def find(self, *a, **k): raise TimeoutError("x")
+    monkeypatch.setattr(db, "_CONNECTED", True); monkeypatch.setattr(db, "_DB", SimpleNamespace(ohlcv=Dead()))
+    assert db.history_docs(["A.NS"]) == {}
+    with pytest.raises(TimeoutError):
+        db.history_docs(["A.NS"], 5, strict=True)
+    monkeypatch.setattr(db, "_CONNECTED", False)
+    with pytest.raises(RuntimeError):
+        db.history_docs(["A.NS"], 5, strict=True)
 
 
 @pytest.mark.parametrize("how,why", [("fail", "the price store could not be read"), ("few", "the price store holds 99 of the 130 stocks asked for"),
@@ -130,9 +219,20 @@ def test_nsdls_table_is_read_to_the_crore():
 
 
 @pytest.mark.parametrize("old,new", [(">AUC as on December 15, 2026<", ">Net Investment December 16-31, 2026<"), ("Net Investment December 01-15, 2026", "AUC as on December 15, 2026"), ("Net Investment December 01-15, 2026", "Net Investment December 01-14, 2026"),
-                                     (">-18,414<", ">-8,414<"), (">Sr. No.<", ">No.<"), ("Grand Total", "Total"), (">2,15,616<", ">-<")])
+                                     ("AUC as on December 15, 2026", "AUC as on December 31, 2026"), ("AUC as on November 30, 2026", "AUC as on October 31, 2026"),
+                                     ("November 16-30, 2026", "October 16-31, 2026"), (">-18,414<", ">-8,414<"), (">Sr. No.<", ">No.<"), ("Grand Total", "Total"), (">2,15,616<", ">-<")])
 def test_a_changed_table_is_no_reading(old, new):
     assert old in TABLE and fs.parse(TABLE.replace(old, new)) is None
+
+
+def test_a_wrongly_typed_year_is_no_reading():
+    """Stored, a table "to 15 December 2027" would have stopped the feed for a year."""
+    slip = TABLE.replace("Net Investment December 01-15, 2026", "Net Investment December 01-15, 2027")
+    assert fs.parse(slip, date(2026, 12, 18)) is None
+    assert fs.parse(slip.replace("AUC as on December 15, 2026", "AUC as on December 15, 2027"), date(2028, 1, 1)) is None     # not the fortnight after
+    odd = TABLE.replace("December 01-15, 2026", "December 01-14, 2026").replace("AUC as on December 15, 2026", "AUC as on December 14, 2026")
+    assert fs.parse(odd, date(2026, 12, 20)) is None                                         # no fortnight ends on the 14th
+    assert fs.parse(TABLE, date(2026, 12, 14)) is None and fs.parse(TABLE, date(2026, 12, 15))["day"] == "2026-12-15"
 
 
 def test_the_newest_fortnight_over():
@@ -258,12 +358,35 @@ def test_only_what_failed_is_asked_again(store):
     store.bad = {"B.NS"}
     got = st.run("15:50", AFTER, store.client)
     assert "2026-12-23: no bars for 1 of 2 stocks" in got["why"] and store.said[-1][1] == "FAILED" and store.heads["2026-12-23"]["failed"] == ["B.NS"]
+    assert store.heads["2026-12-23"]["counts"] == {"A.NS": 75}
     store.bad, store.calls[:] = set(), []
     listed = len(store.lists)
     st.run("18:20", AFTER, store.client)
     assert {c[0] for c in store.calls} == {"B.NS"} and len(store.calls) == 5 and len(store.lists) == listed      # the list of the day stands
     h = store.heads["2026-12-23"]
     assert h["failed"] == [] and h["bars"] == 150 and h["names"] == ["A.NS", "B.NS"]
+
+
+def test_an_empty_or_half_answer_is_asked_again(store):
+    """Upstox answers 200 with no bars, or half a day, minutes after the close."""
+    real, half = lambda key, **k: _bars(date.fromisoformat(k["from_date"]) if k.get("from_date") else store.today, 75), {"A.NS": 0, "B.NS": 40}
+    store.client.get_intraday_frame = lambda key, **k: store.calls.append((key, k.get("from_date"))) or real(key, **k).iloc[:half[key]]
+    got = st.run("15:50", AFTER, store.client)
+    h = store.heads["2026-12-23"]
+    assert h["failed"] == ["A.NS"] and h["short"] == ["B.NS"] and h["bars"] == 40 and "no bars for 1 of 2" in got["why"]
+    half["B.NS"] = 10; st.run("18:20", AFTER, store.client)
+    assert len(store.bars["2026-12-23|B.NS"]["bars"]) == 40                                 # a poorer answer changes nothing
+    half.update({"A.NS": 75, "B.NS": 75}); store.calls.clear(); st.run("next", AFTER, store.client)
+    assert {c[0] for c in store.calls} == {"A.NS"} and store.heads["2026-12-23"]["counts"] == {"A.NS": 75, "B.NS": 40}      # short twice: it is short
+    store.calls.clear(); st.run("again", AFTER, store.client); assert store.calls == []
+
+
+def test_a_whole_day_after_a_half_one_replaces_it(store):
+    real, half = lambda key, **k: _bars(date.fromisoformat(k["from_date"]) if k.get("from_date") else store.today, 75), [40]
+    store.client.get_intraday_frame = lambda key, **k: real(key, **k).iloc[:half[0]]
+    st.run("15:50", AFTER, store.client); half[0] = 75; st.run("18:20", AFTER, store.client)
+    h = store.heads["2026-12-23"]
+    assert h["short"] == h["failed"] == [] and h["bars"] == 150 and h["tries"] == 2 and len(store.bars["2026-12-23|A.NS"]["bars"]) == 75
 
 
 def test_a_refused_save_is_said_and_not_counted(store):
@@ -275,7 +398,10 @@ def test_a_refused_save_is_said_and_not_counted(store):
 def test_out_of_time_leaves_the_rest_for_the_next_run(store, monkeypatch):
     monkeypatch.setattr(st, "BUDGET_S", -1)
     got = st.run("15:50", AFTER, store.client)
-    assert store.calls == [] and store.heads == {} and "no bars for 2 of 2 stocks" in got["why"]
+    assert store.calls == [] and store.bars == {} and "no bars for 2 of 2 stocks" in got["why"]
+    monkeypatch.setattr(st, "BUDGET_S", 60); monkeypatch.setattr(st, "day_list", lambda day: 1 / 0)
+    st.run("18:20", AFTER, store.client)                                                     # the list was kept without a single bar
+    assert store.heads["2026-12-23"]["names"] == ["A.NS", "B.NS"] and store.heads["2026-12-23"]["bars"] == 150
 
 
 def test_a_stock_without_a_key_or_a_dead_list_is_no_crash(store, monkeypatch):
@@ -296,10 +422,13 @@ def test_the_list_is_the_scans_own_as_of_the_day_before(monkeypatch):
     asked = {}
     real = eng._intraday_universe
     monkeypatch.setattr(eng, "_intraday_universe", lambda pool, frames: asked.update(last=max(f.index[-1] for f in frames.values())) or real(pool, frames))
-    monkeypatch.setattr(db, "history_docs", lambda names, rows=0: {t: {"candles": [[d, 100.0, 101.0, 99.0, 100.0, vol(t, d)] for d in days]} for t in names})
+    monkeypatch.setattr(db, "history_docs", lambda names, rows=0, strict=False: {t: {"candles": [[d, 100.0, 101.0, 99.0, 100.0, vol(t, d)] for d in days]} for t in names})
     assert st.day_list(DAY) == ["BIG.NS", "SMALL.NS"] and str(asked["last"].date()) == "2026-12-21"      # nothing of the day itself
-    monkeypatch.setattr(db, "history_docs", lambda names, rows=0: {})
+    monkeypatch.setattr(db, "history_docs", lambda names, rows=0, strict=False: {})
     with pytest.raises(RuntimeError):
+        st.day_list(DAY)
+    monkeypatch.setattr(db, "history_docs", lambda names, rows=0, strict=False: 1 / 0 if strict else {})
+    with pytest.raises(ZeroDivisionError):                                                   # one refused read: no list, not a wrong one
         st.day_list(DAY)
 
 
@@ -308,6 +437,7 @@ def test_the_database_confirms_every_stock_or_the_day_is_not_there(monkeypatch):
         def __init__(self):
             self.docs, self.lose = {}, 0
         def bulk_write(self, ops, ordered):
+            assert ops, "pymongo refuses an empty batch"
             for op in ops[self.lose:]:
                 self.docs[op._filter["_id"]] = op._doc
             return SimpleNamespace(acknowledged=True, matched_count=0, upserted_count=len(ops) - self.lose)
@@ -318,6 +448,7 @@ def test_the_database_confirms_every_stock_or_the_day_is_not_there(monkeypatch):
     monkeypatch.setattr(db, "_CONNECTED", True); monkeypatch.setattr(db, "_DB", SimpleNamespace(intraday_bars=b))
     docs = [{"_id": f"2026-12-22|{t}", "bars": []} for t in "AB"]
     assert db.save_intraday_day({"day": "2026-12-22"}, docs) == 2 and "head|2026-12-22" in b.docs
+    assert db.save_intraday_day({"day": "2026-12-21"}, []) == 0 and "head|2026-12-21" in b.docs
     b.docs.clear(); b.lose = 1
     assert db.save_intraday_day({"day": "2026-12-22"}, docs) == -1 and "head|2026-12-22" not in b.docs
     monkeypatch.setattr(db, "_CONNECTED", False)

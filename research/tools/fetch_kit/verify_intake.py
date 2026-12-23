@@ -13,7 +13,8 @@ FIXED 2026-08-09 (session review of the uploaded kit):
 
 Hard gates (exit 1): OHLC invariant violations > 0 · duplicate dates > 0 ·
 non-monotonic dates > 0 · a price that is missing, not a number, zero or
-negative · negative or unreadable volume · an empty file · no file at all ·
+negative · negative or unreadable volume · a date that is no date · an empty
+file · no file at all · a cleaned copy older than the raw files ·
 cross-check mismatch (>0.5% on >1% of shared days, or no shared day).
 Every row that fails is written to REJECTED_ROWS_<today>.csv with its reason
 (row D25, 23 Dec 2026: the cross-check never reached the verdict, a blank cell
@@ -59,6 +60,10 @@ def number(text):
 
 def row_fault(r) -> str:
     """Why one row cannot be used; "" when it can."""
+    try:
+        dt.date.fromisoformat(r.get("date") or "")
+    except (TypeError, ValueError):
+        return "date missing or unreadable"
     p = [number(r.get(k)) for k in ("open", "high", "low", "close")]
     if any(x is None for x in p):
         return "price missing or not a number"
@@ -75,22 +80,27 @@ def audit_file(path, rejected=None):
         rows = list(csv.DictReader(f))
     if not rows:
         return dict(rows=0, note="EMPTY")
-    dates = [r["date"] for r in rows]
-    dup = len(dates) - len(set(dates))
-    unsorted = sum(1 for a, b in zip(dates, dates[1:]) if b <= a)
-    bad = big = 0
-    prev = None
+    dup = unsorted = bad = big = 0
+    prev, last, dates = None, "", set()
     for r in rows:
         why = row_fault(r)
+        bad += bool(why)
+        if why != "date missing or unreadable":
+            order = "a day already in the file" if r["date"] in dates else "earlier than the row above" if r["date"] < last else ""
+            dup, unsorted = dup + (r["date"] in dates), unsorted + bool(order and r["date"] not in dates)
+            dates.add(r["date"])
+            last = max(last, r["date"])
+            why = why or order
         if why:
-            bad += 1
             if rejected is not None:
-                rejected.append([path, r.get("date", "")] + [r.get(k, "") for k in ("open", "high", "low", "close", "volume")] + [why])
+                rejected.append([path, r.get("date") or ""] + [r.get(k, "") for k in ("open", "high", "low", "close", "volume")] + [why])
             continue
         c = float(r["close"])
         if prev and prev > 0 and abs(c / prev - 1) > 0.20:
             big += 1
         prev = c
+    if not dates:
+        return dict(rows=len(rows), dmin="", dmax="", dup=dup, unsorted=unsorted, bad=bad, big=big, coverage="", cov=1.0, note="")
     span_days = weekdays_between(min(dates), max(dates))
     coverage = len(rows) / span_days if span_days else 0.0
     return dict(rows=len(rows), dmin=min(dates), dmax=max(dates), dup=dup,
@@ -127,19 +137,33 @@ def cross_check(upstox_dir, kite_dir):
     return out
 
 
+def price_files(folder):
+    return [f for f in sorted(glob.glob(f"{folder}/*.csv") + glob.glob(f"{folder}/*.csv.gz"))
+            if "_failures" not in f and "_rejected" not in f]
+
+
+def behind(raw, cleaned):
+    """Where the cleaned copy and the raw folder part: a file only one of them has, or
+    one fetched again since. Nothing to compare when the raw files were moved away."""
+    a, b = ({os.path.basename(f): os.path.getmtime(f) for f in price_files(d)} for d in (raw, cleaned))
+    return sorted(n for n in {*a, *b} if n not in a or n not in b or b[n] < a[n]) if a else []
+
+
 def main():
     raw = os.getenv("FETCH_OUT", "data/ohlcv_upstox").rstrip("/")
-    cleaned = sorted(glob.glob(f"{raw}_clean_*"))          # what clean_intake.py wrote, newest last
+    cleaned = sorted(d for d in glob.glob(f"{raw}_clean_*") if not d.endswith("_unfinished"))      # what clean_intake.py wrote, newest last
     upstox_dir = cleaned[-1] if cleaned else raw
     print(f"Reading {upstox_dir}")
+    stale = behind(raw, upstox_dir) if cleaned else []
+    if stale:
+        print(f"HARD GATE FAILED: {len(stale)} file(s) differ between {raw} and the cleaned copy "
+              f"({', '.join(stale[:5])}). Run python clean_intake.py first.")
+        sys.exit(1)
     rejected = []
     rep = [["file", "rows", "date_min", "date_max", "dup_dates", "unsorted",
             "ohlc_invalid", "ret_gt20_days", "coverage", "sha256_16"]]
     hard_fail = 0
-    files = sorted(glob.glob(f"{upstox_dir}/*.csv") +
-                   glob.glob(f"{upstox_dir}/*.csv.gz"))
-    files = [f for f in files
-             if "_failures" not in f and "_rejected" not in f]
+    files = price_files(upstox_dir)
     low_cov = 0
     for p in files:
         a = audit_file(p, rejected)

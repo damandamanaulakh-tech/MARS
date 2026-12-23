@@ -48,16 +48,25 @@ def _period(text: str) -> tuple:
     return date(int(m[4]), month, int(m[2])), date(int(m[4]), month, int(m[3]))
 
 
-def parse(text: str) -> dict | None:
+def _as_on(text: str) -> date:
+    """"AUC as on December 15, 2026" -> that day."""
+    return datetime.strptime(text.removeprefix("AUC as on "), "%B %d, %Y").date()
+
+
+def parse(text: str, today: date | None = None) -> dict | None:
     """{day, start, sectors: {name: [net bought, held at the end]}, before: {name:
     net bought the fortnight before}}, crore rupees of shares; None for a table that
-    is not the one expected (its heads, its width, or its own total)."""
+    is not the one expected (its heads, its width, or its own total). The heads are typed
+    by hand and name the period twice: both must agree, and it must be over by `today`."""
     try:
         rows = _rows(text)
         heads = [c for c in rows[0] if c]
         if len(heads) != 4 or not heads[0].startswith("AUC") or not heads[3].startswith("AUC"):
             return None
-        (_a, _b), (start, end) = _period(heads[1]), _period(heads[2])
+        (_a, before), (start, end) = _period(heads[1]), _period(heads[2])
+        if (_as_on(heads[0]), _as_on(heads[3])) != (before, end) or before != start - timedelta(days=1) or end > (today or date.today()):
+            log.warning("NSDL's sector table names its days %s", heads)
+            return None
         body = [r for r in rows if len(r) == 98]
         head, body = body[0], body[1:]
         # eight blocks of twelve: the four heads, each in rupees and then in dollars
