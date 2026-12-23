@@ -47,8 +47,10 @@ def book(monkeypatch):
     monkeypatch.setattr(ca, "store_rows", lambda syms: [])
     monkeypatch.setattr(ca, "window_rows", lambda sym, today=None: [])
     ca.set_from_history("", {})
+    job._ANSWERED.clear()
     yield p
     ca.set_from_history("", {})
+    job._ANSWERED.clear()
     p.positions, p.decision_journal[:] = held, lines
 
 
@@ -65,7 +67,7 @@ def test_a_divided_history_is_found_kept_for_today_and_named_once(book):
     up = Upstox({"BOSCHLTD.NS": 20.0})
     before = len(_seen(book))
     assert job.run("08:57", AT, up) == {"BOSCHLTD": 20.0} == ca.from_history(TODAY)
-    assert [a[0] for a in up.asked] == ["BOSCHLTD.NS", "TCS.NS"] and up.asked[0][1:] == ("2026-12-18", TODAY, job.TIMEOUT_S)
+    assert sorted(a[0] for a in up.asked) == ["BOSCHLTD.NS", "TCS.NS"] and up.asked[0][1:] == ("2026-12-18", TODAY, job.TIMEOUT_S)
     assert job.run("09:06", AT.replace(hour=9, minute=6), up) == {"BOSCHLTD": 20.0}
     line = _seen(book)[before:]
     assert len(line) == 1 and line[0]["ratio"] == 20.0 and line[0]["marks"] == MARKS and line[0]["upstox"]["2026-12-22"] == 2050.0
@@ -81,22 +83,54 @@ def test_a_stock_that_does_not_answer_keeps_what_was_read_and_one_that_answers_d
     assert job.run("09:06", AT, Upstox({"BOSCHLTD.NS": None})) == {}
 
 
-@pytest.mark.parametrize("subject,found", [
-    ("Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 2/- Per Share", False), ("Bonus 3:1", False), ("Demerger", False),
-    ("Scheme Of Arrangement", False), ("Rights 1:5 @ Premium Rs 100/-", False), ("Dividend - Rs 5 Per Share", True)])
-@pytest.mark.parametrize("where", ["store", "window", "memory"])
-def test_an_announcement_on_record_is_left_to_the_announcement(book, monkeypatch, where, subject, found):
-    _hold(book, _pos("BOSCHLTD.NS"))
-    row = {"symbol": "BOSCHLTD", "exDate": "23-Dec-2026", "subject": subject}
+def _row(monkeypatch, where, row):
     if where == "store":
         monkeypatch.setattr(ca, "store_rows", lambda syms: [row] if syms == ["BOSCHLTD"] else [])
     elif where == "window":
         monkeypatch.setattr(ca, "window_rows", lambda sym, today=None: [row] if sym == "BOSCHLTD" else [])
     else:
         monkeypatch.setattr(ca, "remembered_rows", lambda sym: [row] if sym == "BOSCHLTD" else [])
+
+
+@pytest.mark.parametrize("subject,found", [
+    ("Demerger", False), ("Scheme Of Arrangement", False), ("Rights 1:5 @ Premium Rs 100/-", False),
+    ("Special Dividend - Rs 20000 Per Share", False), ("Dividend - Rs 1300 Per Share", False), ("Dividend - Rs 5 Per Share", True)])
+@pytest.mark.parametrize("where", ["store", "window", "memory"])
+def test_where_something_else_moves_the_price_nothing_is_read(book, monkeypatch, where, subject, found):
+    _hold(book, _pos("BOSCHLTD.NS"))
+    row = {"symbol": "BOSCHLTD", "exDate": "23-Dec-2026", "subject": subject}
+    _row(monkeypatch, where, row)
     assert bool(job.run("08:57", AT, Upstox({"BOSCHLTD.NS": 20.0}))) is found
     row["exDate"] = "23-Oct-2026"                                      # one of two months ago says nothing about today
     assert job.run("08:57", AT, Upstox({"BOSCHLTD.NS": 20.0})) == {"BOSCHLTD": 20.0}
+
+
+SPLIT = "Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 2/- Per Share"
+
+
+@pytest.mark.parametrize("where", ["store", "window", "memory"])
+def test_beside_an_announced_ratio_upstoxs_own_is_kept_and_named_where_they_differ(book, monkeypatch, where):
+    _hold(book, _pos("BOSCHLTD.NS"))
+    row = {"symbol": "BOSCHLTD", "exDate": "23-Dec-2026", "subject": SPLIT}
+    _row(monkeypatch, where, row)
+    before = len(_seen(book))
+    assert job.run("08:57", AT, Upstox({"BOSCHLTD.NS": 5.0})) == {"BOSCHLTD": 5.0} and len(_seen(book)) == before
+    assert job.run("08:57", AT, Upstox({})) == {"BOSCHLTD": 1.0} and len(_seen(book)) == before      # Upstox has divided nothing
+    ca.set_from_history("", {})
+    assert job.run("08:57", AT, Upstox({"BOSCHLTD.NS": 20.0})) == {"BOSCHLTD": 20.0}
+    line = _seen(book)[-1]
+    assert line["announced"][0] == 5.0 and "the announced ratio is 5" in line["why"] and "divided by 20" in line["why"]
+    row["exDate"] = "24-Dec-2026"                                      # tomorrow's split: nothing is read today
+    assert job.run("08:57", AT, Upstox({"BOSCHLTD.NS": 5.0})) == {}
+
+
+def test_an_open_action_keeps_its_ratio_after_nses_row_has_left_the_window(book):
+    pos = _pos("BOSCHLTD.NS")
+    pos.ca_pending = {"BOSCHLTD|2026-12-04": {"state": "waiting", "ratio": 1.5, "ex_date": "2026-12-04", "beyond": True}}
+    _hold(book, pos)
+    assert job.run("08:57", AT, Upstox({})) == {"BOSCHLTD": 1.0}
+    pos.ca_pending["BOSCHLTD|2026-12-04"]["state"] = "applied"
+    assert job.run("08:57", AT, Upstox({})) == {}
 
 
 def test_one_day_alone_counts_only_beside_the_buy_price(book):
@@ -105,12 +139,86 @@ def test_one_day_alone_counts_only_beside_the_buy_price(book):
     assert job.run("08:57", AT, Upstox({"BOSCHLTD.NS": 20.0, "TCS.NS": 2.0})) == {"BOSCHLTD": 20.0}
 
 
-def test_it_asks_nothing_on_a_holiday_or_after_the_close_and_stops_in_time(book, monkeypatch):
+def test_it_asks_nothing_on_a_holiday_or_after_the_close(book):
     _hold(book, _pos("BOSCHLTD.NS"), _pos("TCS.NS"))
     up = Upstox({"BOSCHLTD.NS": 20.0})
-    assert job.run("start-up", datetime(2026, 12, 25, 9, 0), up) == {} == job.run("start-up", AT.replace(hour=15, minute=30), up) and not up.asked
-    monkeypatch.setattr(job, "BUDGET_S", -1.0)
-    assert job.run("08:57", AT, up) == {} and not up.asked
+    assert job.run("x", datetime(2026, 12, 25, 9, 0), up) == {} == job.run("x", AT.replace(hour=15, minute=30), up) and not up.asked
+
+
+def _unread(book):
+    return [e for e in book.decision_journal if e.get("action") == "CORPORATE_ACTION_PRICES_UNREAD"]
+
+
+def test_the_stocks_not_reached_come_first_next_time_and_are_named_once(book, monkeypatch):
+    monkeypatch.setattr(job, "AT_ONCE", 1)
+    names = [f"S{i}.NS" for i in range(6)]
+    _hold(book, *[_pos(t) for t in names])
+    clock = [0.0]
+    monkeypatch.setattr(job.time, "monotonic", lambda: clock[0])
+
+    class Slow(Upstox):
+        def ask_daily_candles(self, *a, **kw):
+            clock[0] += 40.0
+            return super().ask_daily_candles(*a, **kw)
+
+    before, up = len(_unread(book)), Slow({"S5.NS": 20.0})
+    assert job.run("08:57", AT, up) == {} and [a[0] for a in up.asked] == names[:3] and len(_unread(book)) == before
+    up.asked.clear()
+    assert job.run("09:06", AT.replace(hour=9, minute=6), up) == {"S5": 20.0} and [a[0] for a in up.asked] == names[3:]
+    assert job._ANSWERED["left"] == [] and len(_unread(book)) == before
+    bad = Upstox({t: "refused" for t in names[:2]})
+    job._ANSWERED.clear()
+    job.run("09:06", AT, bad)
+    job.run("09:06", AT, bad)
+    assert len(_unread(book)) == before + 1 and _unread(book)[-1]["tickers"] == names[:2] and _unread(book)[-1]["count"] == 2
+
+
+def test_a_ratio_is_there_as_soon_as_its_stock_has_answered(book, monkeypatch):
+    monkeypatch.setattr(job, "AT_ONCE", 1)
+    _hold(book, _pos("BOSCHLTD.NS"), _pos("TCS.NS"))
+    seen = []
+
+    class Watch(Upstox):
+        def ask_daily_candles(self, key, *a, **kw):
+            import time
+            if key == "TCS.NS":
+                for _ in range(100):
+                    if ca.from_history(TODAY):
+                        break
+                    time.sleep(0.01)
+                seen.append(dict(ca.from_history(TODAY)))
+            return super().ask_daily_candles(key, *a, **kw)
+
+    job.run("x", AT, Watch({"BOSCHLTD.NS": 20.0}))
+    assert seen == [{"BOSCHLTD": 20.0}]
+
+
+def test_the_first_exit_check_after_a_restart_reads_first_and_later_ones_only_the_unread(book):
+    _hold(book, _pos("BOSCHLTD.NS"), _pos("TCS.NS"))
+    at = datetime(2026, 12, 23, 10, 0)
+    up = Upstox({"BOSCHLTD.NS": 20.0, "TCS.NS": "refused"})
+    job.first_of_day("session", at, up)
+    assert ca.from_history(TODAY) == {"BOSCHLTD": 20.0} and len(up.asked) == 2
+    job.first_of_day("session", at.replace(minute=9), up)
+    assert len(up.asked) == 2                                          # not within ten minutes
+    job.first_of_day("session", at.replace(minute=30), up)
+    assert [a[0] for a in up.asked[2:]] == ["TCS.NS"]
+    up.divide["TCS.NS"] = 1.0
+    job.first_of_day("session", at.replace(minute=45), up)
+    job.first_of_day("session", at.replace(hour=11), up)
+    assert len(up.asked) == 4 and ca.from_history(TODAY) == {"BOSCHLTD": 20.0}                   # all read: nothing more is asked
+    job.first_of_day("session", at.replace(day=24), up)
+    assert len(up.asked) == 6                                          # a new day
+
+
+def test_a_reading_from_before_upstox_divides_is_taken_again(book):
+    _hold(book, _pos("BOSCHLTD.NS"))
+    job.first_of_day("catchup", AT.replace(hour=6), Upstox({}))
+    up = Upstox({"BOSCHLTD.NS": 20.0})
+    job.first_of_day("catchup", AT.replace(hour=7), up)
+    assert not up.asked
+    job.first_of_day("09:20", AT.replace(hour=9, minute=20), up)
+    assert ca.from_history(TODAY) == {"BOSCHLTD": 20.0}
 
 
 def test_a_fault_never_reaches_the_scheduler(book, monkeypatch):
@@ -121,8 +229,35 @@ def test_a_fault_never_reaches_the_scheduler(book, monkeypatch):
     assert job.run("08:57", AT) == {}
 
 
-def test_it_is_scheduled_twice_before_the_open_and_after_a_restart():
+def test_it_is_scheduled_twice_before_the_open():
     import inspect
     from web import scheduler
     src = inspect.getsource(scheduler.start_if_enabled)
-    assert "((8, 57), (9, 6))" in src and 'id="split_prices_startup"' in src and "split_from_upstox" in src
+    assert "((8, 57), (9, 6))" in src and "split_from_upstox" in src
+
+
+@pytest.mark.parametrize("name", ["apply_corporate_actions_job", "ask_nse_before_exit_check"])
+def test_every_exit_check_asks_first(book, monkeypatch, name):
+    from web import scheduler
+    _hold(book, _pos("BOSCHLTD.NS"))
+    monkeypatch.setenv("SB_CA_FETCH_ON_APPLY", "1")
+    monkeypatch.setattr(scheduler, "_CA_FETCH_DAY", scheduler._ist_today_iso())
+    monkeypatch.setattr(scheduler, "_ca_window_ask", lambda *a, **k: None)
+    said, order = [], []
+    monkeypatch.setattr(job, "first_of_day", lambda where: (said.append(where), order.append("read")))
+    monkeypatch.setattr(type(state.engine()), "apply_corporate_actions", lambda self, **kw: order.append("apply") or [])
+    getattr(scheduler, name)("session")
+    assert said == ["session"] and order[0] == "read"
+
+
+# ------------------------------------------------------------ the screens --
+def test_the_positions_page_and_a_refused_sale_say_what_is_known(book):
+    from web.routes import positions as rp
+    pos = _pos("BOSCHLTD.NS")
+    rec = {"state": "waiting", "beyond": True, "ratio": 5.0, "ex_date": TODAY, "subject": "Split", "last": {"quote": 2045.0, "ref_price": 41000.0, "ref_day": "2026-12-22"}}
+    pos.ca_pending = {"BOSCHLTD|2026-12-23": rec, "BOSCHLTD|2026-12-21": {"state": "duplicate_closed", "ratio": 20.0, "ex_date": "2026-12-21", "covered": True}}
+    assert [r["state"] for r in rp._ca_check_rows(pos)] == ["beyond"] and rp._split_waiting(pos) == "split_beyond"
+    rec["beyond"] = False
+    assert [r["state"] for r in rp._ca_check_rows(pos)] == ["waiting"] and rp._split_waiting(pos) == "split_waiting"
+    html = (__import__("pathlib").Path(rp.__file__).parents[1] / "templates" / "positions.html").read_text()
+    assert "c.state == 'beyond'" in html and "error == 'split_beyond'" in html and 'data-split-beyond="1"' in html

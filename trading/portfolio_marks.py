@@ -73,9 +73,12 @@ def collect(portfolio, quotes, history, fallback, now):
         # day it was confirmed) is never remembered - it would mark the
         # unadjusted quantity at the new price and could trip the kill
         # switch. The last observed mark is carried instead.
-        from .corporate_actions import price_conflict, unresolved, _ist_date
-        open_action = unresolved(pos)
-        if quote is not None and price_conflict(pos, quote, _ist_date(now).isoformat()):
+        from .corporate_actions import price_conflict, split_in_history, unresolved, _ist_date
+        today = _ist_date(now).isoformat()
+        # ... nor a stored close while Upstox's divided history shows a split not
+        # applied yet (row S7 part 2): that close is divided too
+        open_action = unresolved(pos) or bool(split_in_history(pos, today))
+        if quote is not None and price_conflict(pos, quote, today):
             quote = None
         if quote is not None:
             remember(pos, quote, "quote_response", now)

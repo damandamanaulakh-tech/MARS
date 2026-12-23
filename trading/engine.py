@@ -6285,6 +6285,11 @@ class TradingEngine:
                             key = _ca.ca_key(ca)
                             if key in (pos.ca_applied or []):
                                 continue            # belt and braces: never twice
+                            closed = (getattr(pos, "ca_pending", None) or {}).get(key) or {}
+                            if closed.get("covered") or (closed.get("beyond") and closed.get("state") == "expired"):
+                                continue            # row S7 part 2: a part of one applied, or settled as a real fall
+                            if quote is not None:   # row S7 part 2: only part of it on record
+                                ca = _ca.whole_action(pos, ca, today_iso, quote["price"])
                             if self.portfolio.positions.get(ticker) is not pos:
                                 break               # sold by another check meanwhile
                             if not _ca.leaves_whole_share(pos, ca):
@@ -6464,7 +6469,10 @@ class TradingEngine:
                             break
                     # a split / bonus on the same ex-date: settled first
                     ratio, wait = 1.0, False
-                    for ca in share_acts.get(sym) or []:
+                    whole = _ca.covered_by_history(pos, ex)     # row S7 part 2: read from Upstox, all of the day's actions in one
+                    if whole:
+                        ratio = float(whole["ratio"])
+                    for ca in [] if whole else share_acts.get(sym) or []:
                         if ca.get("ex_date") != ex or not ca.get("ratio"):
                             continue
                         if not all(k in _ca.APPLIED_KINDS for k in str(ca.get("kind") or "").split("+")):
@@ -6587,7 +6595,7 @@ class TradingEngine:
         rec = dict(pend.get(key) or {})
         state = rec.get("state")
         base = {"ratio": ratio, "ex_date": ca["ex_date"], "subject": ca["subject"],
-                "kind": ca.get("kind", ""), "symbol": ca.get("symbol", key.split("|")[0])}
+                "kind": ca.get("kind", ""), "symbol": ca.get("symbol", key.split("|")[0]), "beyond": False}
         ref = _ca.reference_mark(pos, ca, today_iso)
         # its 5th session or later: the end of its window has come (and
         # 'late' once the window is behind it)
@@ -6651,10 +6659,12 @@ class TradingEngine:
             judged = how == "expired"
             store(state=how, closed_at=now.isoformat(), **({"last": info} if info else {}))
             if judged:
+                said = ("two sessions on, Upstox has divided no past price of this stock: not carried out, never "
+                        "applied, and its price is used again (row S7)" if base["beyond"] else
+                        "the price kept trading on the old basis through its 5 sessions: not carried out, never "
+                        "applied (row S20)")
                 journal("CORPORATE_ACTION_NOT_CARRIED_OUT",
-                        f"{pos.ticker}: {ca['subject']} ex {ca['ex_date']} - the price kept trading on "
-                        f"the old basis through its 5 sessions: not carried out, never applied "
-                        f"(row S20).", last=info or rec.get("last"))
+                        f"{pos.ticker}: {ca['subject']} ex {ca['ex_date']} - {said}.", last=info or rec.get("last"))
             else:
                 journal("CORPORATE_ACTION_DUPLICATE_CLOSED",
                         f"{pos.ticker}: {ca['subject']} ex {ca['ex_date']} - the same ratio was "
@@ -6666,7 +6676,7 @@ class TradingEngine:
         def fallback(status, **info):
             if not open_ok:
                 return "wait", {}
-            if state == "unconfirmed" or rec.get("beyond"):
+            if state == "unconfirmed" or (rec.get("beyond") and quote is None):
                 # the price already read 'not moved' (or moved by much more than the
                 # ratio, row S7 part 2): the company ratio does not overrule it
                 # (review of 15 Dec); only a price that moves by the ratio does
@@ -6677,6 +6687,34 @@ class TradingEngine:
 
         info = ({"ref_price": ref[1], "ref_day": ref[0],
                  "sessions": _ca.sessions_between(ref[0], today_iso)} if ref else {})
+        q = quote["price"] if quote is not None and ref is not None and not _ca.no_trade_since(quote["price"], ref[1]) else None
+        shown = _ca.from_history(today_iso).get(_ca.bare(pos.ticker))
+        if (q is not None and not (shown and _ca.same_ratio(shown, ratio))
+                and (_ca.beyond(ratio, ref[1], q) or (_ca.decisive(ratio) and _ca.basis_verdict(ratio, ref[1], q) == "moved"
+                                                       and not _ca.near_new_basis(ratio, ref[1], q)))):
+            # row S7 part 2: moved, but not to where the announced ratio puts it (a split
+            # and a bonus on one day with one of them on record, or a wrong ratio).
+            # Restating by it would sell at a fraction of the value: its prices stay
+            # unused until NSE's list, or Upstox's history (read every morning), gives
+            # the ratio that fits
+            if not open_ok:
+                return "wait", {}
+            info.update(quote=q, quote_source=quote["source"], quote_at=quote["received_at"], x=round(q / ref[1], 6))
+            if shown == 1 and _ca.sessions_between(ca["ex_date"], today_iso) >= 2:
+                # two sessions on Upstox has divided nothing: no split, a real fall
+                base["beyond"] = True
+                return close("expired", **info)
+            fields = {"state": state if state in _ca.UNRESOLVED else "waiting", "beyond": True, "last": info,
+                      "since": rec.get("since") or now.isoformat()}
+            if rec.get("journaled_day") != today_iso:
+                fields["journaled_day"] = today_iso
+                journal("CORPORATE_ACTION_UNCONFIRMED",
+                        f"{pos.ticker}: {ca['subject']} ex {ca['ex_date']} (ratio {ratio:g}) is NOT applied: the "
+                        f"price went from {ref[1]:,.2f} ({ref[0]}) to {q:,.2f}, which the announced ratio does not "
+                        f"explain. Its prices are not used and nothing is sold until NSE's list or "
+                        f"Upstox's price history (read at 08:57) gives the ratio that fits (row S7).", **info)
+            store(**fields)
+            return "hold", {"_changed": True}
         if not _ca.decisive(ratio):
             return fallback("not_decisive", **info)
         if ref is None:
@@ -6703,24 +6741,6 @@ class TradingEngine:
         verdict = _ca.basis_verdict(ratio, ref_px, quote["price"])
         info.update(quote=quote["price"], quote_source=quote["source"],
                     quote_at=quote["received_at"], x=round(quote["price"] / ref_px, 6))
-        if verdict == "moved" and not _ca.near_new_basis(ratio, ref_px, quote["price"], info["sessions"]):
-            # row S7 part 2: moved, but by much more than the announced ratio (a split
-            # and a bonus on one day with one of them on record, or a wrong ratio).
-            # Restating by it would sell at a fraction of the value: its prices stay
-            # unused until NSE's list has the whole action, or a person settles it
-            if not open_ok:
-                return "wait", {}
-            fields = {"state": state if state in _ca.UNRESOLVED else "waiting", "beyond": True, "last": info,
-                      "since": rec.get("since") or now.isoformat()}
-            if rec.get("journaled_day") != today_iso:
-                fields["journaled_day"] = today_iso
-                journal("CORPORATE_ACTION_UNCONFIRMED",
-                        f"{pos.ticker}: {ca['subject']} ex {ca['ex_date']} (ratio {ratio:g}) is NOT applied: the "
-                        f"price {quote['price']:,.2f} moved by about {ref_px / quote['price']:.3g} from {ref_px:,.2f} "
-                        f"on {ref_day}, much more than the announced ratio. Its prices are not used and nothing is "
-                        f"sold until the announcement on record fits; check the holding by hand (row S7).", **info)
-            store(**fields)
-            return "hold", {"_changed": True}
         if verdict == "moved":
             out = {"status": "confirmed", **info,
                    "quote_mark": {"price": quote["price"], "received_at": quote["received_at"]}}
@@ -6807,10 +6827,19 @@ class TradingEngine:
             pend[_ca.ca_key(ca)] = {**(rec or {}), "ratio": float(ca["ratio"]),
                                      "ex_date": ca["ex_date"], "subject": ca["subject"],
                                      "kind": ca.get("kind", ""),
-                                     "state": "applied", "check": check.get("status"),
+                                     "state": "applied", "beyond": False, "check": check.get("status"),
                                      "applied_day": _ca._ist_date(now).isoformat(),
                                      "ref_price": ref_price, "ref_day": ref_day,
                                      "old_marks": old_marks}
+            if ca.get("source") == "upstox_history":
+                # row S7 part 2: this ratio holds every share action since the old price; a
+                # row NSE sends later for one of those days is a part of it, never a second one
+                pend[_ca.ca_key(ca)]["source"] = "upstox_history"
+                for d in _ca.recent_sessions(_ca._ist_date(now), _ca.DUPLICATE_SESSIONS):
+                    k2 = f"{_ca.bare(ticker)}|{d}"
+                    if d > str(ref_day) and k2 not in pend and k2 not in pos.ca_applied:
+                        pend[k2] = {"state": "duplicate_closed", "ratio": float(ca["ratio"]), "ex_date": d,
+                                    "subject": ca["subject"], "duplicate_of": [_ca.ca_key(ca)], "covered": True}
             pos.ca_pending = pend
             # the position IS restated and stamped now: the cash credit and the
             # journal line below must follow whatever the evidence record does
