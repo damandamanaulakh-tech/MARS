@@ -64,6 +64,58 @@
   Reports with 0 rows are still downloadable — they contain just the header row so format stays consistent.
 </div>
 
+<div class="bg-white border border-line mt-8" id="stored-data"><!-- stored_data_marker -->
+  <div class="px-4 lg:px-6 py-3 border-b border-line flex flex-wrap items-baseline justify-between gap-2">
+    <div class="text-xs tracking-widest text-ink-faint uppercase">Stored data: size, growth and a keep-rule{% if stored.as_of %} (read {{ stored.as_of }}){% endif %}</div>
+    <div class="text-xs text-ink-faint">The rules are proposals. Nothing is removed until you approve a rule.</div>
+  </div>
+  {% if generated == 'restore_started' %}<div class="px-4 lg:px-6 py-3 text-sm bg-emerald-50 text-emerald-900 border-b border-line">The restore test has started. It takes about a minute; reload this page for the result.</div>
+  {% elif generated == 'restore_wait' %}<div class="px-4 lg:px-6 py-3 text-sm bg-amber-50 text-amber-900 border-b border-line">The restore test waits until 15:45 on a trading day, so it cannot slow a stop check or the morning scan.</div>{% endif %}
+  {% if stored.error %}
+  <div class="px-4 lg:px-6 py-6 text-sm text-ink-faint">{{ stored.error }}</div>
+  {% else %}
+  <div class="px-4 lg:px-6 py-4 border-b border-line flex flex-wrap items-center justify-between gap-3 text-sm">
+    {% set last = stored.drill.last %}
+    <div data-restore-test="{{ 'none' if not last else 'ok' if last.ok else 'failed' }}">
+      {% if not last %}No restore test has run yet. It runs by itself once a month at 21:40.
+      {% elif last.ok %}<strong class="text-emerald-800">Restore test passed</strong> on {{ last.at | ist }}: {% for c in last.collections %}{{ c.name | replace('_', ' ') }} {{ '{:,}'.format(c.records) }}{% if c.part != 'all of it' %} ({{ c.part if c.part == 'no full day yet' else 'the day ' ~ c.part }}){% endif %}{{ ', ' if not loop.last }}{% endfor %} records written to a file, loaded into a separate database and compared: all the same.
+      {% else %}<strong class="text-red-800">Restore test failed</strong> on {{ last.at | ist }}: {{ last.error or 'some records did not come back the same' }}. Your data was not touched.{% if stored.drill.last_ok %} Last pass: {{ stored.drill.last_ok | ist }}.{% endif %}{% endif %}
+    </div>
+    {% if user and user.role == 'owner' %}
+    <form action="/reports/restore-test" method="post"><button class="px-3 py-2 border border-line text-xs font-semibold tracking-widest uppercase hover:bg-ink/[0.03] whitespace-nowrap">Run the restore test</button></form>
+    {% endif %}
+  </div>
+  {% if stored.rows %}
+  <div class="overflow-x-auto">
+  <table class="w-full text-sm">
+    <thead class="text-[10px] tracking-widest text-ink-faint uppercase border-b border-line">
+      <tr>
+        <th class="text-left px-3 lg:px-6 py-3">What</th>
+        <th class="text-right px-3 py-3 whitespace-nowrap">Size now</th>
+        <th class="text-right px-3 py-3 whitespace-nowrap">Grows a day</th>
+        <th class="text-right px-3 py-3 whitespace-nowrap">In a year</th>
+        <th class="text-left px-3 lg:px-6 py-3">Proposed rule</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in stored.rows %}
+      <tr class="border-b border-line last:border-0 align-top" data-stored="{{ r.name }}">
+        <td class="px-3 lg:px-6 py-3 min-w-[12rem]">{{ r.what }}<div class="text-xs text-ink-faint">{{ '{:,}'.format(r.records) }} records</div></td>
+        <td class="px-3 py-3 text-right tabular-nums whitespace-nowrap">{{ '{:,.1f}'.format(r.mb) }} MB</td>
+        <td class="px-3 py-3 text-right tabular-nums whitespace-nowrap">{% if r.mb_day is none %}<span class="text-ink-faint" title="Needs readings of two days">not known yet</span>{% else %}{{ ('{:,.1f}' if r.mb_day | abs >= 1 else '{:,.2f}').format(r.mb_day) }} MB<div class="text-xs text-ink-faint">since {{ r.since }}</div>{% endif %}</td>
+        <td class="px-3 py-3 text-right tabular-nums whitespace-nowrap">{% if r.year_mb is none %}—{% else %}{{ '{:,}'.format(r.year_mb) }} MB{% endif %}</td>
+        <td class="px-3 lg:px-6 py-3 min-w-[16rem]">{{ r.rule | capitalize }}<div class="text-xs text-ink-faint">{{ r.why }}</div></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <div class="px-4 lg:px-6 py-6 text-sm text-ink-faint">The first size reading is taken at 21:40 tonight.</div>
+  {% endif %}
+  {% endif %}
+</div>
+
 <div class="bg-white border border-line mt-8" id="watchlist"><!-- watchlist_captures_marker -->
   <div class="px-4 lg:px-6 py-3 border-b border-line flex flex-wrap items-baseline justify-between gap-2">
     <div class="text-xs tracking-widest text-ink-faint uppercase">Watchlist captures (newest first, last {{ watchlist | length }})</div>

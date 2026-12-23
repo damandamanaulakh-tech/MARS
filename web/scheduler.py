@@ -179,6 +179,9 @@ def start_if_enabled() -> None:
                        id="ca_window_0855")
         _SCHED.add_job(_ca_window_tick, "cron", day_of_week="mon-fri", hour=9, minute="0,5,10",
                        id="ca_window_0900")
+        # row D11: one size reading a day; the restore test when a month old
+        from .storage_care import evening_job as _storage_evening
+        _SCHED.add_job(_storage_evening, "cron", hour=21, minute=40, id="storage_care", max_instances=1)
         # row D27: NSE's end-of-day file for the stocks the morning top-up does
         # not cover; 21:10 is for an evening the file was late
         for _nh, _nm in ((19, 40), (21, 10)):

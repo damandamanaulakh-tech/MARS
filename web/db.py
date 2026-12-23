@@ -221,23 +221,25 @@ def storage_stats(top: int = 12) -> Optional[dict]:
     if not _CONNECTED or _DB is None:
         return None
     try:
+        # bytes, divided here: with a scale the server cuts every figure to
+        # whole MB, and a small collection's growth cannot be read (row D11)
         scale = 1024 * 1024
-        d = _DB.command("dbStats", scale=scale)
+        d = _DB.command("dbStats")
         out = {
-            "data_mb": round(float(d.get("dataSize", 0)), 1),
-            "index_mb": round(float(d.get("indexSize", 0)), 1),
-            "storage_mb": round(float(d.get("storageSize", 0)), 1),
+            "data_mb": round(float(d.get("dataSize", 0)) / scale, 1),
+            "index_mb": round(float(d.get("indexSize", 0)) / scale, 1),
+            "storage_mb": round(float(d.get("storageSize", 0)) / scale, 1),
             "objects": int(d.get("objects", 0)),
             "collections": [],
         }
         rows = []
         for name in _DB.list_collection_names():
             try:
-                c = _DB.command("collStats", name, scale=scale)
+                c = _DB.command("collStats", name)
                 rows.append({
                     "name": name,
-                    "data_mb": round(float(c.get("size", 0)), 1),
-                    "index_mb": round(float(c.get("totalIndexSize", 0)), 1),
+                    "data_mb": round(float(c.get("size", 0)) / scale, 3),
+                    "index_mb": round(float(c.get("totalIndexSize", 0)) / scale, 3),
                     "count": int(c.get("count", 0)),
                 })
             except Exception:
