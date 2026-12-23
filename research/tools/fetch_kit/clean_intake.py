@@ -19,11 +19,12 @@ a conflict was settled by the NEXT day's price, which nobody knew on the day.
 import csv
 import datetime as dt
 import gzip
+import json
 import os
 import shutil
 import sys
 
-from verify_intake import number, price_files, row_fault
+from verify_intake import RAW_LIST, number, price_files, row_fault, sha16
 
 HEAD = ["run", "file", "date", "open", "high", "low", "close", "volume", "reason"]
 
@@ -83,8 +84,9 @@ def main(today=None):
     if os.path.exists(log):
         with open(log, newline="") as f:
             seen = {tuple(r[1:]) for r in csv.reader(f)}
-    fresh, echoes, conflicts, left_out = [], 0, 0, 0
+    fresh, echoes, conflicts, left_out, read = [], 0, 0, 0, {}
     for path in files:
+        read[os.path.basename(path)] = sha16(path)
         with _open(path) as f:
             reader = csv.DictReader(f)
             rows, header = list(reader), reader.fieldnames
@@ -99,6 +101,8 @@ def main(today=None):
             if line not in seen:                             # a second look at the same raw file adds nothing twice
                 seen.add(line)
                 fresh.append((today, *line))
+    with open(os.path.join(part, RAW_LIST), "w") as f:
+        json.dump(read, f)
     shutil.rmtree(dst, ignore_errors=True)                   # this script's own output of the same day
     os.rename(part, dst)
     new = not os.path.exists(log)

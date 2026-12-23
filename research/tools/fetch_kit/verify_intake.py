@@ -26,6 +26,7 @@ import datetime as dt
 import glob
 import gzip
 import hashlib
+import json
 import math
 import os
 import sys
@@ -142,11 +143,20 @@ def price_files(folder):
             if "_failures" not in f and "_rejected" not in f]
 
 
+RAW_LIST = "raw_files.json"              # in the cleaned folder: the raw files it was made from, each with its fingerprint
+
+
 def behind(raw, cleaned):
     """Where the cleaned copy and the raw folder part: a file only one of them has, or
-    one fetched again since. Nothing to compare when the raw files were moved away."""
-    a, b = ({os.path.basename(f): os.path.getmtime(f) for f in price_files(d)} for d in (raw, cleaned))
-    return sorted(n for n in {*a, *b} if n not in a or n not in b or b[n] < a[n]) if a else []
+    one whose content is no longer what was cleaned, whatever its date says. Nothing to
+    compare when the raw files were moved away."""
+    now = {os.path.basename(f): sha16(f) for f in price_files(raw)}
+    try:
+        with open(os.path.join(cleaned, RAW_LIST)) as f:
+            then = json.load(f)
+    except (OSError, ValueError):
+        then = {}
+    return sorted(n for n in {*now, *then} if now.get(n) != then.get(n)) if now else []
 
 
 def main():

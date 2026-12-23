@@ -381,12 +381,22 @@ def test_an_empty_or_half_answer_is_asked_again(store):
     store.calls.clear(); st.run("again", AFTER, store.client); assert store.calls == []
 
 
+def test_a_stock_that_first_answers_late_and_half_is_asked_for_its_gap(store):
+    """Nothing at 15:50, half the day at 18:20: the counter is each stock's own."""
+    n = {"A.NS": 0, "B.NS": 75}
+    store.client.get_intraday_frame = lambda key, **k: store.calls.append((key, k.get("from_date"))) or _bars(store.today if not k.get("from_date") else date.fromisoformat(k["from_date"]), 75).iloc[:n[key]]
+    st.run("15:50", AFTER, store.client); n["A.NS"] = 40; st.run("18:20", AFTER, store.client)
+    assert store.heads["2026-12-23"]["counts"] == {"A.NS": 40, "B.NS": 75}
+    n["A.NS"] = 75; store.calls.clear(); st.run("next day", AFTER, store.client)
+    assert {c[0] for c in store.calls} == {"A.NS"} and store.heads["2026-12-23"]["counts"] == {"A.NS": 75, "B.NS": 75}
+
+
 def test_a_whole_day_after_a_half_one_replaces_it(store):
     real, half = lambda key, **k: _bars(date.fromisoformat(k["from_date"]) if k.get("from_date") else store.today, 75), [40]
     store.client.get_intraday_frame = lambda key, **k: real(key, **k).iloc[:half[0]]
     st.run("15:50", AFTER, store.client); half[0] = 75; st.run("18:20", AFTER, store.client)
     h = store.heads["2026-12-23"]
-    assert h["short"] == h["failed"] == [] and h["bars"] == 150 and h["tries"] == 2 and len(store.bars["2026-12-23|A.NS"]["bars"]) == 75
+    assert h["short"] == h["failed"] == [] and h["bars"] == 150 and len(store.bars["2026-12-23|A.NS"]["bars"]) == 75
 
 
 def test_a_refused_save_is_said_and_not_counted(store):

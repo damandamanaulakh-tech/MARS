@@ -103,20 +103,16 @@ def test_raw_cleaned_and_rejected_stay_apart(kit, monkeypatch):
     assert _verdict(v) == 0                                                      # the checker reads the newest cleaned folder
 
 
-def _earlier(folder):
-    """The last cleaning was an hour ago."""
-    for p in folder.glob("*"):
-        os.utime(p, (p.stat().st_mtime - 3600,) * 2)
-
-
 def test_a_new_download_is_not_passed_on_the_old_cleaned_copy(kit, capsys):
     v, c, root = kit
     raw = _put(root, GOOD); c.main("2026-12-15"); assert _verdict(v) == 0
-    raw.write_text(HEAD + GOOD + "2026-12-23,0,0,0,0,5\n"); _earlier(root / "data/ohlcv_upstox_clean_2026-12-15")
+    raw.write_text(HEAD + GOOD + "2026-12-23,0,0,0,0,5\n"); os.utime(raw, (1e9, 1e9))              # copied from another disk with its old date
     assert _verdict(v) == 1 and "clean_intake.py first" in capsys.readouterr().out
     c.main("2026-12-23"); assert _verdict(v) == 0
     extra = _put(root, GOOD, "BBB.csv"); assert _verdict(v) == 1 and "BBB.csv" in capsys.readouterr().out
     extra.unlink(); assert _verdict(v) == 0
+    kept = root / "data/ohlcv_upstox_clean_2026-12-23/raw_files.json"; said = kept.read_text(); kept.unlink()
+    assert _verdict(v) == 1; kept.write_text(said); assert _verdict(v) == 0      # a copy that does not say what it was made from
     raw.unlink(); assert _verdict(v) == 0                                        # the raw files were moved to another disk
     assert "Next: python clean_intake.py" in (KIT / "fetch_upstox_ohlcv.py").read_text()
 

@@ -64,20 +64,22 @@ def day_list(day: date) -> list:
 
 def _wants(head: dict | None) -> list | None:
     """The stocks to ask for: all (None) for a day not kept yet; later those without a
-    bar, and once more those with a gap (a late answer; a halted stock stays short)."""
+    bar, and each one with a gap until it has answered once more (a late answer; a
+    halted stock stays short)."""
     if not head:
         return None
     n = head["counts"]
-    return [t for t in head["names"] if not n.get(t) or (n[t] < _BARS and head["tries"] < 2)]
+    return [t for t in head["names"] if not n.get(t) or (n[t] < _BARS and t not in head["again"])]
 
 
 def keep_day(day: date, today: date, client, names: list, budget_s: float, have: dict | None = None) -> dict:
-    """Fetch and store one session; {day, names, counts, bars, short, failed, tries,
+    """Fetch and store one session; {day, names, counts, bars, short, failed, again,
     stored}. An answer with fewer bars than the one already kept changes nothing."""
     from trading.brokers.upstox_instruments import to_instrument_keys
     from . import db
     until, keys = time.monotonic() + budget_s, to_instrument_keys(names)
     counts, docs, ask = dict((have or {}).get("counts") or {}), [], _wants(have)
+    again = set((have or {}).get("again") or [])
     for t in names if ask is None else ask:
         try:
             if time.monotonic() > until:
@@ -89,12 +91,14 @@ def keep_day(day: date, today: date, client, names: list, budget_s: float, have:
             continue
         if refused:
             log.info("5-minute bars of %s on %s: %d refused", t, day, refused)
+        if counts.get(t):
+            again.add(t)
         if len(bars) > counts.get(t, 0):
             counts[t] = len(bars)
             docs.append({"_id": f"{day}|{t}", "day": day.isoformat(), "ticker": t, "bars": bars})
     head = {"day": day.isoformat(), "names": list(names), "counts": counts, "bars": sum(counts.values()),
             "short": [t for t in names if 0 < counts.get(t, 0) < _BARS], "failed": [t for t in names if not counts.get(t)],
-            "tries": (have or {}).get("tries", 0) + 1, "at": datetime.utcnow().isoformat(timespec="seconds")}
+            "again": sorted(again), "at": datetime.utcnow().isoformat(timespec="seconds")}
     head["stored"] = db.save_intraday_day(head, docs)          # without a bar too: the list of the day is what nobody else keeps
     return head
 
@@ -132,7 +136,7 @@ def _run(now, client) -> dict:
         day = date.fromisoformat(iso)
         names = (held.get(iso) or {}).get("names") or day_list(day)
         got = keep_day(day, today, client, names, until - time.monotonic(), held.get(iso))
-        done.append({k: v for k, v in got.items() if k not in ("names", "counts")})
+        done.append({k: v for k, v in got.items() if k not in ("names", "counts", "again")})
         if got["stored"] < 0 or got["failed"]:
             bad.append(f"{iso}: " + ("the database did not confirm it" if got["stored"] < 0 else
                                      f"no bars for {len(got['failed'])} of {len(names)} stocks"))
