@@ -141,6 +141,16 @@ def set_history_broker(client) -> None:
     _HISTORY_BROKER = client
 
 
+_HISTORY_SAVER = None
+
+
+def set_history_saver(saver) -> None:
+    """Row D29: saver({ticker: Upstox frame}) keeps what a scan had to download.
+    Injected at boot like the reader; must return at once (a scan is waiting)."""
+    global _HISTORY_SAVER
+    _HISTORY_SAVER = saver
+
+
 def set_history_store(reader) -> None:
     """Inject the batch OHLCV-store reader: (tickers, rows) -> {ticker: doc}.
 
@@ -338,6 +348,13 @@ def fetch_daily(tickers: list[str], period: str = "6mo") -> Dict[str, pd.DataFra
                                received_at=pd.Timestamp.now(tz='UTC').isoformat())
         from_upstox = len(up)
         out.update(up)
+        if up and _HISTORY_SAVER is not None and not is_backtest_mode():
+            # row D29: the next pass today reads them from the store. Upstox's
+            # own frames only - Yahoo's closes are adjusted for dividends.
+            try:
+                _HISTORY_SAVER({t: f.copy() for t, f in up.items()})
+            except Exception as e:                             # noqa: BLE001
+                log.warning("downloaded prices not handed to the store: %s", e)
         rest = [t for t in missing if t not in up]
         if rest:
             # Without a time limit: one Yahoo call, exactly as before. Under a

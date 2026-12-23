@@ -14,6 +14,12 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **23 DEC 23:30 IST (read first; supersedes the 21:54 bullet below for "what is live"). MAIN = `e041084` = stock lists (PR #283: D12 D13 D16
+  D28, the 08:50 list survives a restart, delisted stocks take no place in the weekly buy list, option chains holdings first), LIVE 23:30 IST
+  23 Dec** (`/healthz build_commit`, save 23:30:23 IST, write_error None, pending 0; `/healthz universe.list_source` names the list in use).
+  Owner, 23 Dec: "keep shipping, price bars next after stock lists", "ship evening files after price bars once all 12 checks pass". Queue after
+  it: price bars -> NSE evening files -> open interest -> small rows -> more data -> labels, news and filings -> company facts -> S7 part 2 ->
+  A20+A21 (New strategy). **Helper agents hit the WEEKLY limit on 23 Dec 22:10 IST (resets 28 Dec 11:30 IST): review inline until then.**
 - **23 DEC 21:54 IST (read first; supersedes the 20:54 bullet below for "what is live"). MAIN = `fa47f98` = D11 (PR #282: Reports > Stored
   data, a proposed keep-rule per kind of data, a monthly restore test; nothing is deleted), LIVE 21:54 IST 23 Dec** (`/healthz
   build_commit`, save 21:54:08 IST, write_error None, pending 0). Queue after it: stock lists -> price bars -> NSE evening files -> open

@@ -2637,6 +2637,20 @@ def run_market_fii_snapshot(where: str = "manual") -> bool:
         return False
 
 
+def _session_by_index():
+    """is_session(day): the stored index closes say which days traded, up to
+    their newest; past that, and without them, the trading calendar does."""
+    from trading.calendars import is_trading_day
+    from . import db
+    try:
+        days = {str(r.get("date") or "")[:10] for r in db.load_index_rows()}
+        days.discard("")
+    except Exception:                                      # noqa: BLE001
+        days = set()
+    first, last = min(days, default="9"), max(days, default="")
+    return lambda d: d.isoformat() in days if first <= d.isoformat() <= last else is_trading_day(d)
+
+
 def _weekly_fii_refresh() -> None:
     """Node 3 (owner order 2026-08-23): weekly NSDL FPI tail into Mongo.
 
@@ -2666,7 +2680,7 @@ def _weekly_fii_refresh() -> None:
                  "store the rows).")
         return
     try:
-        from trading.signals.fii_nsdl import recent_rows
+        from trading.signals.fii_nsdl import missing_sessions, recent_rows
         rows = recent_rows(months=2)
         if not rows:
             _journal("DATA_REFRESH_FII_FAILED",
@@ -2674,10 +2688,13 @@ def _weekly_fii_refresh() -> None:
                      "flows keep their committed-CSV + live-API sources.")
             return
         n = db.save_fii_rows(rows)
+        gaps = missing_sessions(rows, _session_by_index())
         _journal("DATA_REFRESH_FII",
                  f"Weekly FII refresh: {n} NSDL rows stored "
                  f"({rows[0][0]} → {rows[-1][0]}, settlement basis, "
-                 "trading-dated). The 5-day FII sum stays live.")
+                 "trading-dated). The 5-day FII sum stays live."
+                 + (f" No flow of their own for {', '.join(gaps[:8])}: NSDL published no report on a bank holiday "
+                    "and counts such a day, when it does, with the session before it." if gaps else ""))
         log.info("[fri 16:30] FII refresh: %d rows to %s", n, rows[-1][0])
     except Exception as e:
         log.exception("weekly FII refresh failed: %s", e)
@@ -2859,6 +2876,7 @@ def _sector_index_refresh() -> None:
                 f"{len(dr.SECTOR_INDEX_KEYS)} sectors, to {max(r['date'] for r in rows)}."
                 + (f" No data for: {', '.join(missing)}." if missing else ""))
             log.info("sector refresh: %d rows, %d sectors", n, len(got))
+        _fill_sector_holes(broker, [*stored, *rows])
     except Exception as e:
         log.exception("sector index refresh failed: %s", e)
         _refresh_journal("DATA_REFRESH_SECTOR_FAILED",
@@ -2870,6 +2888,46 @@ def _sector_index_refresh() -> None:
         backfill_sector_history()
     except Exception:
         log.exception("sector history backfill failed")
+
+
+SECTOR_HOLE_DAYS = 45
+_SECTOR_HOLES_TRIED: dict = {}
+
+
+def _fill_sector_holes(broker, rows: list) -> int:
+    """Row D15: a sector index that missed one day keeps that hole for ever,
+    because the refresh asks only for newer days. A day most sectors have and
+    one lacks is asked for again, once a day. The other sectors say which days
+    were sessions, so an unknown holiday is never a hole."""
+    from collections import Counter
+    from datetime import date as _date, timedelta as _td
+
+    from trading import data_refresh as dr
+    from . import db
+    today = _date.today()
+    have: dict = {}
+    for r in rows:
+        if str(r.get("date") or "") >= (today - _td(days=SECTOR_HOLE_DAYS)).isoformat():
+            have.setdefault(r.get("sector"), set()).add(str(r["date"])[:10])
+    votes = Counter(d for days in have.values() for d in days)
+    sessions = {d for d, n in votes.items() if n * 2 > len(have)}
+    holes = {s: sorted(d for d in sessions if min(days) < d < max(days) and d not in days)
+             for s, days in have.items() if s in dr.SECTOR_INDEX_KEYS}
+    holes = {s: d for s, d in holes.items() if d and _SECTOR_HOLES_TRIED.get(s) != (today, tuple(d))}
+    got: list = []
+    for s, days in holes.items():
+        _SECTOR_HOLES_TRIED[s] = (today, tuple(days))
+        got += [r for r in dr.fetch_sector_history(broker, days[0], days[-1], sectors=[s]) if r["date"] in days]
+    if not holes:
+        return 0
+    n = db.save_sector_rows(got) if got else 0
+    filled = {(r["sector"], r["date"]) for r in got} if n else set()
+    left = [f"{s} {d}" for s, days in holes.items() for d in days if (s, d) not in filled]
+    _refresh_journal("DATA_REFRESH_SECTOR_HOLES",
+                     f"Sector indices: {n} missing day(s) filled in."
+                     + (f" Still missing, asked again tomorrow: {', '.join(left[:12])}"
+                        + (f" and {len(left) - 12} more" if len(left) > 12 else "") + "." if left else ""))
+    return n
 
 
 def _sector_dates(rows: list, newest: bool) -> dict:
@@ -5449,8 +5507,8 @@ def _daily_universe_topup(only=None, second_try_follows: bool = False) -> bool:
             "failed": failed + (left if only is not None else []), "no_key": no_key,
             "not_reached": len(left) if only is None else 0})
         stopped = summ.get("stopped") == "time_budget" and left
-        late = bool(got_to and due and got_to < due)
-        if summ.get("failed") or stopped or no_key or late or only is not None:
+        late, bad_bars = bool(got_to and due and got_to < due), summ.get("refused_bars") or {}
+        if summ.get("failed") or stopped or no_key or late or bad_bars or only is not None:
             what = "Daily top-up for the custom universe" if only is None else "Daily top-up, second try of the names that failed"
             why = (f"{what}: {summ.get('ok', 0)} "
                    f"refreshed, {summ.get('skipped_fresh', 0)} already fresh, "
@@ -5459,6 +5517,9 @@ def _daily_universe_topup(only=None, second_try_follows: bool = False) -> bool:
                 why += (f" Not refreshed or not saved: {_topup_names(failed, held_set)}."
                         + (" They are asked once more before the 09:20 scan, for about five minutes at most."
                            if second_try_follows else ""))
+            if bad_bars:
+                why += (f" {sum(map(len, bad_bars.values()))} impossible bar(s) refused, the stored ones kept: "
+                        + ", ".join(f"{str(t).replace('.NS', '')} {b[-1][0]} ({b[-1][1]})" for t, b in list(bad_bars.items())[:10]) + ".")
             if late:
                 why += f" Upstox's prices stop at {got_to}: the day {due} is not there yet."
             if no_key:
@@ -5571,6 +5632,41 @@ def _topup_once_today(where: str) -> None:
                                  doc_id="data_refresh")
             except Exception:
                 log.exception("[%s] could not record the daily top-up", where)
+
+
+def keep_scan_downloads(frames: dict) -> None:
+    """Row D29: a scan had to download these stocks (their morning top-up had
+    failed); store them, merged like a top-up, so the next pass today reads the
+    store. On its own thread: the scan does not wait."""
+    threading.Thread(target=_save_scan_downloads, args=(frames,), daemon=True, name="scan-downloads").start()
+
+
+def _save_scan_downloads(frames: dict) -> dict:
+    from datetime import date
+    try:
+        from trading.history_store import Served, fits_store, top_up_history
+        from . import db, state
+        if not db.is_connected():
+            return {}
+        kept, lines, landed = 0, [], set()
+        normalize = _history_basis_normalizer("scan_download", lines)
+        for t, f in frames.items():
+            # one stock at a time, read just before its write (review: read up
+            # front, a full re-fetch in between was written over, and 120 long
+            # histories sat in memory beside the scan)
+            with _TOPUP_LOCK:
+                if t in _HISTORY_REFETCH_DUE:
+                    continue
+                doc = db.load_history_doc(t, strict=True)
+                if fits_store(doc, f):
+                    kept += top_up_history(Served({t: f}), {t: t}, load_doc=lambda _t, d=doc: d, save_doc=_landing_save(landed),
+                                           today=date.today(), fresh_within_days=1, normalize=normalize)["ok"]
+        _journal_basis_lines(state.portfolio(), lines, landed)
+        log.info("[scan downloads] %d of %d kept", kept, len(frames))
+        return {"ok": kept, "asked": len(frames)}
+    except Exception:                                       # noqa: BLE001
+        log.exception("[scan downloads] not kept")
+        return {}
 
 
 def _nse_evening_bars(where: str) -> None:

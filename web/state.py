@@ -1564,6 +1564,8 @@ def _bootstrap() -> None:
     try:
         from trading import data as _tdata
         _tdata.set_history_store(db.history_docs)
+        from .scheduler import keep_scan_downloads
+        _tdata.set_history_saver(keep_scan_downloads)          # row D29
     except Exception:
         log.exception("history store reader attach failed")
 

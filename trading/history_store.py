@@ -113,10 +113,52 @@ def download_history(broker, ticker_to_key: dict[str, str], years: int,
             "years": years}
 
 
+#: How far a price may sit outside its own day's range before the bar is called
+#: impossible (row D14): stored prices are rounded, and a split divides each one.
+BAR_TOLERANCE = 0.005
+
+
+def clean_bars(df: pd.DataFrame, today: Optional[date] = None) -> tuple:
+    """(the usable bars, [(day, why), ...] of the refused ones). Row D14.
+
+    Refused: a date after today, a price that is missing, zero or negative, a
+    high below the low, an open or close outside the day's range. A volume that
+    is missing or negative becomes 0: the price is still the day's price.
+    Measured 23 Dec 2026: none of 532,977 committed bars is refused."""
+    if df is None or df.empty:
+        return df, []
+    o, h, l, c = (pd.to_numeric(df[k], errors="coerce") for k in ("Open", "High", "Low", "Close"))
+    days = pd.DatetimeIndex(df.index).normalize()
+    limit = pd.Timestamp(today or _india_today())
+    price = pd.concat([o, h, l, c], axis=1)
+    why = pd.Series("", index=range(len(df)), dtype=object)
+    lo, hi = l * (1 - BAR_TOLERANCE), h * (1 + BAR_TOLERANCE)
+    for text, bad in (("open or close outside the day's range", (o < lo) | (o > hi) | (c < lo) | (c > hi)),
+                      ("high below low", h < l * (1 - BAR_TOLERANCE)),
+                      ("price missing or not above zero", ~((price > 0) & (price < float("inf"))).all(axis=1)),
+                      ("dated in the future", pd.Series(days > limit, index=df.index))):
+        why[bad.to_numpy()] = text
+    keep = (why == "").to_numpy()
+    out = df[keep].copy()
+    v = pd.to_numeric(out["Volume"], errors="coerce")
+    out["Volume"] = v.where((v >= 0) & (v < float("inf")), 0.0)
+    out.attrs.update(df.attrs)
+    return out, [(d.strftime("%Y-%m-%d"), w) for d, w in zip(days, why) if w]
+
+
+def _india_today() -> date:
+    from datetime import datetime, timezone
+    return datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+
+
 def df_to_records(ticker: str, df: pd.DataFrame, basis: Optional[dict] = None) -> dict:
     """Compact Mongo doc for one ticker's history (float32 rounded).
     `basis` (row S22): the doc's own record of which split/bonus its stored
-    days were put on the new share basis for; omitted when there is none."""
+    days were put on the new share basis for; omitted when there is none.
+    Every writer passes here, so no impossible bar is stored (row D14)."""
+    df, refused = clean_bars(df)
+    if refused:
+        log.warning("%s: %d bar(s) refused, e.g. %s", ticker, len(refused), refused[-1])
     recs = [
         [ts.strftime("%Y-%m-%d"), round(float(r.Open), 2), round(float(r.High), 2),
          round(float(r.Low), 2), round(float(r.Close), 2), float(r.Volume)]
@@ -149,6 +191,30 @@ def records_to_df(doc: dict) -> Optional[pd.DataFrame]:
 SHORT_DOC_BARS = 300
 
 
+class Served:
+    """A client that hands back frames already downloaded (row D29)."""
+    def __init__(self, frames: dict):
+        self.frames = frames
+
+    def ask_daily_candles(self, key: str, start: str, end: str):
+        df = self.frames.get(key)
+        return None if df is None else df[(df.index >= pd.Timestamp(start)) & (df.index <= pd.Timestamp(end))]
+
+
+def fits_store(doc: Optional[dict], frame: pd.DataFrame) -> bool:
+    """Whether a scan's download may be added to this stored history: it is long
+    enough to read as "fresh" afterwards (a half-year saved on its own would hide
+    the stock from the momentum score), and the days both hold have the same
+    closes. Upstox re-writes the past after a split: then none of it is added
+    (review: the step it left read as a crash) and the full pull replaces it."""
+    if not doc or frame is None or frame.empty or len(doc.get("candles") or []) < SHORT_DOC_BARS:
+        return False
+    old = records_to_df(doc)["Close"]
+    old = old[old.index <= pd.Timestamp(str(doc.get("upstox_end") or doc.get("end")))]
+    both = old.index.intersection(frame.index)
+    return len(both) > 0 and bool((abs(frame["Close"].loc[both] / old.loc[both] - 1) <= BAR_TOLERANCE).all())
+
+
 def top_up_history(broker, ticker_to_key: dict[str, str],
                    load_doc: Callable[[str], Optional[dict]],
                    save_doc: Callable[[dict], None],
@@ -171,6 +237,7 @@ def top_up_history(broker, ticker_to_key: dict[str, str],
     ok = skipped = failed = 0
     failed_names: list = []
     remaining = 0
+    refused: dict = {}          # ticker -> [(day, why)] (row D14)
     reach: dict = {}            # last day Upstox gave -> stocks (row D27)
     fresh_cutoff = (today - timedelta(days=fresh_within_days)).isoformat()
     started = time.monotonic()
@@ -218,10 +285,20 @@ def top_up_history(broker, ticker_to_key: dict[str, str],
                 failed += 1
                 failed_names.append(ticker)
                 continue
+            # row D14: checked before the merge, so a bad bar never replaces
+            # the good one already stored for that day
+            answered = new.attrs.get("complete", True)
+            new, bad = clean_bars(new)
+            if bad:
+                refused[ticker] = bad
+            if new.empty:
+                failed += 1
+                failed_names.append(ticker)
+                continue
             old = records_to_df(doc) if doc else None
             merged = new if old is None else pd.concat([old, new])
             merged = merged[~merged.index.duplicated(keep="last")].sort_index()
-            answered, given = new.attrs.get("complete", True), new.index[-1].strftime("%Y-%m-%d")
+            given = new.index[-1].strftime("%Y-%m-%d")
             basis = (doc or {}).get("basis")
             if normalize is not None:
                 # row S22: one share basis before the save (the stamp keeps
@@ -259,6 +336,7 @@ def top_up_history(broker, ticker_to_key: dict[str, str],
     return {"ok": ok, "skipped_fresh": skipped, "failed": failed,
             "total": len(ticker_to_key), "remaining": remaining,
             "stopped": stopped, "failed_tickers": failed_names,
+            "refused_bars": refused,
             "prices_to": max(reach, key=lambda d: (reach[d], d), default=""),
             # row S30: WHICH names a bounded run did not reach, in order, so
             # the daily top-up can start with them next time and name them

@@ -51,3 +51,12 @@ are display (trigger T12W_0102, two register rows).
   drop recent listings; the restored list hid a re-listed holding's owed history; "no options" was remembered for one run only;
   one failed answer skipped a holding; three wrong reasons; a partial list; a silent lost copy; the purge button's list.
 - Full local suite 5,721 passed, none failed.
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#283 squash-merged 23:28 IST 23 Dec 2026 under the owner's standing go of 23 Dec ("Keep shipping the pending
+approved"). All 12 CI checks passed on f8a9ca6; full local suite 5,721 passed; market closed, both rotations complete, no job running,
+write_error None, pending exports 0. Main = `e0410840508af7da608519c26ba5c9bc78d1a157`. Live 23:30 IST: `/healthz` `build_commit` = `e0410840508af7da608519c26ba5c9bc78d1a157`,
+book save confirmed 23:30:23 IST by the new process, write_error None, pending exports 0. `/healthz` `universe` says "shipped with the app": the
+list of 21 October is in use until the 08:50 fetch of 24 December, the first one that is kept. Still to see: that fetch, the list after the next
+restart, and the first weekly rebuild without delisted stocks.
