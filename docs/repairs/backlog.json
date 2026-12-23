@@ -7054,5 +7054,33 @@
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": "P7, P8, B3, B2, P4, A24, U7, U19"
+  },
+  {
+    "id": "NEW-52",
+    "priority": "P3",
+    "area": "Reports",
+    "finding": "Six published rules on company figures (P/E against its own past, distress score, valuation in falling markets, steady dividends, few free shares) had never been tested on Momentum's buys (rows P17 P22 P23 B5).",
+    "impact": "Information only.",
+    "source_severity": "LOW",
+    "source_status": "Owner request 24 Dec 2026 (rows P7 P8 B3 B2 P4 A24 U7 U19)",
+    "updated_state": "LOCAL_TESTED",
+    "review_note": "",
+    "draft_state": "BUILT",
+    "proposed_fix": "Test them with the plan written first. Result: none passes; nothing is added to the app.",
+    "effort": "M",
+    "source_evidence": "MARS Upgrade Table rows P17, P22, P23, B5",
+    "source_origin": "MARS Upgrade Table, Shipment set 2, part 7",
+    "owner_decision": "24 Dec 2026: make a fresh set of shipment with all formula addition where the table says not in MARS.",
+    "owner_note": "",
+    "current_evidence": "research/company_figures_2026_12_24/summary.md",
+    "related_id": "",
+    "acceptance": "Each rule has a verdict from a plan written before the result; no rule is wired without one.",
+    "workflow": "IN_PROGRESS",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "trading/tests/test_company_figures_2026_12_24.py (9). Verdicts: none of six passes.",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": "P7, P8, B3, B2, P4, A24, U7, U19"
   }
 ]

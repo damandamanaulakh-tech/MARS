@@ -12,6 +12,11 @@ Owner, 24 Dec 2026: "make a fresh set of shipment with all formula addition whic
   how often it came true and how often that happens anyway.
 - **A stock's page** (row A5): the same for its own score, and every signal of the last signal pass that has a record.
 
+## With it: part 7, the tests with company figures (NEW-52, rows P17 P22 P23 B5)
+
+`research/company_figures_2026_12_24/`: six published rules on P/E, distress, dividends and free shares against Momentum's buys. None passes; nothing is added
+to the app. `summary.md` there holds every figure.
+
 ## Money impact
 
 None. No score, weight, buy, sale or size reads any of it; a test checks it. Nothing is re-weighted.
