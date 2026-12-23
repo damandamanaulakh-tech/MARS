@@ -65,3 +65,16 @@ reading is not refused while the UTC date is a day behind; Ocean R2 refuses a fu
 reason and the decision says why, while a calm reading of today passes and a stale one keeps its reason; the
 register ignores a future reading, says so with the date, and keeps the stale wording.
 All 11 fail on the code before this change. Mutation check: 7 of 7 guards caught.
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#272 squash-merged 06:24 IST 23 Dec 2026 on the owner's order ("ship S39 after
+S31 once all 12 checks pass"; 22 Dec: "One at a time"), after the independent review, all 12 CI checks
+passed on 53f8ed9, the full local suite passed (5,324) and with live health clean (market closed, no job
+running; last book save 05:26 IST, write_error None, pending exports 0). Main = `d1363c8e5b89b8f2f5e72be5e4163c98c2e3db2d`.
+Live 06:26 IST 23 Dec: `/healthz` `build_commit` = `d1363c8e5b89b8f2f5e72be5e4163c98c2e3db2d`, book save confirmed 06:26:04 IST by the new
+process, write_error None, pending exports 0.
+
+Runtime proof owed: none expected in normal running - only a corrupt or wrongly dated damage store can
+carry a future date. If one ever does, the journal's Ocean block line reads
+`damage_reading_dated_in_future` and the register says the stored reading is dated after today.
