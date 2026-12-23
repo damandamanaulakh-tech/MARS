@@ -90,7 +90,7 @@ def test_a_new_name_gets_two_years_and_an_old_one_one():
     from trading import history_store as hs
     asked = {}
 
-    def fake_dl(broker, key, years, today):
+    def fake_dl(broker, key, years, today, **kw):
         asked[key] = years
         idx = pd.bdate_range(end=pd.Timestamp(today), periods=5)
         return pd.DataFrame({"Open": 1.0, "High": 1.0, "Low": 1.0,

@@ -194,7 +194,7 @@ def test_the_refetch_puts_its_replacement_on_one_basis(clean_basis, monkeypatch)
     monkeypatch.setattr(db, "load_history_doc", lambda t, strict=False: None)
     import trading.brokers.upstox_instruments as ui
     monkeypatch.setattr(ui, "to_instrument_key", lambda t: "NSE_EQ|X")
-    monkeypatch.setattr("trading.history_store.download_ticker_history", lambda b, k, y, d: raw)
+    monkeypatch.setattr("trading.history_store.download_ticker_history", lambda b, k, years, today, **kw: raw)
     assert scheduler._refetch_history("BLSE.NS", "test", broker=object(), today=date(2026, 12, 15))
     got = records_to_df(saved[-1])
     assert np.allclose(got["Close"].to_numpy(), clean["Close"].to_numpy(), rtol=1e-4)
@@ -343,7 +343,7 @@ def test_a_refused_refetch_is_reported_as_failed(clean_basis, monkeypatch):
     monkeypatch.setattr(db, "is_connected", lambda: True)
     import trading.brokers.upstox_instruments as ui
     monkeypatch.setattr(ui, "to_instrument_key", lambda t: "NSE_EQ|X")
-    monkeypatch.setattr("trading.history_store.download_ticker_history", lambda b, k, y, d: raw)
+    monkeypatch.setattr("trading.history_store.download_ticker_history", lambda b, k, years, today, **kw: raw)
     assert not scheduler._refetch_history("BLSE.NS", "test", broker=object(), today=date(2026, 12, 15))
     acts = [e["action"] for e in p.decision_journal]
     assert "HISTORY_REFETCH_FAILED" in acts
@@ -407,7 +407,7 @@ def test_a_doc_that_cannot_be_read_or_checked_is_never_replaced_unstamped(clean_
     monkeypatch.setattr(db, "load_history_doc", boom)
     import trading.brokers.upstox_instruments as ui
     monkeypatch.setattr(ui, "to_instrument_key", lambda t: "NSE_EQ|X")
-    monkeypatch.setattr("trading.history_store.download_ticker_history", lambda b, k, y, d: raw)
+    monkeypatch.setattr("trading.history_store.download_ticker_history", lambda b, k, years, today, **kw: raw)
     assert not scheduler._refetch_history("BLSE.NS", "test", broker=object(), today=date(2026, 12, 15))
     assert saved == [] and "HISTORY_REFETCH_FAILED" in [e["action"] for e in p.decision_journal]
     # a top-up: the read fails -> that name fails, nothing saved
@@ -422,7 +422,7 @@ def test_a_doc_that_cannot_be_read_or_checked_is_never_replaced_unstamped(clean_
     def bad(*a):
         raise ValueError("bug")
     monkeypatch.setattr("trading.history_store.download_ticker_history",
-                        lambda b, k, years=1, today=None: raw)
+                        lambda b, k, years=1, today=None, **kw: raw)
     reached = []
 
     def bad_after(*a):

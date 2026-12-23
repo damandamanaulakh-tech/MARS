@@ -783,6 +783,47 @@ def save_history_doc(doc: dict) -> bool:
         return False
 
 
+def append_daily_bars(items: list, new: list = ()) -> tuple[int, int]:
+    """Row D27: add ONE bar to each stored history without reading it back.
+    items = [(ticker, last day now stored, last day Upstox gave, [day, o, h, l,
+    c, v])]; a history whose last day is no longer that one is left alone, so a
+    pull that lands in between is never followed by an older bar and no day is
+    added twice. new = [(ticker, bar)]: a stock
+    with no history at all. Returns (added, created), both as confirmed."""
+    if not _CONNECTED or _DB is None:
+        return 0, 0
+    from pymongo import UpdateOne
+    from pymongo.errors import BulkWriteError
+    ops = [UpdateOne({"_id": t, "end": end}, {"$push": {"candles": bar}, "$inc": {"n": 1},
+                                              "$set": {"end": bar[0], "upstox_end": up}}) for t, end, up, bar in items]
+    ops += [UpdateOne({"_id": t}, {"$setOnInsert": {"ticker": t, "candles": [bar], "n": 1, "start": bar[0],
+                                                    "end": bar[0], "upstox_end": ""}}, upsert=True) for t, bar in new]
+    added = made = 0
+    for i in range(0, len(ops), 500):
+        try:
+            res = _DB.ohlcv.bulk_write(ops[i:i + 500], ordered=False)
+            added, made = added + int(res.modified_count or 0), made + int(res.upserted_count or 0)
+        except BulkWriteError as e:
+            det = e.details or {}
+            added, made = added + int(det.get("nModified") or 0), made + int(det.get("nUpserted") or 0)
+            log.warning("Mongo append_daily_bars: part refused (%s)", ((det.get("writeErrors") or [{}])[0] or {}).get("errmsg", ""))
+        except Exception as e:                                  # noqa: BLE001
+            log.warning("Mongo append_daily_bars failed after %d bar(s): %s", added, e)
+            break
+    return added, made
+
+
+def history_ends(ticker: str) -> dict:
+    """{end, upstox_end} of one stored history; {} when none or unreadable."""
+    if not _CONNECTED or _DB is None:
+        return {}
+    try:
+        return _DB.ohlcv.find_one({"_id": ticker}, {"end": 1, "upstox_end": 1}) or {}
+    except Exception as e:                                      # noqa: BLE001
+        log.warning("Mongo history_ends failed: %s", e)
+        return {}
+
+
 def load_history_doc(ticker: str, strict: bool = False) -> Optional[dict]:
     """The stored OHLCV doc, or None. `strict` (row S22, a writer about to
     replace the doc): a failed read raises instead of reading as 'no doc', so
@@ -1458,7 +1499,7 @@ def history_tails(rows: int):
         return
     try:
         cur = _DB.ohlcv.find(
-            {}, {"ticker": 1, "end": 1, "candles": {"$slice": -int(rows)}})
+            {}, {"ticker": 1, "end": 1, "upstox_end": 1, "candles": {"$slice": -int(rows)}})
         for doc in cur:
             yield doc
     except Exception as e:
@@ -1483,7 +1524,7 @@ def history_docs(tickers, rows: int = 0) -> dict:
     names = [str(t) for t in (tickers or []) if t]
     if not names:
         return {}
-    proj = {"ticker": 1, "end": 1, "start": 1, "candles": 1, "basis": 1}
+    proj = {"ticker": 1, "end": 1, "start": 1, "candles": 1, "basis": 1, "upstox_end": 1}
     if rows and int(rows) > 0:
         proj["candles"] = {"$slice": -int(rows)}
     out: dict = {}

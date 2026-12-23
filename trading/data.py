@@ -182,7 +182,10 @@ def _from_store(tickers: list[str], period: str) -> Dict[str, pd.DataFrame]:
               - pd.Timedelta(days=STORE_MAX_AGE_DAYS)).strftime("%Y-%m-%d")
     out: Dict[str, pd.DataFrame] = {}
     for t, doc in docs.items():
-        end = str((doc or {}).get("end") or "")
+        # row D27: a bar from NSE's evening file is for screens. A price a rule
+        # reads comes from Upstox: judge, and use, only the days Upstox gave.
+        up = (doc or {}).get("upstox_end")
+        end = str((doc or {}).get("end") or "") if up is None else str(up)
         if not end or end < cutoff:
             continue                      # stale -> let the network serve it
         try:
@@ -191,7 +194,7 @@ def _from_store(tickers: list[str], period: str) -> Dict[str, pd.DataFrame]:
             continue
         if df is None or df.empty:
             continue
-        df = df[df.index >= from_ts]
+        df = df[(df.index >= from_ts) & (df.index <= pd.Timestamp(end))]
         if df.empty:
             continue
         df.attrs.update(interval='1d', source='ohlcv_store', price_basis='unverified',

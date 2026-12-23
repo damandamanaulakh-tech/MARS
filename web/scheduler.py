@@ -179,6 +179,11 @@ def start_if_enabled() -> None:
                        id="ca_window_0855")
         _SCHED.add_job(_ca_window_tick, "cron", day_of_week="mon-fri", hour=9, minute="0,5,10",
                        id="ca_window_0900")
+        # row D27: NSE's end-of-day file for the stocks the morning top-up does
+        # not cover; 21:10 is for an evening the file was late
+        for _nh, _nm in ((19, 40), (21, 10)):
+            _SCHED.add_job(_nse_evening_bars, "cron", day_of_week="mon-fri", hour=_nh, minute=_nm,
+                           args=[f"{_nh}:{_nm:02d}"], id=f"nse_bars_{_nh}", max_instances=1)
         _SCHED.add_job(_ca_window_evening, "cron", day_of_week="mon-fri", hour=18, minute=40,
                        id="ca_window_evening")
         from datetime import timedelta as _share_log_td
@@ -1143,12 +1148,15 @@ def _stored_why(ticker: str, info: list, counts: dict) -> str:
 
 
 def _landing_save(landed: set):
-    """save_doc for a write that records which docs really landed (row S22)."""
+    """save_doc for a write that records which docs really landed (row S22) and
+    says so, so a refused save counts as a failed name (row D27)."""
     from . import db
 
     def _save(doc):
-        if db.save_history_doc(doc) is not False:
-            landed.add(doc.get("_id"))
+        if db.save_history_doc(doc) is False:
+            return False
+        landed.add(doc.get("_id"))
+        return True
     return _save
 
 
@@ -1213,9 +1221,10 @@ def _refetch_history(ticker: str, where: str, broker=None, today=None) -> bool:
             # save_history_doc is silent when Mongo is down — never journal a
             # replacement that did not land
             raise RuntimeError("Mongo offline — the stored history cannot be replaced")
-        df = download_ticker_history(broker, key, HISTORY_REFETCH_YEARS, today or date.today())
+        df = download_ticker_history(broker, key, HISTORY_REFETCH_YEARS, today or date.today(), enough=3)
         if df is None or df.empty:
             raise RuntimeError("Upstox returned no candles")
+        whole = df.attrs.get("complete", True)
         # row S22: the replacement is put on one share basis first (the old
         # doc's stamp and the holding's own evidence), like every other write
         # A replacement whose basis could not be checked (the old doc could
@@ -1238,7 +1247,9 @@ def _refetch_history(ticker: str, where: str, broker=None, today=None) -> bool:
             "why": ("Stored history REPLACED by a fresh full fetch on the current key "
                     "(Upstox back-adjusts the series for the split/bonus; merging new "
                     "adjusted bars onto old raw ones would leave a step). The one "
-                    "documented exception to merge-never-replace."),
+                    "documented exception to merge-never-replace."
+                    + ("" if whole else f" Upstox refused an older year twice, so the history now starts {doc['start']}; "
+                       "the years the scan and the exit check read are complete.")),
         })
         _HISTORY_REFETCH_DUE.discard(ticker)
         return True
@@ -3722,7 +3733,8 @@ def refresh_breadth_store(where: str = "manual") -> dict:
         # 2026-10-16: ONE pass over the store gives the reading the gate
         # reads — the study panel the 40-65% band was measured on — with the
         # whole-store number (fund units left out) beside it as context.
-        reading = gate_breadth(db.history_tails(dma + 5), dma=dma,
+        # + 15: up to a week of NSE's evening bars is left out of the gate's view
+        reading = gate_breadth(db.history_tails(dma + 15), dma=dma,
                                exclude=fund_unit_tickers())
         if reading is None:
             log.info("[breadth:%s] no usable full-store reading "
@@ -4490,6 +4502,8 @@ def _do_weekly_pull(eng, broker, _journal) -> int:
         from . import state as _state
         _journal_basis_lines(_state.portfolio(), basis_lines, landed)
         _left = summ.get("remaining", 0)
+        _failed, _no_key = summ.get("failed_tickers") or [], [t for t in sorted(tickers) if t not in keys]
+        _held = set(eng.portfolio.positions)
         if weekly_step_abandoned():
             return _left            # the block has already recorded this pull as unfinished
         _journal("DATA_REFRESH_WEEKLY",
@@ -4500,7 +4514,9 @@ def _do_weekly_pull(eng, broker, _journal) -> int:
                  + (f" STOPPED on the {summ.get('stopped')} with {_left} "
                     f"name(s) left — the next run resumes from there, and "
                     f"the names already saved stay saved."
-                    if _left else " Complete."))
+                    if _left else " Complete.")
+                 + (f" Not refreshed or not saved: {_topup_names(_failed, _held)}." if _failed else "")
+                 + (f" No Upstox key today for {len(_no_key)}: {_topup_names(_no_key, _held)}." if _no_key else ""))
         log.info("[fri 16:30] weekly history top-up: %s", summ)
     except Exception as e:
         log.exception("weekly history top-up failed: %s", e)
@@ -5254,7 +5270,32 @@ def _daily_multi_mode_scan(lock_wait=None) -> None:
     log.info("[09:20] Daily multi-mode scan complete: %s", " · ".join(summary))
 
 
-def _daily_universe_topup() -> None:
+TOPUP_REPORT_KEY = "daily_topup_report"
+TOPUP_RETRY_LIMIT_S = 300.0
+
+
+def _topup_names(names, held, limit: int = 20) -> str:
+    """'HELD: A, B; C, D and 5 more' - the holdings first, by name."""
+    h = [t for t in names if t in held]
+    rest = [t for t in names if t not in held]
+    s = lambda xs: ", ".join(str(t).replace(".NS", "") for t in xs[:limit]) + (      # noqa: E731
+        f" and {len(xs) - limit} more" if len(xs) > limit else "")
+    return "; ".join(x for x in (f"HELD: {s(h)}" if h else "", s(rest) if rest else "") if x)
+
+
+def _merged_topup_report(rep: dict, before) -> dict:
+    """The second try fills in the morning's report, it does not replace it: what
+    the first run did not reach is still not reached (row D27, review)."""
+    old = dict(before or {})
+    if not rep["retry"] or old.get("day") != rep["day"]:
+        return rep
+    old.update(retry=True, at=rep["at"], failed=rep["failed"], no_key=rep["no_key"],
+               refreshed=int(old.get("refreshed") or 0) + rep["refreshed"], fresh=int(old.get("fresh") or 0) + rep["fresh"],
+               second_try={k: rep[k] for k in ("asked", "refreshed", "fresh")})
+    return old
+
+
+def _daily_universe_topup(only=None, second_try_follows: bool = False) -> bool:
     """Merge fresh daily candles into the Mongo store for the scanned
     universe + held names, so the 09:20 scan reads yesterday's close from the
     store instead of the network. Runs at 08:30 and, if that did not
@@ -5310,7 +5351,11 @@ def _daily_universe_topup() -> None:
         # carry, its alphabetical tail went a day stale on alternate mornings)
         names = list(dict.fromkeys([t for t in carry if t in held_set] + held
                                    + sorted(study_panel()) + carry + sorted(scope)))
+        if only is not None:                    # row D27: the one retry of this morning's failures
+            names = [t for t in names if t in set(only)]
+        limit = DAILY_TOPUP_LIMIT_S if only is None else TOPUP_RETRY_LIMIT_S
         keys = to_instrument_keys(names)
+        no_key = [t for t in names if t not in keys]
         basis_lines: list = []
         landed: set = set()
         summ = top_up_history(
@@ -5322,23 +5367,47 @@ def _daily_universe_topup() -> None:
             save_doc=_landing_save(landed),
             today=date.today(),
             fresh_within_days=1,
-            time_budget_s=DAILY_TOPUP_LIMIT_S,
+            time_budget_s=limit,
             normalize=_history_basis_normalizer("daily_topup", basis_lines),
         )
         _journal_basis_lines(eng.portfolio, basis_lines, landed)
         log.info("[daily-topup] custom universe: %s", summ)
         left = list(summ.get("remaining_tickers") or [])
-        _save_topup_carry(left)
+        failed = list(summ.get("failed_tickers") or [])
+        _save_topup_carry(left if only is None else list(dict.fromkeys(carry + left)))
+        from trading.corporate_actions import recent_sessions
+        due = next((d for d in recent_sessions(date.today(), 2) if d < date.today().isoformat()), "")
+        got_to = str(summ.get("prices_to") or "")
+        _save_topup_report({
+            "day": date.today().isoformat(), "at": _dt.utcnow().isoformat(), "retry": only is not None,
+            # the day most of the stocks' Upstox prices really reach, and the
+            # last session that was over when this ran
+            "prices_to": got_to, "prices_due": due,
+            "asked": len(names), "refreshed": summ.get("ok", 0), "fresh": summ.get("skipped_fresh", 0),
+            "failed": failed + (left if only is not None else []), "no_key": no_key,
+            "not_reached": len(left) if only is None else 0})
         stopped = summ.get("stopped") == "time_budget" and left
-        if summ.get("failed") or stopped:
-            why = (f"Daily top-up for the custom universe: {summ.get('ok', 0)} "
+        late = bool(got_to and due and got_to < due)
+        if summ.get("failed") or stopped or no_key or late or only is not None:
+            what = "Daily top-up for the custom universe" if only is None else "Daily top-up, second try of the names that failed"
+            why = (f"{what}: {summ.get('ok', 0)} "
                    f"refreshed, {summ.get('skipped_fresh', 0)} already fresh, "
                    f"{summ.get('failed', 0)} FAILED of {summ.get('total', 0)}.")
-            entry = {"ts": _dt.utcnow().isoformat(), "action": "DATA_REFRESH_DAILY"}
+            if failed:
+                why += (f" Not refreshed or not saved: {_topup_names(failed, held_set)}."
+                        + (" They are asked once more before the 09:20 scan, for about five minutes at most."
+                           if second_try_follows else ""))
+            if late:
+                why += f" Upstox's prices stop at {got_to}: the day {due} is not there yet."
+            if no_key:
+                why += (f" {len(no_key)} name(s) have no Upstox key today (renamed, delisted or moved to another "
+                        f"series) and get no price from it: {_topup_names(no_key, held_set)}.")
+            entry = {"ts": _dt.utcnow().isoformat(), "action": "DATA_REFRESH_DAILY",
+                     "failed": failed[:60], "no_key": no_key[:60]}
             if stopped:
                 shown = [str(t).replace(".NS", "") for t in left[:30]]
                 more = len(left) - len(shown)
-                why += (f" STOPPED at the {int(DAILY_TOPUP_LIMIT_S // 60)}-minute "
+                why += (f" STOPPED at the {int(limit // 60)}-minute "
                         f"limit with {len(left)} name(s) not refreshed this "
                         f"morning: {', '.join(shown)}"
                         + (f" and {more} more" if more > 0 else "")
@@ -5384,6 +5453,17 @@ def _topup_carry() -> list:
         return []
 
 
+def _save_topup_report(rep: dict) -> None:
+    """What this morning's top-up did, for the 09:20 retry and the sources page."""
+    try:
+        from . import db
+        if db.is_connected():
+            before = db.load_settings(doc_id="data_refresh").get(TOPUP_REPORT_KEY) if rep["retry"] else None
+            db.save_settings({TOPUP_REPORT_KEY: _merged_topup_report(rep, before)}, doc_id="data_refresh")
+    except Exception:                                          # noqa: BLE001
+        log.exception("[daily-topup] could not record the report")
+
+
 def _save_topup_carry(names: list) -> None:
     try:
         from . import db
@@ -5412,17 +5492,31 @@ def _topup_once_today(where: str) -> None:
     with _TOPUP_LOCK:
         today = date.today().isoformat()
         try:
-            if db.is_connected() and (db.load_settings(doc_id="data_refresh")
-                                      .get(DAILY_TOPUP_KEY) == today):
+            led = db.load_settings(doc_id="data_refresh") if db.is_connected() else {}
+            if led.get(DAILY_TOPUP_KEY) == today:
+                # row D27: the names that failed at 08:30 are asked once more,
+                # for at most five minutes, before the 09:20 scan reads them
+                rep = led.get(TOPUP_REPORT_KEY) or {}
+                again = list(rep.get("failed") or []) + list(rep.get("no_key") or [])
+                if rep.get("day") == today and not rep.get("retry") and rep.get("failed"):
+                    _daily_universe_topup(only=again)
                 return
         except Exception:
-            pass
-        if _daily_universe_topup():
+            log.exception("[%s] daily top-up ledger", where)
+        if _daily_universe_topup(second_try_follows=where == "08:30"):
             try:
                 db.save_settings({DAILY_TOPUP_KEY: today},
                                  doc_id="data_refresh")
             except Exception:
                 log.exception("[%s] could not record the daily top-up", where)
+
+
+def _nse_evening_bars(where: str) -> None:
+    """Row D27 part 1 (web/nse_bars.py): never on a holiday, never raises."""
+    from trading.calendars import is_trading_day
+    if is_trading_day():
+        from . import nse_bars
+        nse_bars.run(where)
 
 
 def _morning_topup_job() -> None:

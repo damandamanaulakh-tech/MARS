@@ -48,11 +48,25 @@ def _reduce(docs: Iterable[dict], dma: int,
             exclude: Iterable[str] = ()) -> tuple:
     """One streamed pass: each doc -> (ticker, end, above?, why). Only the
     verdict is kept, never the candles, so two readings can be taken from
-    one pass of the store on the 512 MB box. Returns (rows, newest, funds)."""
+    one pass of the store on the 512 MB box. Returns (rows, newest, funds).
+
+    A doc that carries bars from NSE's evening file (`upstox_end`, row D27)
+    gives a second row over the days Upstox gave: the entry gate reads those,
+    the screens' whole-market number reads every day. `rows.gate` holds them."""
     skip = set(exclude or ())
     funds = 0
-    rows = []
+    rows = _Rows()
     newest = None
+
+    def judge(ticker, end, candles):
+        if not end or len(candles) < dma:
+            return ticker, None, None, "short"
+        closes = [float(c[4]) for c in candles[-dma:]]
+        sma = sum(closes) / float(dma)
+        if not (closes[-1] > 0 and sma > 0):
+            return ticker, None, None, "short"
+        return ticker, end, closes[-1] > sma, None
+
     for d in docs:
         try:
             ticker = d.get("ticker")
@@ -62,21 +76,24 @@ def _reduce(docs: Iterable[dict], dma: int,
                 continue
             end = str(d.get("end") or "")
             candles = d.get("candles") or []
-            if not end or len(candles) < dma:
-                rows.append((ticker, None, None, "short"))
-                continue
-            closes = [float(c[4]) for c in candles[-dma:]]
-            last = closes[-1]
-            sma = sum(closes) / float(dma)
-            if not (last > 0 and sma > 0):
-                rows.append((ticker, None, None, "short"))
-                continue
-            rows.append((ticker, end, last > sma, None))
-            if newest is None or end > newest:
-                newest = end
+            row = judge(ticker, end, candles)
+            up = d.get("upstox_end")
+            gate = row if up is None or str(up) >= end else judge(ticker, str(up), [c for c in candles if str(c[0]) <= str(up)])
+            rows.append(row)
+            rows.gate.append(gate)
+            if row[1] and (newest is None or row[1] > newest):
+                newest = row[1]
         except Exception:                                   # noqa: BLE001
             rows.append((None, None, None, "short"))
+            rows.gate.append((None, None, None, "short"))
     return rows, newest, funds
+
+
+class _Rows(list):
+    """The rows of one pass, with the entry gate's own view beside them."""
+    def __init__(self):
+        super().__init__()
+        self.gate: list = []
 
 
 def _reading(rows: list, newest: Optional[str], dma: int, min_sample: int,
@@ -222,8 +239,10 @@ def gate_breadth(docs: Iterable[dict], dma: int = 200,
     "full_store") — never to a guess. None when neither can be read."""
     rows, newest, funds = _reduce(docs, dma, exclude)
     full = _reading(rows, newest, dma, full_min_sample, funds=funds)
+    # what decides a buy: only the days Upstox gave, dated by their own newest
+    gate_newest = max((r[1] for r in rows.gate if r[1]), default=None)
     panel = set(study_panel() if panel is None else panel)
-    pr = (_reading(rows, newest, dma, PANEL_MIN_SAMPLE, include=panel,
+    pr = (_reading(rows.gate, gate_newest, dma, PANEL_MIN_SAMPLE, include=panel,
                    stale_days=PANEL_STALE_DAYS) if panel else None)
     if pr is not None:
         pr["population"] = "study_panel"
@@ -233,6 +252,8 @@ def gate_breadth(docs: Iterable[dict], dma: int = 200,
             pr["full_sample"] = full["sample"]
             pr["full_excluded_fund"] = full["excluded_fund"]
         return pr
+    if full is not None:
+        full = _reading(rows.gate, gate_newest, dma, full_min_sample, funds=funds)
     if full is not None:
         full["population"] = "full_store"
         full["panel_size"] = len(panel)

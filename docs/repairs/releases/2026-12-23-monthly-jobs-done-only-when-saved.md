@@ -55,3 +55,11 @@ counted as refused although nothing had come for them.
   batches, a row that is never written; every checkpoint with a step that is really given up on.
 - `web/tests/test_weekly_step_timeout_2026_11_27.py`: the journal wording follows the new behaviour.
 - Mutation check: 31 of 31 guards caught.
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#280 squash-merged 18:46 IST 23 Dec 2026 under the owner's standing go of 23 Dec ("Keep shipping the pending
+approved"). All 12 CI checks passed on 374a7df; full local suite 5,629 passed; market closed, both rotations complete, no job running,
+write_error None, pending exports 0. Main = `b48eff65381c751f576e9790ed20d8c15286ca4f`. Live 18:47 IST: `/healthz` `build_commit` = `b48eff65381c751f576e9790ed20d8c15286ca4f`,
+book save confirmed 18:47:27 IST by the new process, write_error None, pending exports 0. Still to see: the first weekly block and the first
+monthly jobs after this build (January's lists and company figures).

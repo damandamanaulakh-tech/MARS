@@ -272,28 +272,35 @@ class UpstoxClient:
         failure. Live quotes/orders still require the daily login — only
         this read-only history path is public.
         """
-        import pandas as pd
         try:
-            headers = (self._auth_headers() if self.access_token
-                       else {"accept": "application/json"})
-            url = f"{HIST_URL}/{quote(instrument_key, safe='')}/day/{to_date}/{from_date}"
-            r = httpx.get(url, headers=headers, timeout=30.0)
-            r.raise_for_status()
-            candles = (r.json().get("data") or {}).get("candles") or []
-            if not candles:
-                return None
-            df = pd.DataFrame(
-                [c[:6] for c in candles],
-                columns=["ts", "Open", "High", "Low", "Close", "Volume"],
-            )
-            df["ts"] = pd.to_datetime(df["ts"], utc=True).dt.tz_convert("Asia/Kolkata").dt.tz_localize(None).dt.normalize()
-            df = df.set_index("ts").sort_index()
-            for c in df.columns:
-                df[c] = df[c].astype("float32")
-            return df
+            return self.ask_daily_candles(instrument_key, from_date, to_date)
         except (httpx.HTTPError, UpstoxAuthError, ValueError, KeyError) as e:
             log.warning("Upstox get_daily_candles failed for %s: %s", instrument_key, e)
             return None
+
+    def ask_daily_candles(self, instrument_key: str, from_date: str,
+                          to_date: str) -> Optional["object"]:
+        """get_daily_candles, but a request Upstox refused or did not answer
+        RAISES. None then means one thing: no candles in that window (measured
+        23 Dec 2026 - a year before the listing answers 200 with none). Row D27."""
+        import pandas as pd
+        headers = (self._auth_headers() if self.access_token
+                   else {"accept": "application/json"})
+        url = f"{HIST_URL}/{quote(instrument_key, safe='')}/day/{to_date}/{from_date}"
+        r = httpx.get(url, headers=headers, timeout=30.0)
+        r.raise_for_status()
+        candles = (r.json().get("data") or {}).get("candles") or []
+        if not candles:
+            return None
+        df = pd.DataFrame(
+            [c[:6] for c in candles],
+            columns=["ts", "Open", "High", "Low", "Close", "Volume"],
+        )
+        df["ts"] = pd.to_datetime(df["ts"], utc=True).dt.tz_convert("Asia/Kolkata").dt.tz_localize(None).dt.normalize()
+        df = df.set_index("ts").sort_index()
+        for c in df.columns:
+            df[c] = df[c].astype("float32")
+        return df
 
     def get_intraday_candles(self, instrument_key: str,
                              interval: str = "30minute") -> Optional["object"]:

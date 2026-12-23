@@ -45,7 +45,7 @@ def _wire(monkeypatch, order, topup_ok=True):
     monkeypatch.setattr(db, "save_portfolio", lambda doc: True)
     monkeypatch.setattr(state.portfolio(), "rotation_report", {})
     monkeypatch.setattr(scheduler, "_daily_universe_topup",
-                        lambda: order.append("topup") or topup_ok)
+                        lambda **k: order.append("topup") or topup_ok)
 
     def fake_scan():
         order.append("scan")
