@@ -101,3 +101,4 @@ inside an exit check. Until then the behaviour for that case is unchanged: the s
   before the exit check and not sold; asked once, asked again while silent, never the per-stock loop again;
   yesterday's list named; nothing said when every holding answered; the jobs, the store, the health page.
 - Mutation check: 54 of 54 guards caught.
+- Full local suite: 5,565 passed, none failed.

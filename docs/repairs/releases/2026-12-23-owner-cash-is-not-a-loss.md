@@ -74,3 +74,10 @@ a correction is tapped.
 - Independent review, 23 Dec: two points, both upheld by a skeptic and fixed (the reading older than the wrong
   fill; a Settings save waiting for the book lock).
 - Full local suite: 5,501 passed, none failed (23 Dec 2026).
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#277 squash-merged 15:03 IST 23 Dec 2026 under the owner's standing go of 23 Dec ("Keep shipping the pending
+approved"). All 12 CI checks passed on 2713962, the 15:00 exit check had saved (15:01:25 IST), write_error None, pending exports 0. Main =
+`b94580418c6e04c4b1d19c558b3514df692c3751`. Live 15:04 IST: `/healthz` `build_commit` = `b94580418c6e04c4b1d19c558b3514df692c3751`, book save confirmed 15:04:15 IST by the new process,
+write_error None, pending exports 0. Still to see: the next change of Starting Capital, which journals the moved peak and the moved baseline.
