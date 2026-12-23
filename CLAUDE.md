@@ -14,6 +14,15 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **23 DEC 07:33 IST (read first; supersedes the 06:26 bullet below for "what is live"). MAIN = `95b9de1` = S46
+  (PR #273, ROOT-ROUTE-06: a Settings save checks the whole form first and applies it only when all of it
+  passes; a refused save changes nothing and names the field; the NSE list file is read strictly), LIVE 07:33
+  IST 23 Dec** (`/healthz build_commit`, save 07:32:39 IST, write_error None, pending 0). **THE OWNER'S SHIP
+  QUEUE IS EMPTY: every row they ordered (S10 part 1b through S46) is live.** Only S53 is left and **IT STILL
+  WAITS FOR THE OWNER'S WORD** (asked several times on 23 Dec, no answer). Its branch carries this note and
+  S46's deploy record, and is pushed as a DRAFT PR only so the work is not lost with the container and its 12
+  checks are ready - never merge it without the owner saying so. The session container restarted a fourth
+  time at ~07:29 IST 23 Dec; the scratchpad survived.
 - **23 DEC 06:26 IST (read first; supersedes the 05:26 bullet below for "what is live"). MAIN = `d1363c8` = S39
   (PR #272, XR-046: a market-damage reading dated after today is not fresh; Ocean refuses it with its own
   reason, the register falls back to its page panel), LIVE 06:26 IST 23 Dec** (`/healthz build_commit`, save

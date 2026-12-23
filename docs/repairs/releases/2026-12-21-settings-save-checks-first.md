@@ -56,3 +56,17 @@ Nifty-200 list); an edit was refused for a running name the owner never typed (p
 Refuted: a 1/0 switch box sent blank or 'nan' reads as OFF (decided behaviour since 27 Jul and 15 Oct; a
 browser cannot type 'nan' into a number box and a normal save posts 1/0); range checks on numbers (no
 limits are defined; inventing them is an owner decision - out-of-range values were accepted before too).
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#273 squash-merged 07:31 IST 23 Dec 2026 on the owner's order ("ship S46 after
+S39 once all 12 checks pass"; 22 Dec: "One at a time"), after three independent review rounds, all 12 CI
+checks passed on 21704c0, the full local suite passed (5,343) and with live health clean (market closed, no
+job running, before the 08:30 price top-up; last book save 06:26 IST, write_error None, pending exports 0).
+Main = `95b9de136be018a89b7c91fc9bb54a1284b8810b`.
+Live 07:33 IST 23 Dec: `/healthz` `build_commit` = `95b9de136be018a89b7c91fc9bb54a1284b8810b`, book save confirmed 07:32:39 IST by the new
+process, write_error None, pending exports 0.
+
+Runtime proof owed (owner login): a Settings save. A clean save still says saved; a save with a name that is
+not on the NSE list, a list that is too long, or a number that is not finite is refused, names what was
+wrong, and leaves the scan category and every field as they were.
