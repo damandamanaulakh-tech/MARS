@@ -247,3 +247,9 @@ de49341, the 09:20 rotation was complete, the 10:00 exit check had saved (10:01 
 Main = `6eb73c03be1aeeeb40630c8394de3ba764c06e8d`. Live 10:03 IST: `/healthz` `build_commit` = `6eb73c03be1aeeeb40630c8394de3ba764c06e8d`, book save confirmed 10:03:33 IST by the new
 process, write_error None, pending exports 0, `stop_reset` "not_run" (it waits 15 minutes after start-up). The step's own
 result is recorded with the next row's deploy.
+
+### The one-time step, 23 Dec 2026
+
+Ran once at 10:19:17 IST, about 16 minutes after start-up. `/healthz` `stop_reset`: state "done", **16 stops moved back down to the entry width,
+1 holding listed and left as it was, 28 not affected**. The book was saved at 10:19:23 IST, write_error None. The names and both stop levels
+are in Reports > Stop reset. A restart does not run it again: after the 11:22 IST restart the state still reads "done".

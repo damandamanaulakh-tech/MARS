@@ -57,3 +57,4 @@ No buy, size or stop rule changes. First effect: the December re-mark, on the fi
   `exit_due_month` (that test exists to make a new field declare itself).
 - Mutation check: 21 of 21 guards caught.
 - Independent review, 23 Dec: two low points (the stand-in bar, the wrong words for a live price), both fixed.
+- Full local suite: 5,472 passed, none failed (23 Dec 2026).

@@ -14,6 +14,14 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **23 DEC 11:22 IST (read first; supersedes the 10:03 bullet below for "what is live"). MAIN = `5020c13` = D37+S47 (PR #275: the
+  sector lists say since when they fail; the Kite research script keeps its tokens private), LIVE 11:22 IST 23 Dec** (`/healthz
+  build_commit`, save 11:22:07 IST, write_error None, pending 0). **S53's one-time stop reset RAN 10:19:17 IST: 16 stops moved back to the
+  entry width, 1 listed (left alone), 28 unaffected.** Queue after it, one PR at a time, each built, reviewed and suite-clean on its own local
+  branch: S28 -> S24 -> S7 part 1 -> S29 -> D7+D10 -> D27 -> D11 -> stock lists (D12 D13 D16 D28) -> price bars (D14 D15 D18 D29) -> NSE
+  evening files (D1 D31 D32 D45) -> open interest (D2 D45) -> small rows (D5 D22 D24 D34 D36 D42 D43), then D6 D17 D21 D23 D25 D26 D30 D33 D35
+  D38-D41, A21, S7 part 2. **FRED leaves a client that calls itself a browser waiting until it times out (measured 23 Dec); ask it with no
+  User-Agent of a browser.** Never name a dict key `clear`, `values`, `items`, `get`... when a template reads it with a dot.
 - **23 DEC 10:03 IST (read first; supersedes the 07:33 bullet below for "what is live"). MAIN = `6eb73c0` = S53
   (PR #274, OWN-STOPRESET-01: the one-time reset of stops the old danger code narrowed), LIVE 10:03 IST 23 Dec**
   (`/healthz build_commit`, save 10:03:33 IST, write_error None, pending 0). **OWNER 23 DEC ~08:27 IST: "Keep shipping the
