@@ -306,8 +306,10 @@ def _sector_lists_row(now: datetime) -> dict | None:
         reason += " No refresh has been saved yet; these are the lists shipped with the app."
     return {"key": "sector_lists", "name": "NSE index and sector membership lists",
             "url": si.URLS["Total Market"], "kind": "Market data", "status": status,
-            "as_of": info["oldest_observation"], "last_attempt": info["last_attempt"],
-            "last_success": info["newest_observation"], "error": ". ".join(problems), "reason": reason,
+            "as_of": info["oldest_observation"],
+            "last_attempt": max(info["last_attempt"], str(attempt.get("at") or "")) if unsaved else info["last_attempt"],
+            # the shipped copy's date is not the date of the last refresh
+            "last_success": "" if where == "store_unreadable" else info["newest_observation"], "error": ". ".join(problems), "reason": reason,
             "remedy": ("Automatic refresh at 08:50, 12:50 and 16:50 IST and at start-up; a list that fails is tried again "
                        "at the next slot. The danger layer's peer check needs the Total Market list; the sector lists "
                        "name the sector index a decision is compared with.")}

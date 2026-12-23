@@ -6406,7 +6406,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "trading/tests/test_sector_lists_failed_since_2026_12_23.py (15), web/tests/test_sector_lists_pages_2026_12_23.py (14); mutation check with NEW-29: 55 of 55; live read through the changed code 23 Dec: 15 of 15 lists (Cement 12 names). Full suite 5,446 passed, none failed, 23 Dec 2026.",
+    "test_result": "trading/tests/test_sector_lists_failed_since_2026_12_23.py (15), web/tests/test_sector_lists_pages_2026_12_23.py (15); mutation check with NEW-29: 60 of 60; live read through the changed code 23 Dec: 15 of 15 lists (Cement 12 names). Full suite 5,446 passed, none failed, 23 Dec 2026.",
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""
@@ -6434,7 +6434,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "trading/tests/test_kite_script_tokens_2026_12_23.py (24); mutation check with NEW-28: 55 of 55. Full suite 5,446 passed, none failed, 23 Dec 2026.",
+    "test_result": "trading/tests/test_kite_script_tokens_2026_12_23.py (25); mutation check with NEW-28: 60 of 60. Full suite 5,446 passed, none failed, 23 Dec 2026.",
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""

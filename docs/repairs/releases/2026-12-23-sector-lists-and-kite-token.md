@@ -101,12 +101,12 @@ None. The script is a research tool run by hand; the live app does not import it
 
 - `trading/tests/test_sector_lists_failed_since_2026_12_23.py` (15): the failure date, the browser header with
   redirects off, one age rule for decisions and pages, where the lists came from, any stored shape.
-- `web/tests/test_sector_lists_pages_2026_12_23.py` (14): the `/resources` row in every state, an expired copy never
+- `web/tests/test_sector_lists_pages_2026_12_23.py` (15): the `/resources` row in every state, an expired copy never
   called "in use", an unreadable database, an unsaved refresh, a fault costs only the row, a viewer is still
   refused; `/market-context` marks only the failing list.
-- `trading/tests/test_kite_script_tokens_2026_12_23.py` (24): no token on screen in any command-line form, private file,
+- `trading/tests/test_kite_script_tokens_2026_12_23.py` (25): no token on screen in any command-line form, private file,
   path checked before the token is spent, today's token wins, no `.env` read on import.
-- Mutation check: 55 of 55 guards caught.
-- Independent review (two readers, 23 Dec): 14 points raised; every one reproduced was fixed. On Windows the
+- Mutation check: 60 of 60 guards caught.
+- Independent review, two rounds (23 Dec): 14 points, then 3 on the fixes; every one reproduced was fixed. On Windows the
   token file is only as private as its folder; the script says so there instead of calling it private.
 - Full suite: 5,446 passed, none failed (23 Dec 2026).

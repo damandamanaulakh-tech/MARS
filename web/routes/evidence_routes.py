@@ -86,10 +86,11 @@ def market_context(request: Request):
         return JSONResponse({'scope': 'latest_current_ledger_and_journal_only', 'limit': 200,
                              'refresh': sector_context.status(),
                              'rows': [{k: d.get(k) for k in ('ticker','mode','path','id','at','market_context')} for d in rows]})
-    registry = si.snapshot()
+    registry, registry_from = si.read_snapshot()
     return templates.TemplateResponse(request, 'market_context.html', {
         'user': auth.current_user(request), 'active': 'scan', 'rows': rows,
         'refresh': sector_context.status(),
+        'registry_from': registry_from,
         'source_count': len(registry.get('sources', {})), 'source_total': len(si.FILES),
         'sources': [{'name': name, 'url': si.URLS[name],
                      'observation': (registry.get('sources') or {}).get(name),

@@ -143,16 +143,19 @@ def test_an_unreadable_database_is_not_described_as_a_fresh_app(cache, lists):
     assert r["status"] == "UNKNOWN"
     assert "could not be read from the database" in r["reason"]
     assert "No refresh has been saved yet" not in r["reason"]
+    assert r["last_success"] == ""          # the shipped copy's date is not a refresh
 
 
 @pytest.mark.parametrize("kind", ["write_unacknowledged", "store_unavailable", "failed_retained"])
 def test_a_refresh_that_was_not_saved_is_said_not_hidden_behind_stored(cache, lists, monkeypatch, kind):
-    monkeypatch.setattr(sector_context, "_last_result", {"status": kind, "at": SEEN})
+    LATER = "2026-12-23T03:25:00+00:00"
+    monkeypatch.setattr(sector_context, "_last_result", {"status": kind, "at": LATER})
     r = row()
     assert r["status"] == "NOT_STORED"
-    assert "The refresh at 2026-12-23 08:00 IST was not saved" in r["error"]
+    assert "The refresh at 2026-12-23 08:55 IST was not saved" in r["error"]
+    assert r["last_attempt"] == LATER and r["last_success"] == SEEN
     for fine in ("stored", "partial", "already_observed"):
-        monkeypatch.setattr(sector_context, "_last_result", {"status": fine, "at": SEEN})
+        monkeypatch.setattr(sector_context, "_last_result", {"status": fine, "at": LATER})
         assert row()["status"] == "STORED"
 
 
@@ -227,3 +230,12 @@ def test_market_context_says_an_expired_copy_is_no_longer_used(owner, lists):
     body = " ".join(owner.get("/market-context").text.split())
     assert "the list read 2020-01-01 05:30 IST is too old and is no longer used" in body
     assert "still using" not in body
+
+
+def test_market_context_says_when_the_saved_lists_could_not_be_read(owner, lists):
+    lists["snap"] = RuntimeError("store down")
+    body = owner.get("/market-context").text
+    assert "data-registry-unreadable" in body and "could not be read from the database just now" in body
+    for fine in (None, snapshot()):
+        lists["snap"] = fine
+        assert "data-registry-unreadable" not in owner.get("/market-context").text

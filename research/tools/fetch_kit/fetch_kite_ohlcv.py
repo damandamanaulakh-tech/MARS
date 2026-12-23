@@ -113,7 +113,12 @@ def load_access_token() -> str:
         token = ""
     except OSError as exc:
         raise SystemExit(f"The token file {path} cannot be read ({exc.strerror}).") from None
-    return token or (os.getenv(ACCESS_TOKEN_ENV) or "").strip()
+    given = (os.getenv(ACCESS_TOKEN_ENV) or "").strip()
+    if token and given and given != token:
+        saved = dt.datetime.fromtimestamp(os.path.getmtime(path))
+        print(f"Using the token saved in {path} on {saved:%d %b at %H:%M}; {ACCESS_TOKEN_ENV} holds a "
+              "different one. To use that one, delete the file.")
+    return token or given
 
 
 def auth(kite=None) -> str:

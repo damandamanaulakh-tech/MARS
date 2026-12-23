@@ -190,6 +190,17 @@ def test_the_token_just_saved_beats_an_old_one_in_the_environment(kit, typed, mo
     assert kit.fake.access == ACCESS
 
 
+def test_a_different_token_in_the_environment_is_not_passed_over_in_silence(kit, monkeypatch, capsys, tmp_path):
+    (tmp_path / ".kite_access_token").write_text("from-file\n")
+    monkeypatch.setenv("KITE_ACCESS_TOKEN", "from-env")
+    assert kit.load_access_token() == "from-file"
+    said = _shown(capsys)
+    assert "KITE_ACCESS_TOKEN holds a different one" in said and "from-env" not in said and "from-file" not in said
+    monkeypatch.setenv("KITE_ACCESS_TOKEN", "from-file")
+    kit.load_access_token()
+    assert _shown(capsys) == ""
+
+
 def test_the_fetch_names_what_is_wrong_when_there_is_no_token(kit, monkeypatch, tmp_path):
     with pytest.raises(SystemExit) as stop:
         kit.main([])
