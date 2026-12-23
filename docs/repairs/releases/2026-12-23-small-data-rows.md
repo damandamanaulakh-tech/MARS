@@ -35,6 +35,8 @@ MARS Upgrade Table rows D5, D22, D24, D34, D36, D42 and D43: approved. 23 Dec 20
 
 ## Tests
 
-- `web/tests/test_small_data_rows_2026_12_23.py` (21). Mutation check: 42 of 42 guards caught.
+- `web/tests/test_small_data_rows_2026_12_23.py` (22). Mutation check: 44 of 44 guards caught.
+- The full suite found a race before release: the scheduler announces a job's start after handing it over, so a quick job could end first and stay
+  listed as running. Such a job is now recorded once and never left running.
 - Four older test files now expect eleven series, with real saved FRED files and the ministry's answer.
 - Full suite pending.

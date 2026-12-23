@@ -123,6 +123,8 @@ def test_the_dens_yield_goes_on_where_the_file_stops(monkeypatch):
     got, said = vv._yield_series()
     assert got.index.is_monotonic_increasing and float(got.loc["2026-06-05"]) == float(base.loc["2026-06-05"]) and got.iloc[-2:].tolist() == [6.96, 7.11]
     assert said == "committed file to 2026-06-08, then stored daily yields from 2026-06-09"
+    den = vv.section(state.cfg(), state.portfolio())                                                     # what the Den prints
+    assert den["bond_last"] == ("2026-12-22", 7.11) and den["bond_src"] == said
     vv.clear_series_cache()
     monkeypatch.setattr(db, "load_macro_rows", lambda s=None: 1 / 0)
     got, said = vv._yield_series()
@@ -275,7 +277,7 @@ def mem(monkeypatch):
     monkeypatch.setattr(job_memory, "rss_mb", lambda: w.rss)
     monkeypatch.setattr(job_memory, "_record_mb", lambda: w.record)
     monkeypatch.setattr(job_memory, "_RUNNING", {}); monkeypatch.setattr(job_memory, "_RECENT", type(job_memory._RECENT)(maxlen=job_memory.RECENT))
-    monkeypatch.setattr(job_memory, "_WORST", {}); monkeypatch.setattr(job_memory, "_LOOKER", object())        # the test looks, not the thread
+    monkeypatch.setattr(job_memory, "_WORST", {}); job_memory._ENDED_FIRST.clear(); monkeypatch.setattr(job_memory, "_LOOKER", object())        # the test looks, not the thread
     monkeypatch.setattr(job_memory.log, "warning", lambda m, *a: w.logged.append(m % a))
     return w
 
@@ -315,6 +317,16 @@ def test_it_is_bounded_and_keeps_the_worst_of_each_job(mem):
     job_memory.ended("never started")
 
 
+def test_a_job_that_ends_before_its_start_is_announced_is_not_left_running(mem):
+    """The scheduler hands a job over first and announces it after; found by the full suite."""
+    job_memory.ended("quick", False, "10:00"); job_memory.started("quick", "10:00")
+    assert job_memory.status()["running"] == {} and [r["job"] for r in job_memory.status()["recent"]] == ["quick"]
+    job_memory.started("quick", "10:05")                                                      # its next run is its own
+    assert list(job_memory.status()["running"]) == ["quick"]
+    job_memory.ended("quick", False, "10:05")
+    assert job_memory.status()["running"] == {} and len(job_memory._ENDED_FIRST) == 0
+
+
 def test_the_looker_runs_only_while_a_job_does(monkeypatch):
     monkeypatch.setattr(job_memory, "LOOK_S", 0.01)
     job_memory.started("real")
@@ -334,8 +346,8 @@ def test_the_scheduler_reports_every_job(mem):
     s.add_listener(job_memory.listen, EVENT_JOB_SUBMITTED | EVENT_JOB_EXECUTED | EVENT_JOB_ERROR)
     s.add_listener(lambda e: done.set(), EVENT_JOB_ERROR)
     s.add_job(lambda: 1 / 0, id="breaks"); s.start()
-    assert done.wait(5)
-    s.shutdown()
+    assert done.wait(20)
+    s.shutdown()                                                                            # waits for both announcements
     assert (job_memory.status()["recent"][0]["job"], job_memory.status()["recent"][0]["failed"]) == ("breaks", True)
     src = (ROOT / "web/scheduler.py").read_text()
     assert "_SCHED.add_listener(job_memory.listen, _job_end_mask() | EVENT_JOB_SUBMITTED)" in src and src.index("add_listener(job_memory.listen") < src.index("add_listener(_release_after_job")

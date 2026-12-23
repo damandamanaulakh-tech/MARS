@@ -32,6 +32,7 @@ _RUNNING: dict = {}
 _RECENT: deque = deque(maxlen=RECENT)
 _WORST: dict = {}                  # job -> its highest reading since the app started
 _LOOKER = None
+_ENDED_FIRST: deque = deque(maxlen=50)      # the scheduler announces a start after it hands the job over: a quick job ends first
 
 
 def _record_mb() -> float:
@@ -61,10 +62,13 @@ def _looking() -> None:
         time.sleep(LOOK_S)
 
 
-def started(job: str) -> None:
+def started(job: str, run: str = "") -> None:
     global _LOOKER
     now = rss_mb() or 0.0
     with _LOCK:
+        if run and (job, run) in _ENDED_FIRST:
+            _ENDED_FIRST.remove((job, run))
+            return
         others = sorted(_RUNNING)
         for r in _RUNNING.values():
             r["with"].add(job)
@@ -75,12 +79,16 @@ def started(job: str) -> None:
             _LOOKER.start()
 
 
-def ended(job: str, failed: bool = False) -> None:
+def ended(job: str, failed: bool = False, run: str = "") -> None:
     now, record = rss_mb() or 0.0, _record_mb()
     with _LOCK:
         r = _RUNNING.pop(job, None)
-        if r is None:
-            return
+        if r is None:                              # over before its start was announced: no time to grow
+            if not run:
+                return
+            _ENDED_FIRST.append((job, run))
+            r = {"at": datetime.utcnow().isoformat(timespec="seconds"), "_t": time.monotonic(), "_record": record,
+                 "start_mb": now, "peak_mb": now, "with": set(_RUNNING)}
         peak = max(r["peak_mb"], now, record if record > r["_record"] else 0.0)
         row = {"job": job, "at": r["at"], "seconds": round(time.monotonic() - r["_t"], 1), "start_mb": round(r["start_mb"]),
                "peak_mb": round(peak), "end_mb": round(now), "with": sorted(r["with"]), "failed": failed}
@@ -96,8 +104,10 @@ def listen(event) -> None:
     """Scheduler listener for a job's start, end, error or skip. Never raises."""
     try:
         from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_SUBMITTED
-        (started(event.job_id) if event.code == EVENT_JOB_SUBMITTED
-         else ended(event.job_id, failed=event.code == EVENT_JOB_ERROR))
+        if event.code == EVENT_JOB_SUBMITTED:
+            started(event.job_id, str(event.scheduled_run_times[-1]))
+        else:
+            ended(event.job_id, event.code == EVENT_JOB_ERROR, str(event.scheduled_run_time))
     except Exception:                                          # noqa: BLE001
         log.debug("job memory reading failed", exc_info=True)
 
