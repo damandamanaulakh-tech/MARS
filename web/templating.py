@@ -25,6 +25,9 @@ def _logo_url_white() -> str:
     return override or "/static/img/logo-white.svg"
 
 
+from trading.stock_profile import words as _words  # noqa: E402
+
+templates.env.filters["grades"] = _words
 templates.env.globals["logo_url"] = _logo_url
 templates.env.globals["logo_url_white"] = _logo_url_white
 

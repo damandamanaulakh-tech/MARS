@@ -9,7 +9,7 @@ from trading import decision_evidence as de, entry_rules, quote_evidence as qe
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from .. import auth, market_gate, market_panels as mp, nse_files, state
+from .. import auth, market_gate, market_panels as mp, nse_files, state, stock_checks
 from ..templating import templates
 
 
@@ -194,6 +194,7 @@ def scan_view(request: Request, error: str | None = None):
             "segments": {segment: LABELS[segment] for segment in OWNER_SEGMENTS},
             "scan_mode": scan_mode,
             "picks": picks,
+            "beats": stock_checks.beats(p),
             "watch": watch,
             "volume_view": _volume_gates_view(p.scan_matrix or {}, cfg),
             "pre_rise_on": _pre_rise_on(p),

@@ -290,21 +290,30 @@ def load_fundamentals(symbol: str) -> dict[str, dict[str, float]]:
     figure). No store = the CSV alone, the pre-Node-3 world."""
     global _fund_cache
     if not _fund_cache:
+        table: dict = {}                    # filled aside, put in place at once: no reader sees half of it
         try:
             with open(_FUND_CSV) as f:
                 for r in csv.DictReader(f):
-                    _fund_cache.setdefault(r["symbol"], {}).setdefault(
+                    table.setdefault(r["symbol"], {}).setdefault(
                         r["field"], {})[r["as_of"]] = float(r["value"])
         except OSError:
             log.warning("register_v4: fundamentals CSV missing")
         try:
             from trading import data_refresh as _dr
             for r in _dr.stored_fundamentals_rows():
-                _fund_cache.setdefault(r["symbol"], {}).setdefault(
+                table.setdefault(r["symbol"], {}).setdefault(
                     r["field"], {})[r["as_of"]] = float(r["value"])
         except Exception as e:                                # noqa: BLE001
             log.warning("register_v4: fundamentals overlay failed: %s", e)
+        _fund_cache.update(table)
+        return table.get(symbol, {})
     return _fund_cache.get(symbol, {})
+
+
+def all_fundamentals() -> dict:
+    """{symbol: {field: {as_of: value}}} of every company with stored figures. Read only."""
+    load_fundamentals("")
+    return _fund_cache
 
 
 def clear_fundamentals_cache() -> None:

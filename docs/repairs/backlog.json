@@ -6970,5 +6970,33 @@
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": "U1, U13, U24, Z3, F8, U30, B4, A10"
+  },
+  {
+    "id": "NEW-47",
+    "priority": "P3",
+    "area": "Reports",
+    "finding": "A stock's page showed the score and the segments only: no word for its inputs, no standing among the scanned stocks, no price levels, no trend shape, no Graham number, no rank within the industry, and none of the tested formulas of other apps.",
+    "impact": "The owner had to look these up elsewhere.",
+    "source_severity": "LOW",
+    "source_status": "Owner request 24 Dec 2026 (rows P7 P8 B3 B2 P4 A24 U7 U19)",
+    "updated_state": "LOCAL_TESTED",
+    "review_note": "",
+    "draft_state": "BUILT",
+    "proposed_fix": "A section 'Grades and formula checks' on a stock's page, the standing on the Scan page, and Momentum buys in weak companies on the report card.",
+    "effort": "M",
+    "source_evidence": "docs/repairs/releases/2026-12-24-grades-and-formula-checks.md",
+    "source_origin": "MARS Upgrade Table, Shipment set 2, part 3",
+    "owner_decision": "24 Dec 2026: make a fresh set of shipment with all formula addition where the table says not in MARS.",
+    "owner_note": "",
+    "current_evidence": "docs/repairs/releases/2026-12-24-grades-and-formula-checks.md",
+    "related_id": "",
+    "acceptance": "The owner opens a stock's page and sees its standing, trend shape, levels, Graham number, industry rank and the 18 formulas with their record.",
+    "workflow": "IN_PROGRESS",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "web/tests/test_stock_checks_2026_12_24.py (65); mutation check 113 of 113; full local suite 6,533 passed, none failed, 24 Dec 2026.",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": "P7, P8, B3, B2, P4, A24, U7, U19"
   }
 ]

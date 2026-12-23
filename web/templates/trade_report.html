@@ -94,6 +94,17 @@
 </section>
 {% endif %}
 
+{% if r.company == "failed" %}<p class="text-xs text-amber-800 mt-6" data-report-companies-failed>Momentum buys in weak companies could not be worked out just now.</p>
+{% elif r.company and (r.company.weak.n or r.company.rest.n) %}{% set co = r.company %}
+<section class="bg-white border border-line p-4 lg:p-6 mt-6" id="companies" data-report-companies>
+  <h2 class="font-bold text-lg">Momentum buys in weak companies</h2>
+  <p class="text-xs text-ink-soft mt-1 mb-3">Weak: a return on equity under {{ '%.1f' % co.low }}% (the lowest third of the companies with figures), debt above the equity, or no equity left (banks and lenders aside), on the figures of the last year that had ended 45 days before the buy. {{ co.unknown }} trade(s) have no such figures.</p>
+  <div class="overflow-x-auto"><table class="w-full text-sm tabular-nums"><thead class="text-[10px] tracking-widest text-ink-faint uppercase border-b border-line"><tr><th class="text-left px-2 py-2">Company</th><th class="text-right px-2 py-2">Trades</th><th class="text-right px-2 py-2">Winners</th><th class="text-right px-2 py-2 whitespace-nowrap">Each trade</th></tr></thead><tbody>
+  {% for name, x in (('Weak', co.weak), ('The others', co.rest)) %}<tr class="border-b border-line last:border-0"><th scope="row" class="text-left px-2 py-2 font-normal">{{ name }}</th><td class="text-right px-2 py-2">{{ x.n }}</td><td class="text-right px-2 py-2">{{ '%.0f%%' % x.win if x.win is not none else '—' }}</td><td class="text-right px-2 py-2 {{ tone(x.each) }}">{{ pc(x.each, 2) }}</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+{% endif %}
+
 <section class="bg-white border border-line p-4 lg:p-6 mt-6" id="patterns" data-report-patterns>
   <h2 class="font-bold text-lg">Patterns in the buys</h2>
   <p class="text-xs text-ink-soft mt-1 mb-3">The {{ r.n_plan }} finished trades the segments bought and sold themselves. Few trades in a line prove little.</p>

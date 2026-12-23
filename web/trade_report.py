@@ -357,6 +357,23 @@ def patterns(rows: list) -> list:
             table("Size of the buy", size, [s[2] for s in SIZES])]
 
 
+def by_company(rows: list, everyone: dict, industry: dict, today: str) -> dict | None:
+    """Row P4: finished Momentum trades in companies with weak figures against the rest, each
+    judged on the figures known on the day it was bought."""
+    from trading import stock_profile as SP
+    roes = [y["roe"] for y in SP.figures(everyone, today).values() if y["roe"] is not None]
+    if not roes:
+        return None
+    low, got = float(np.percentile(roes, 100 / 3)), {True: [], False: []}
+    for b in rows:
+        s = b["ticker"].rsplit(".", 1)[0]
+        tag = SP.weak(SP.known_on(everyone.get(s) or {}, b["day"]), low, industry.get(s) == "Financial Services")
+        if tag is not None:
+            got[tag].append(100 * b["net"] / b["spent"])
+    show = lambda v: {"n": len(v), "win": 100 * float(np.mean([x > 0 for x in v])), "each": float(np.mean(v))} if len(v) >= FEW else {"n": len(v), "win": None, "each": None}
+    return {"weak": show(got[True]), "rest": show(got[False]), "unknown": len(rows) - len(got[True]) - len(got[False]), "low": 100 * low}
+
+
 def card(key: str, rows: list, prices: dict, days: list) -> dict:
     """One group's whole scorecard."""
     done = [b for b in rows if not b["open"]]
@@ -391,7 +408,16 @@ def card(key: str, rows: list, prices: dict, days: list) -> dict:
     return out
 
 
-def report(portfolio, prices_of, picks: list | None = None, older=None) -> dict:
+def _split_companies(rows: list, companies, today: str):
+    """by_company, or "failed": a fault in the company figures must not take the cards along."""
+    try:
+        return by_company(rows, *companies(), today)
+    except Exception:                                       # noqa: BLE001
+        log.exception("trade report: weak companies")
+        return "failed"
+
+
+def report(portfolio, prices_of, picks: list | None = None, older=None, companies=None) -> dict:
     rows, bad = buys(portfolio, older)
     picks = picks or []
     if not rows:
@@ -402,7 +428,7 @@ def report(portfolio, prices_of, picks: list | None = None, older=None) -> dict:
     days = sorted({d for bars in prices.values() for d in bars[0] if d >= first} | {p["day"] for b in rows for p in b["parts"]} | {b["day"] for b in rows})
     cards = [card(k, g, prices, days) for k in LABEL for g in [[b for b in rows if b["group"] == k]] if g]
     plan = [b for b in rows if b["group"] not in (OWN, "unknown") and not b["open"]]
-    return {"cards": cards, "bad": bad, "patterns": patterns(plan), "fills": fills([b for b in rows if b["group"] not in (OWN, "unknown")], prices), "n_plan": len(plan), "days": len(days), "since": first, "to": days[-1],
+    return {"cards": cards, "bad": bad, "patterns": patterns(plan), "fills": fills([b for b in rows if b["group"] not in (OWN, "unknown")], prices), "n_plan": len(plan), "company": _split_companies([b for b in plan if b["group"] == "nifty200_momentum"], companies, days[-1]) if companies else None, "days": len(days), "since": first, "to": days[-1],
             "no_prices": sorted({b["ticker"] for b in rows if b["ticker"] not in prices}), "picks": after_sale(pick_moves(picks, prices)), "n_picks": len(picks)}
 
 
@@ -421,6 +447,14 @@ def unbought_picks(portfolio) -> list:
         for doc in db.load_scan_readings("intraday", since):
             out |= {(doc["day"], t) for t, why in _open(doc)[1].items() if why == "intraday_entries_off"}
     return sorted(out)
+
+
+def companies() -> tuple:
+    """({symbol: yearly figures}, {symbol: NSE industry})."""
+    from trading import register_v4
+
+    from . import sector_labels
+    return register_v4.all_fundamentals(), {t[:-3]: r["industry"] for t, r in sector_labels.nse_index()["rows"].items() if t.endswith(".NS")}
 
 
 def older_buys(ids: list) -> dict:
@@ -444,7 +478,7 @@ def view() -> dict:
             return _KEPT["r"]
         t = time.monotonic()
         try:
-            r = report(p, load_prices, unbought_picks(p), older_buys)
+            r = report(p, load_prices, unbought_picks(p), older_buys, companies)
         except Exception as e:                                  # noqa: BLE001
             log.exception("trade report card")
             return {"error": type(e).__name__, "cards": []}
