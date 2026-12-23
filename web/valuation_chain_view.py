@@ -935,12 +935,32 @@ def peer_base(prices: Optional[dict] = None) -> tuple[list, str, str]:
     return base, built, src
 
 
+def _shares_changed(ticker: str, since: Any) -> str:
+    """Row S29: '' or why `ticker`'s filed share figures of `since` do not fit
+    today's price. An unknown list leaves nobody out: a table without peers
+    would silence every stock, and the stock's own check already refuses then."""
+    from trading import corporate_actions as ca
+    try:
+        acts = ca.share_actions_between(ticker, str(since)[:10], date.today()) if since else None
+    except Exception:                                   # noqa: BLE001
+        log.exception("share actions of %s", ticker)
+        return ""
+    return f"{acts[-1].get('subject')} on {acts[-1]['ex_date']}" if acts else ""
+
+
+def _share_log_day() -> str:
+    from trading import corporate_actions as ca
+    return f"{ca.share_log_info().get('day')}|{ca.window_info().get('day')}"
+
+
 def _peer_table_stale(today: str) -> bool:
     """The priced peer table needs (re)building: another day, or it was
     priced from the repo copy while a render's database gate was closed and
     the current render's database still answers."""
     if _PEER_CACHE.get("day") != today:
         return True
+    if _PEER_CACHE.get("share_log") != _share_log_day():
+        return True                                     # row S29: a split read since may remove a peer
     return bool(_PEER_CACHE.get("degraded")) and not _gate().down
 
 
@@ -966,14 +986,16 @@ def _ensure_peer_table() -> bool:
     with _PEER_LOCK:
         if _peer_table_stale(today):
             by_method: dict = {}
+            log_day = _share_log_day()
             try:
                 prices = _peer_prices()
                 base, _built, _src = peer_base(prices)
-                by_method = pipeline.peer_rows_from_base(base, prices.get)
+                by_method = pipeline.peer_rows_from_base(base, prices.get, _shares_changed)
             except Exception:                           # noqa: BLE001
                 log.exception("valuation chain: peer table failed")
             _PEER_CACHE["by_method"] = by_method
             _PEER_CACHE["day"] = today
+            _PEER_CACHE["share_log"] = log_day
             # Priced from the repo copy because THIS render's database
             # gate closed: rebuilt by a later open whose database answers.
             _PEER_CACHE["degraded"] = _gate().down
@@ -1032,6 +1054,8 @@ def peer_multiples(method: str, exclude: str = "") -> dict:
                 "source": "peer table not built — the §12 time budget was spent"}
     rows = [r for r in (_PEER_CACHE["by_method"].get(method) or [])
             if r.get("ticker") != exclude]
+    gone = [str(r["ticker"]).replace(".NS", "") for r in rows if r.get("left_out")]
+    rows = [r for r in rows if not r.get("left_out")]
 
     def _med(key: str) -> Optional[float]:
         xs = [r[key] for r in rows if V.num(r.get(key)) and r[key] > 0]
@@ -1041,7 +1065,8 @@ def peer_multiples(method: str, exclude: str = "") -> dict:
     return {"n": len(rows), "pe_median": _med("pe"), "pb_median": _med("pb"),
             "ev_ebitda_median": _med("ev_ebitda"), "ev_sales_median": _med("ev_sales"),
             "source": (f"median of {len(rows)} same-route Nifty-200 names (ASSUMED peers"
-                       + (f"; statements base built {built}" if built else "") + ")")}
+                       + (f"; statements base built {built}" if built else "")
+                       + (f"; left out, split or bonus since their statements: {', '.join(gone)}" if gone else "") + ")")}
 
 
 def _sector_map() -> dict:
@@ -1456,7 +1481,7 @@ def row_for(ticker: str, cfg, p, *, show_terms: bool = False,
     )
     accepted = _evaluate_kwargs()
     extra = {"owner_inputs": owner_inputs or None, "peer_rows": peer_table_rows,
-             "price_of": subsidiary_price}
+             "price_of": subsidiary_price, "left_out": _shares_changed}
     if tested_rule:
         # the item-19 exit record: E101 live for IT-services routes
         if "e101_it_rupee" not in accepted:

@@ -181,6 +181,10 @@ def start_if_enabled() -> None:
                        id="ca_window_0900")
         _SCHED.add_job(_ca_window_evening, "cron", day_of_week="mon-fri", hour=18, minute=40,
                        id="ca_window_evening")
+        from datetime import timedelta as _share_log_td
+        _SCHED.add_job(_share_log_refresh, "date", args=["start-up"],
+                       run_date=startup_catchup_run_date(ist, _share_log_td(seconds=60)),
+                       id="share_log_startup", max_instances=1)
         # 09:05 IST: filings feed v1 — company announcements for held +
         # watchlist names (owner-approved 2026-07-26). Before the scan so
         # the desk shows the morning's news next to the picks.
@@ -764,7 +768,39 @@ def ca_window_status() -> dict:
     """For /healthz: what is held and whether today's ask is failing. Memory only."""
     from trading import corporate_actions as tca
     return {**tca.window_info(), "read_today": ca_window_today(),
-            "failed_since": _CA_WINDOW_LAST.get("failed_since")}
+            "failed_since": _CA_WINDOW_LAST.get("failed_since"), "share_log": tca.share_log_info()}
+
+
+_SHARE_LOG_LOCK = threading.Lock()
+
+
+def _share_log_refresh(where: str, fetch=None, force: bool = False) -> bool:
+    """Row S29: the market's splits and bonuses of the last two years (one call,
+    about 1.2 MB). Read at start-up when the stored list is over a day old and
+    every evening; never inside an exit pass or a scan. Never raises."""
+    from datetime import date as _date
+    from trading import corporate_actions as tca
+    from . import db
+    if not _SHARE_LOG_LOCK.acquire(blocking=False):
+        return False
+    try:
+        today = _date.fromisoformat(_ist_today_iso())
+        held = tca.share_log_info().get("day")
+        if held and not force and (today - _date.fromisoformat(held)).days <= 1:
+            return True
+        snap = (fetch or tca.fetch_share_log)(today)
+        if not snap or not tca.set_share_log(snap):
+            log.warning("[%s] NSE's two-year share-action list was not read", where)
+            return False
+        if not db.save_share_log(snap):
+            log.warning("[%s] the share-action list is held but not saved", where)
+        log.info("[%s] share-action list: %d rows since %s", where, len(snap["rows"]), snap["from"])
+        return True
+    except Exception:                               # noqa: BLE001
+        log.exception("[%s] share-action list", where)
+        return False
+    finally:
+        _SHARE_LOG_LOCK.release()
 
 
 def _ca_window_tick() -> None:
@@ -772,6 +808,7 @@ def _ca_window_tick() -> None:
     from trading.calendars import is_trading_day
     if is_trading_day():
         _ca_window_ask("pre-open")
+        _share_log_refresh("pre-open")          # row S29: only when over a day old
 
 
 def _ca_window_evening() -> None:
@@ -780,6 +817,7 @@ def _ca_window_evening() -> None:
     from trading.calendars import is_trading_day
     if is_trading_day():
         _ca_window_ask("evening", force=True)
+        _share_log_refresh("evening", force=True)
 
 
 def _note_ca_unknown_today(p, where: str) -> None:

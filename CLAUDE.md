@@ -14,6 +14,12 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **23 DEC 16:34 IST (read first; supersedes the 15:04 bullet below for "what is live"). MAIN = `150e110` = S7 part 1 (PR #278: a split or
+  bonus NSE has announced reaches the app before the stop is checked), LIVE 16:34 IST 23 Dec** (`/healthz build_commit`, save 16:33:50 IST,
+  write_error None, pending 0; `/healthz corporate_actions` shows whether today's NSE list was read). Queue after it, one PR at a time, each
+  built and reviewed on its own local branch: S29 -> D7+D10 -> D27 -> D11 -> stock lists -> price bars -> NSE evening files -> open interest ->
+  small rows -> more data -> labels, news and filings -> company facts -> S7 part 2 -> A20+A21 (New strategy).
+  **A test that opens the app (`with TestClient(app)` or `.__enter__()`) starts the 60-second health timer for the whole test process.**
 - **23 DEC 15:04 IST (read first; supersedes the 13:04 bullet below for "what is live"). MAIN = `b945804` = S24 (PR #277: cash the
   owner puts in or takes out is not read as a loss), LIVE 15:04 IST 23 Dec** (`/healthz build_commit`, save 15:04:15 IST, write_error
   None, pending 0). Queue after it: S7 part 1 -> S29 -> D7+D10 -> D27 -> D11 -> stock lists -> price bars -> NSE evening files ->

@@ -86,6 +86,10 @@ def _valuation(ticker: str, last_close: float, today, cfg) -> dict:
             return {"target": None, "reason": "no_reader"}
         rec = VE.records_for([ticker]).get(ticker)
         target, diag = VE.target_from_record(rec, last_close, today)
+        if target is not None:
+            refused = VE.share_basis(rec, ticker, today)        # row S29, as the engine applies it
+            if refused:
+                target, diag = None, refused
         return {"target": target, "reason": str((diag or {}).get("reason") or ""),
                 "asof": (rec or {}).get("asof") if isinstance(rec, dict) else None,
                 "verdict": (rec or {}).get("verdict") if isinstance(rec, dict) else None}
@@ -98,6 +102,14 @@ _VALUATION_WHY = {
     "no_reader": "no stored valuation record is available here",
     "no_record": "no valuation record is stored for this stock",
     "below_margin": "the valuation target is not at least 5% above the price",
+    "share_action_after_statements": ("the number of shares changed (a split, bonus or consolidation) after the "
+                                      "statements this valuation is built from, so its per-share target does not "
+                                      "fit today's price"),
+    "statements_older_than_the_list": ("the statements this valuation is built from are over two years old, older than "
+                                       "the list of splits and bonuses the app reads"),
+    "share_actions_not_known": ("the list of splits and bonuses since the company's statements has not been read, "
+                                "so the target cannot be trusted yet"),
+    "statement_date_unknown": "the stored valuation does not say which year's statements it is built from",
 }
 
 

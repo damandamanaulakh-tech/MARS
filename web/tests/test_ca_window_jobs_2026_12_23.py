@@ -40,6 +40,7 @@ def nse(monkeypatch):
     monkeypatch.setattr(db, "save_ca_window", lambda snap: box.setdefault("saved", []).append(snap) or True)
     monkeypatch.setattr(scheduler, "_refetch_history", lambda *a, **k: True)
     monkeypatch.setenv("SB_CA_FETCH_ON_APPLY", "1")
+    monkeypatch.setattr(scheduler, "_share_log_refresh", lambda *a, **k: True)     # row S29 has its own tests
     return box
 
 
@@ -219,7 +220,8 @@ def test_the_health_page_says_when_the_list_was_read_and_names_no_stock(nse, mon
     from web.main import app
     monkeypatch.setattr(health_stats, "snapshot", lambda: {})
     body = TestClient(app).get("/healthz").json()["corporate_actions"]
-    assert body == {"day": None, "at": None, "from": None, "to": None, "rows": 0, "in_use": False, "read_today": False, "failed_since": None}
+    assert body == {"day": None, "at": None, "from": None, "to": None, "rows": 0, "in_use": False, "read_today": False,
+                    "failed_since": None, "share_log": {"day": None, "from": None, "rows": 0}}           # row S29
     scheduler._ca_window_ask("08:50")
     resp = TestClient(app).get("/healthz")
     body = resp.json()["corporate_actions"]

@@ -1548,6 +1548,7 @@ def _bootstrap() -> None:
         # row S7: the last market-wide list, so a restart before NSE answers
         # still knows the splits it announced
         _tca.set_window(db.load_ca_window())
+        _tca.set_share_log(db.load_share_log())             # row S29
     except Exception:
         log.exception("corporate-actions store reader attach failed")
 

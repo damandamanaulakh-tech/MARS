@@ -35,7 +35,9 @@ RECORD_KEYS = {"ticker", "asof", "verdict", "range_status", "base_target", "low"
                "high", "family", "method", "sector_index", "beta", "beta_n",
                "version", "drafted", "price", "note",
                # batch-3 review (2026-10-21): the record says which rule valued it
-               "rule", "tested_rule"}
+               "rule", "tested_rule",
+               # row S29 (23 Dec 2026): the year-end the per-share figures come from
+               "statement_period_end"}
 
 
 def _owner() -> TestClient:

@@ -255,6 +255,8 @@ def record_from_row(ticker: str, rec: dict, closes: Optional[pd.Series],
         "sector_index": idx_name or vc.MARKET_INDEX_LABEL,
         "beta": _n(b.get("beta")), "beta_n": int(b.get("n") or 0),
         "version": rec.get("version") or "", "drafted": bool(rec.get("drafted")),
+        # row S29: the year-end the per-share figures come from
+        "statement_period_end": str((rec.get("snapshot") or {}).get("period_end") or "")[:10],
         "price": _n(rec.get("price")),
         "rule": RECORD_RULE, "tested_rule": tested,
         "note": (f"{where or 'precompute'}: default assumptions"

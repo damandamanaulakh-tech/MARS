@@ -3010,11 +3010,18 @@ class TradingEngine:
         else:
             rec = VE.records_for([pick["ticker"]]).get(pick["ticker"])
             target, vdiag = VE.target_from_record(rec, fill, today)
+            if target is not None:
+                # row S29: a split or bonus since the statements makes the base
+                # too high by its ratio
+                refused = VE.share_basis(rec, pick["ticker"], today)
+                if refused:
+                    target, vdiag = None, refused
         if target is None:
             pick["val_target"] = {"source": "k_atr", "reason": vdiag.get("reason"),
                                   "k_atr_target": k_atr}
             pick["target_diag"] = {**k_diag, "k_atr_target": k_atr,
-                                   "valuation": vdiag.get("reason")}
+                                   "valuation": vdiag.get("reason"),
+                                   **({"valuation_detail": vdiag} if vdiag.get("ex_date") else {})}
             return k_atr
         sector_index = rec.get("sector_index") or VE.MARKET_SECTOR
         kind, name = VE.leg_for(sector_index)
@@ -3141,6 +3148,11 @@ class TradingEngine:
                             f"(its record reads {(rec or {}).get('base_target')} "
                             f"against an entry of {float(pos.entry_price or 0.0):,.2f}). "
                             "It is not re-targeted; it keeps its current target.")})
+            return
+        # row S29: bought after a split or bonus the statements do not carry -
+        # the position absorbed nothing, so the check above cannot see it. Not
+        # known today = asked again at the next pass.
+        if VE.share_basis(rec, t, today):
             return
         # the study's re-target read a verdict on that same close: a price
         # now above base x 1.10 or the range high would read unattractive

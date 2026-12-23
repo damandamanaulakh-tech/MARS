@@ -1323,6 +1323,32 @@ def load_ca_window():
     return doc or None
 
 
+def save_share_log(snapshot: dict) -> bool:
+    """Row S29: the market's splits and bonuses of the last two years, as one
+    document replaced whole. True only when the database confirms it."""
+    if not _CONNECTED or _DB is None:
+        return False
+    try:
+        return _DB.settings.replace_one({"_id": "share_log"}, {**snapshot, "_id": "share_log"},
+                                        upsert=True).acknowledged is True
+    except Exception as e:
+        log.warning("Mongo save_share_log failed: %s", e)
+        return False
+
+
+def load_share_log():
+    if not _CONNECTED or _DB is None:
+        return None
+    try:
+        doc = _DB.settings.find_one({"_id": "share_log"})
+    except Exception as e:
+        log.warning("Mongo load_share_log failed: %s", e)
+        return None
+    if doc:
+        doc.pop("_id", None)
+    return doc or None
+
+
 def load_corporate_actions(symbols=None) -> list:
     """Stored raw CA rows for the symbols (all when None). [] when Mongo is
     down — the reader then falls back to the committed file."""
