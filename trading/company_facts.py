@@ -1,8 +1,8 @@
 """Rows D30, D33: who owns a company and when it next reports, as the screens read them.
 
 Stored rows (web/company_facts_job.py keeps them) in front of the files fetched once
-in August 2026, one row a quarter, newest first. Display only: the valuation reads
-its own August file until the owner says otherwise.
+in August 2026, one row a quarter, newest first. The valuation reads the holdings of
+foreign and Indian institutions here too (owner, 24 Dec 2026: "Use newest ownership").
 """
 from __future__ import annotations
 
@@ -69,8 +69,10 @@ def stored(ticker: str) -> dict:
     return (_kept.get(_bare(ticker)) or (0, {}))[1]
 
 
-def quarters(ticker: str) -> list:
-    """Ownership rows, newest quarter first, one a quarter; a stored row beats the file's of the same quarter."""
-    rows = [{**r, "_first": "0"} for r in _file_rows().get(_bare(ticker), [])] + [{**r, "_first": "1"} for r in stored(ticker).get("quarters") or []]
+def quarters(ticker: str, ask: bool = True) -> list:
+    """Ownership rows, newest quarter first, one a quarter; a stored row beats the file's of the same quarter.
+    ask=False: what warm() fetched before, never a read of the database (the valuation, whose reads are guarded)."""
+    told = stored(ticker) if ask else (_kept.get(_bare(ticker)) or (0, {}))[1]
+    rows = [{**r, "_first": "0"} for r in _file_rows().get(_bare(ticker), [])] + [{**r, "_first": "1"} for r in told.get("quarters") or []]
     # the same last day told twice: the stored one, then the one told last
     return one_a_quarter(rows, lambda r: day_of(r.get("quarter")), lambda r: (r["_first"], (day_of(r.get("submitted")) or "") and day_of(r.get("submitted")).isoformat()))

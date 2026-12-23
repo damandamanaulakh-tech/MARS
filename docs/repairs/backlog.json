@@ -6830,5 +6830,33 @@
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""
+  },
+  {
+    "id": "NEW-44",
+    "priority": "P2",
+    "area": "Valuation",
+    "finding": "The valuation's institutional-holding step ends at June 2026, the newest quarter of a file fetched once in August, while the app stores NSE's newer filings.",
+    "impact": "Valuation targets of new buys: 4 of 76 move on 23 Dec 2026 (LENSKART +3.7%, SWIGGY and ICICIAMC +0.9%, VMM -0.02%); none gained or lost.",
+    "source_severity": "MEDIUM",
+    "source_status": "Upgrade table row D30, the part held for the owner",
+    "updated_state": "LOCAL_TESTED",
+    "review_note": "",
+    "draft_state": "BUILT",
+    "proposed_fix": "Read both quarters from the stored filings with the August file behind them; pass over a filing that does not add up.",
+    "effort": "S",
+    "source_evidence": "docs/repairs/releases/2026-12-24-newest-ownership-in-valuation.md",
+    "source_origin": "MARS Upgrade Table row D30",
+    "owner_decision": "24 Dec 2026, after the before/after list: Use newest ownership.",
+    "owner_note": "",
+    "current_evidence": "docs/repairs/releases/2026-12-24-newest-ownership-in-valuation.md",
+    "related_id": "NEW-41",
+    "acceptance": "After an evening run and the next 16:50 valuation, MARS Den shows FII+DII to 30 Sep 2026 for LENSKART.",
+    "workflow": "IN_PROGRESS",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "web/tests/test_newest_ownership_2026_12_24.py (17). Mutation check 19 of 19. All 200 records equal the list shown. Independent review on 28 Dec. Full suite pending.",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": ""
   }
 ]

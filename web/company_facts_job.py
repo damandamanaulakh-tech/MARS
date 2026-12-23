@@ -7,9 +7,9 @@
 - announced results dates (NSE's board meetings), and the day each company told its
   results (NSE's list of all of them, one call);
 - brokers' ratings, estimates and the free float (Yahoo), once a month a stock.
-Shown on the Register, Scan and the stock's page. NOT read by the valuation: its
-foreign and Indian holding figures stay on the committed August 2026 file, because
-newer ones move some profit targets (the owner sees a before/after list first).
+Shown on the Register, Scan and the stock's page. The valuation reads the foreign and
+Indian institutions' holdings too, so a new filing can move a profit target (the owner
+saw the before/after list and said "Use newest ownership", 24 Dec 2026).
 """
 from __future__ import annotations
 

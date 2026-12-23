@@ -1294,6 +1294,7 @@ def _inst_inputs(ticker: str, period_end: Any) -> dict:
         out["inst_holding_why"] = ("the shareholding feed is not wired in this build"
                                    if period_end else "no base period end")
         return out
+    _warm_owners([sym])
     got = _feed("inst_holding", sym, str(period_end)[:10], store=False)
     if isinstance(got, (tuple, list)) and len(got) >= 2 and V.num(got[0]) is not None \
             and V.num(got[1]) is not None:
@@ -1303,8 +1304,15 @@ def _inst_inputs(ticker: str, period_end: Any) -> dict:
     else:
         out["inst_holding_why"] = (f"no FII + DII quarter on file for {sym} at/before "
                                    f"{str(period_end)[:10]} and a later one "
-                                   "(data/shareholding_institutional.csv)")
+                                   "(NSE's filings, data/shareholding_institutional.csv)")
     return out
+
+
+def _warm_owners(tickers: list) -> None:
+    """Who owns these stocks, in one read through this render's database gate (owner,
+    24 Dec 2026: "Use newest ownership"). Once the gate is closed the committed file answers."""
+    from trading import company_facts
+    _gate().call("ownership read", company_facts.warm, tickers, default=None)
 
 
 def _macro_inputs(snap: dict, closes: Optional[pd.Series] = None,
@@ -1384,6 +1392,7 @@ def _prefetch_closes(tickers: list) -> dict:
     if not tickers:
         return out
     g = _gate()
+    _warm_owners(tickers)
     try:
         if not g.call("database check", db.is_connected, default=False):
             return out

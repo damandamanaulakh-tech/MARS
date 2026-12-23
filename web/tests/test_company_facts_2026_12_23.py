@@ -79,19 +79,6 @@ def test_a_stored_quarter_comes_first_and_a_change_is_of_one_quarter():
         cf.set_reader(None)
 
 
-def test_the_valuation_still_reads_its_august_file():
-    from web import valuation_chain_view as chain
-    stored = {"360ONE": {"quarters": [_row("2026-09-30", 1.0)]}}
-    before = macro_feeds.inst_holding("360ONE", "2026-03-31")
-    cf.set_reader(lambda names: stored)
-    try:
-        assert macro_feeds.inst_holding("360ONE", "2026-03-31") == before and before[3] == "2026-06-30"
-        assert "company_facts" not in (ROOT / "web/valuation_chain_view.py").read_text() + (ROOT / "web/valuation_exit_feed.py").read_text() + (ROOT / "trading/engine.py").read_text()
-        assert chain._inst_inputs("360ONE.NS", "2026-03-31")
-    finally:
-        cf.set_reader(None)
-
-
 def test_the_danger_check_never_waits_for_the_database():
     asked = []
     cf.set_reader(lambda names: asked.append(names) or {})

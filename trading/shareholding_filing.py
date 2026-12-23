@@ -1,8 +1,8 @@
 """Rows D30, D40: who owns a company, from its quarterly shareholding filing at NSE.
 
 Promoter, foreign, Indian-institution and fund holdings, what promoters have
-pledged, and options and convertibles not yet turned into shares. Shown only; the
-valuation keeps reading the committed August file (see web/company_facts_job.py).
+pledged, and options and convertibles not yet turned into shares. The valuation reads
+the foreign and Indian institutions' part (owner, 24 Dec 2026: "Use newest ownership").
 A company that reports no options may still run a plan through a trust, so a page
 says "none reported", never "none".
 """

@@ -43,7 +43,6 @@ log = logging.getLogger(__name__)
 
 _DATA = Path(__file__).resolve().parents[1] / "data"
 REPO_HISTORY_CSV = _DATA / "rbi_repo_history.csv"
-SHAREHOLDING_CSV = _DATA / "shareholding_institutional.csv"
 
 #: rbi_gsec10y = RBI's own 10-year benchmark yield from the home page's
 #: Government Securities Market box — stored with the RBI leg, printed
@@ -598,48 +597,46 @@ def repo_at(date_iso: str, history: Optional[list] = None) -> Optional[tuple]:
 
 
 # ------------------------------------------------------ institutional hold
-_SHP_CACHE: dict = {}
+def _inst_share(row: dict) -> Optional[float]:
+    """FII + DII percent of one filing, or None when a part is missing or the filing does
+    not add up (a slip of a decimal would move a valuation target)."""
+    fii, dii, public = _num(row.get("fii_pct")), _num(row.get("dii_pct")), _num(row.get("public_pct"))
+    if fii is None or dii is None or min(fii, dii) < 0:
+        return None
+    if public is None or fii + dii > public + 0.5:
+        return None
+    trust = _num(row.get("trust_pct"))
+    whole = (_num(row.get("promoter_pct")) or 0.0) + public + (trust or 0.0)
+    least = 100.0 - WHOLE_WITHIN if trust is not None else NO_TRUST_LEAST
+    return round(fii + dii, 4) if least <= whole <= 100.0 + WHOLE_WITHIN else None
 
 
-def _shp_rows() -> list[dict]:
-    key = (str(SHAREHOLDING_CSV), SHAREHOLDING_CSV.stat().st_mtime
-           if SHAREHOLDING_CSV.exists() else 0)
-    if _SHP_CACHE.get("key") == key:
-        return _SHP_CACHE["rows"]
-    rows = []
-    if SHAREHOLDING_CSV.exists():
-        with SHAREHOLDING_CSV.open(newline="", encoding="utf-8") as f:
-            for r in csv.DictReader(f):
-                fii, dii = _num(r.get("fii_pct")), _num(r.get("dii_pct"))
-                if fii is None or dii is None:
-                    continue
-                try:
-                    q = datetime.strptime(r["quarter"].strip(), "%d-%b-%Y").date().isoformat()
-                except (KeyError, ValueError):
-                    continue
-                rows.append({"symbol": r["symbol"].strip().upper(), "quarter": q,
-                             "inst_pct": round(fii + dii, 4)})
-    _SHP_CACHE.update(key=key, rows=rows)
-    return rows
+#: percent the owners of one filing may miss 100 by: all 597 filings read on 23 Dec 2026 were
+#: within 0.01. The file of August 2026 has no column for employee trusts, so its owners add up
+#: to less (Swiggy 94.4).
+WHOLE_WITHIN, NO_TRUST_LEAST = 0.5, 90.0
 
 
 def inst_holding(symbol: str, period_end: str) -> Optional[tuple]:
     """(start %, end %, start_date, end_date) of FII + DII holding.
 
-    start = the quarter at or just before `period_end`; end = the latest
-    quarter on file. None when the file has no quarter at or before the
-    period end for this stock (said by the caller as DATA_NEEDED)."""
-    sym = str(symbol or "").upper().replace(".NS", "")
+    start = the quarter at or just before `period_end`; end = the newest quarter told
+    (owner, 24 Dec 2026: "Use newest ownership"): the app's own evening reading of NSE's
+    filings, with the file of August 2026 behind it (trading/company_facts.quarters). It reads
+    what company_facts.warm() fetched and never asks the database itself. None when no quarter
+    at or before the period end is known (said by the caller as DATA_NEEDED)."""
+    from . import company_facts
     pe = str(period_end or "")[:10]
-    rows = sorted((r for r in _shp_rows() if r["symbol"] == sym),
-                  key=lambda r: r["quarter"])
-    if not rows or not pe:
-        return None
-    start = [r for r in rows if r["quarter"] <= pe]
+    rows = []
+    for r in company_facts.quarters(symbol, ask=False):
+        day, share = company_facts.day_of(r.get("quarter")), _inst_share(r)
+        if day is not None and share is not None:
+            rows.append((day.isoformat(), share))
+    rows.sort()
+    start = [r for r in rows if r[0] <= pe]
     if not start:
         return None
-    s, e = start[-1], rows[-1]
-    return (s["inst_pct"], e["inst_pct"], s["quarter"], e["quarter"])
+    return (start[-1][1], rows[-1][1], start[-1][0], rows[-1][0])
 
 
 # ----------------------------------------------------------------- FRED
