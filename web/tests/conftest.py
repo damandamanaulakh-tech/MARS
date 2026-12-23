@@ -103,6 +103,20 @@ def _no_upstox_network(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_stock_list_download(monkeypatch):
+    """Row D28: a restart catch-up fetches the day's stock list unless this
+    process has it. No test may download it: it would write today's NSE list
+    over the committed file."""
+    import trading.universe_refresh as ur
+    from web import universe_store
+
+    def refused(*a, **k):
+        raise RuntimeError("no stock-list download in tests")
+    monkeypatch.setattr(ur, "fetch_master_text", refused)
+    monkeypatch.setattr(universe_store, "STATUS", {"day": universe_store._today(), "source": "test", "kept": None, "partial": False})
+
+
+@pytest.fixture(autouse=True)
 def _no_nse_or_candle_network(monkeypatch):
     """2026-10-21: the NSE corporate-action API and the trade audit's v3
     candle GETs are network calls; a web test that needs them injects a

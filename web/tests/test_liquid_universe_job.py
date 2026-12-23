@@ -32,6 +32,7 @@ def test_job_rebuilds_the_universe_and_persists_it(monkeypatch):
     monkeypatch.setattr("web.db.is_connected", lambda: True)
     monkeypatch.setattr("web.db.save_settings",
                         lambda d, doc_id="default": saved.update(d))
+    monkeypatch.setattr("web.scheduler._listed_now", lambda: set())       # made-up tickers: row D13 has its own tests
     monkeypatch.setattr("web.db.history_tails", lambda rows: [
         _doc("BIG.NS", 500.0, 1_000_000),
         _doc("MID.NS", 200.0, 1_000_000),
@@ -74,6 +75,7 @@ def test_a_short_list_says_so_in_the_journal(monkeypatch):
     """The store is still filling — a 1-name universe must not read as full."""
     monkeypatch.setattr("web.db.is_connected", lambda: True)
     monkeypatch.setattr("web.db.save_settings", lambda d, doc_id="default": None)
+    monkeypatch.setattr("web.scheduler._listed_now", lambda: set())       # made-up tickers: row D13 has its own tests
     monkeypatch.setattr("web.db.history_tails", lambda rows: [
         _doc("BIG.NS", 500.0, 1_000_000)])
     cfg, p = state.cfg(), state.portfolio()
@@ -92,6 +94,7 @@ def test_an_empty_result_never_empties_the_universe(monkeypatch):
     """Emptying the universe would stop the engine trading entirely."""
     monkeypatch.setattr("web.db.is_connected", lambda: True)
     monkeypatch.setattr("web.db.save_settings", lambda d, doc_id="default": None)
+    monkeypatch.setattr("web.scheduler._listed_now", lambda: set())       # made-up tickers: row D13 has its own tests
     monkeypatch.setattr("web.db.history_tails", lambda rows: [])
     cfg, p = state.cfg(), state.portfolio()
     old = tuple(cfg.custom_universe)

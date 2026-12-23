@@ -29,7 +29,7 @@ def catchup(monkeypatch):
     monkeypatch.setattr(scheduler, "_daily_multi_mode_scan",
                         lambda **k: ran.append("scan"))
     monkeypatch.setattr(scheduler, "_universe_refresh_job", lambda: None)
-    monkeypatch.setattr("trading.universe_refresh.refreshed_today",
+    monkeypatch.setattr("web.universe_store.fetched_today",
                         lambda: True)
     monkeypatch.setattr(scheduler, "daily_enabled", lambda: True)
 

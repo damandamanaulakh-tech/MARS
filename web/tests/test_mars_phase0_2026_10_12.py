@@ -191,6 +191,7 @@ def test_the_rebuild_writes_one_ledger_row_per_move_with_a_reason(monkeypatch):
                           1_000_000 * (10 - i)] for d in range(25)]}
             for i in range(4)]
     monkeypatch.setattr(db, "is_connected", lambda: True)
+    monkeypatch.setattr("web.scheduler._listed_now", lambda: set())       # made-up tickers: row D13 has its own tests
     monkeypatch.setattr(db, "history_tails", lambda n: docs)
     monkeypatch.setattr(db, "save_settings", lambda *a, **k: None)
     monkeypatch.setattr(scheduler, "_watchlist_names", lambda _p: set())

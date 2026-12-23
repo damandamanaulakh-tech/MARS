@@ -78,13 +78,20 @@ def _download_csv() -> Optional[bytes]:
         return None
 
 
+#: Row D12: when the list in use was downloaded (epoch seconds), and whether it
+#: is an old copy standing in for a download that failed.
+_COPY: dict = {"at": None, "stale": False}
+
+
 def _ensure_cached(force: bool = False) -> Optional[bytes]:
     """Read from cache if fresh; otherwise download + refresh cache."""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    _COPY.update(at=None, stale=False)
     if not force and CACHE_FILE.exists():
         age = time.time() - CACHE_FILE.stat().st_mtime
         if age < CACHE_TTL_SECONDS:
             try:
+                _COPY["at"] = CACHE_FILE.stat().st_mtime
                 return CACHE_FILE.read_bytes()
             except OSError:
                 pass
@@ -93,10 +100,12 @@ def _ensure_cached(force: bool = False) -> Optional[bytes]:
         # Fall back to whatever's on disk even if stale
         if CACHE_FILE.exists():
             try:
+                _COPY.update(at=CACHE_FILE.stat().st_mtime, stale=True)
                 return CACHE_FILE.read_bytes()
             except OSError:
                 return None
         return None
+    _COPY["at"] = time.time()
     try:
         CACHE_FILE.write_bytes(raw)
     except OSError as e:
@@ -199,6 +208,9 @@ def get_lookup(force_refresh: bool = False) -> dict[str, str]:
     if built:
         built.update(_OVERRIDES)
         _LOOKUP, _LOOKUP_SOURCE = built, "upstox_master"
+        if _COPY["stale"]:
+            _LOOKUP_SOURCE = f"stale copy from {_ist_day(_COPY['at'])}"
+            log.error("Upstox stock-key list download failed: using the %s (%d stocks)", _LOOKUP_SOURCE, len(built))
         _LOOKUP_BUILT_AT = now
         log.info("Upstox instrument lookup built: %d NSE equities", len(_LOOKUP))
         return _LOOKUP
@@ -255,8 +267,17 @@ def to_instrument_keys(yf_tickers: list[str]) -> dict[str, str]:
     return out
 
 
+def _ist_day(epoch) -> str:
+    """'2026-12-21' in India time; 'an unknown day' when there is none."""
+    from datetime import datetime, timedelta, timezone
+    if not epoch:
+        return "an unknown day"
+    return datetime.fromtimestamp(epoch, timezone(timedelta(hours=5, minutes=30))).date().isoformat()
+
+
 def status() -> dict:
     return {
+        "lookup_day": _ist_day(_COPY["at"]) if _LOOKUP and _COPY["at"] and _LOOKUP_SOURCE != "committed_csv" else "",
         "lookup_size": len(_LOOKUP) if _LOOKUP is not None else 0,
         "preferred_keys": len(_OVERRIDES),
         "lookup_source": _LOOKUP_SOURCE,

@@ -66,10 +66,10 @@ def test_the_daily_job_scope_is_held_picks_watchlist_and_owner_list_not_the_univ
     src = _operative(inspect.getsource(scheduler.run_option_chain_snapshot))
     assert "custom_universe" not in src, \
         "the chain job must not fan out over the scanned universe"
-    for part in ("p.positions.keys()", "last_scan_picks", "_watchlist_names(p)",
+    for part in ("sorted(p.positions)", "last_scan_picks", "_watchlist_names(p)",
                  "OWNER_UNIVERSE_2026_08_20"):
         assert part in src, part
-    assert "[:OPTION_CHAIN_MAX_TICKERS]" in src
+    assert "ordered[:OPTION_CHAIN_MAX_TICKERS]" in src
     assert "pace_s=OPTION_CHAIN_PACE_S" in src
 
 

@@ -27,6 +27,7 @@ Pure: no network, no config mutation, no engine import.
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 from typing import Iterable, Optional
 
 # Owner order 2026-08-30: 500, down from the ~2,300-name full-NSE list.
@@ -44,6 +45,12 @@ MIN_BARS = 10
 # day must not lift a thin name in); the entry gate's 5-day mean still
 # decides each buy.
 from .risk_v2 import LiquidityRules as _LiquidityRules
+
+# Row D13. A stock whose last bar is this many days behind the store's usual
+# last day has stopped trading (ASSUMED: past any run of holidays, short of a
+# month). A tradeable list shorter than MIN_LISTED is a fault, not a market.
+OLD_BAR_DAYS = 15
+MIN_LISTED = 1000
 
 MIN_TURNOVER = float(_LiquidityRules().min_rupee_volume_5d_cr) * 1_00_00_000.0
 
@@ -86,7 +93,8 @@ def select_liquid_universe(docs: Iterable[dict],
                            lookback: int = 20,
                            blocklist: Iterable[str] = (),
                            always_include: Iterable[str] = (),
-                           exclude: Iterable[str] = ()) -> dict:
+                           exclude: Iterable[str] = (),
+                           listed: Iterable[str] = ()) -> dict:
     """Rank stored names by median rupee turnover and take the top `target`.
 
     docs            — raw store docs {ticker, candles}, e.g. db.history_tails
@@ -110,21 +118,31 @@ def select_liquid_universe(docs: Iterable[dict],
                       fund unit keeps its exits); the caller decides what
                       rides along.
 
+    listed          — the tradeable list in use (row D13). A stored stock that
+                      is not on it is not ranked; a carried one still rides.
+
     Returns {tickers, ranked, sample, judged, skipped_thin, skipped_illiquid,
-    skipped_fund, short_by} — `short_by` is how many names the target is
+    skipped_fund, skipped_unlisted, skipped_old, short_by} — `short_by` is how many names the target is
     missing, so the caller can say so instead of presenting a short list as a
     full one.
     """
     banned = {t.upper() for t in (blocklist or ())}
     excluded = {t.upper() for t in (exclude or ())}
+    # a list that short is a fault, not a market: no check rather than a purge
+    known = {t.upper() for t in listed} if listed and len(listed) >= MIN_LISTED else None
     scored: list[tuple[float, str]] = []
+    ends: dict = {}
     thin = illiquid = fund = 0
+    unlisted: list = []
     for doc in docs or []:
         ticker = (doc or {}).get("ticker") or ""
         if not ticker or ticker.upper() in banned:
             continue
         if ticker.upper() in excluded:
             fund += 1
+            continue
+        if known is not None and ticker.upper() not in known:
+            unlisted.append(ticker)
             continue
         turnover = median_turnover(doc.get("candles"), lookback)
         if turnover is None:
@@ -134,7 +152,18 @@ def select_liquid_universe(docs: Iterable[dict],
             illiquid += 1
             continue
         scored.append((turnover, ticker))
+        ends[ticker] = str((doc.get("candles") or [[""]])[-1][0])[:10]
 
+    # Row D13: a stock that stopped trading keeps its old turnover for ever.
+    # Judged against the day most of the store reaches, not against today: a
+    # store that is late as a whole still ranks, and one wrong date moves nothing.
+    usual = sorted(ends.values())[len(ends) // 2] if ends else ""
+    try:
+        cutoff = (date.fromisoformat(usual) - timedelta(days=OLD_BAR_DAYS)).isoformat()
+    except ValueError:
+        cutoff = ""
+    fresh = [(v, t) for v, t in scored if ends[t] >= cutoff]
+    old, scored = sorted(t for _v, t in scored if ends[t] < cutoff), fresh
     scored.sort(key=lambda kv: (-kv[0], kv[1]))
     picked = [t for _v, t in scored[:int(target)]]
 
@@ -146,11 +175,14 @@ def select_liquid_universe(docs: Iterable[dict],
         "tickers": tickers,
         "ranked": [{"ticker": t, "turnover": round(v, 2)}
                    for v, t in scored[:int(target)]],
-        "sample": len(scored) + thin + illiquid,
+        "sample": len(scored) + thin + illiquid + len(old),
         "judged": len(scored),
         "skipped_thin": thin,
         "skipped_illiquid": illiquid,
         "skipped_fund": fund,
+        "skipped_unlisted": len(unlisted),
+        "skipped_old": len(old),
+        "unlisted": sorted(unlisted), "old": old,
         "held_added": sorted(held),
         "short_by": max(0, int(target) - len(picked)),
     }

@@ -1423,6 +1423,9 @@ def purge_universe(request: Request):
     try:
         from trading.universe_refresh import refresh_universe
         refreshed = refresh_universe() or {}
+        from .. import db, universe_store
+        if not universe_store.keep(summary=refreshed) and db.mongo_expected():      # row D28
+            refreshed["copy"] = "not stored: a restart brings the older list back"
     except Exception as e:
         log.warning("universe refresh after purge failed: %s", e)
         refreshed = {"error": str(e)[:120]}
@@ -1431,7 +1434,7 @@ def purge_universe(request: Request):
         "ts": datetime.utcnow().isoformat(),
         "action": "UNIVERSE_PURGE",
         "cleared": before,
-        "refreshed": {k: refreshed.get(k) for k in ("count", "file_date", "error")
+        "refreshed": {k: refreshed.get(k) for k in ("count", "file_date", "error", "copy")
                       if k in refreshed},
         "why": "Owner order 2026-07-31: remove all the old universe.",
     })
