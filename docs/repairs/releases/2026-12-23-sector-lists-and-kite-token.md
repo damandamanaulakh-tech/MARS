@@ -109,3 +109,4 @@ None. The script is a research tool run by hand; the live app does not import it
 - Mutation check: 55 of 55 guards caught.
 - Independent review (two readers, 23 Dec): 14 points raised; every one reproduced was fixed. On Windows the
   token file is only as private as its folder; the script says so there instead of calling it private.
+- Full suite: 5,446 passed, none failed (23 Dec 2026).
