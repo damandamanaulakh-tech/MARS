@@ -12,7 +12,12 @@ FIXED 2026-08-09 (session review of the uploaded kit):
   data/ohlcv_kite/ are compared close-by-close on shared dates.
 
 Hard gates (exit 1): OHLC invariant violations > 0 · duplicate dates > 0 ·
-non-monotonic dates > 0 · cross-check mismatch (>0.5% on >1% of shared days).
+non-monotonic dates > 0 · a price that is missing, not a number, zero or
+negative · negative or unreadable volume · an empty file · no file at all ·
+cross-check mismatch (>0.5% on >1% of shared days, or no shared day).
+Every row that fails is written to REJECTED_ROWS_<today>.csv with its reason
+(row D25, 23 Dec 2026: the cross-check never reached the verdict, a blank cell
+crashed the run, and zero, negative or missing prices passed).
 Soft flags (reported, human judges): |daily return| > 20% days · coverage < 60%.
 """
 import csv
@@ -20,6 +25,7 @@ import datetime as dt
 import glob
 import gzip
 import hashlib
+import math
 import os
 import sys
 
@@ -42,7 +48,29 @@ def weekdays_between(d0: str, d1: str) -> int:
                if (a + dt.timedelta(days=i)).weekday() < 5)
 
 
-def audit_file(path):
+def number(text):
+    """A finite number, else None (blank cell, text, NaN, infinity)."""
+    try:
+        v = float(text)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
+def row_fault(r) -> str:
+    """Why one row cannot be used; "" when it can."""
+    p = [number(r.get(k)) for k in ("open", "high", "low", "close")]
+    if any(x is None for x in p):
+        return "price missing or not a number"
+    if min(p) <= 0:
+        return "price zero or negative"
+    if r.get("volume") is not None and (number(r["volume"]) is None or number(r["volume"]) < 0):
+        return "volume negative or not a number"
+    o, h, l, c = p
+    return "high or low does not hold the open and close" if h < max(o, c) - 1e-9 or l > min(o, c) + 1e-9 else ""
+
+
+def audit_file(path, rejected=None):
     with _open(path) as f:
         rows = list(csv.DictReader(f))
     if not rows:
@@ -53,10 +81,13 @@ def audit_file(path):
     bad = big = 0
     prev = None
     for r in rows:
-        o, h, l, c = (float(r["open"]), float(r["high"]),
-                      float(r["low"]), float(r["close"]))
-        if h < max(o, c) - 1e-9 or l > min(o, c) + 1e-9:
+        why = row_fault(r)
+        if why:
             bad += 1
+            if rejected is not None:
+                rejected.append([path, r.get("date", "")] + [r.get(k, "") for k in ("open", "high", "low", "close", "volume")] + [why])
+            continue
+        c = float(r["close"])
         if prev and prev > 0 and abs(c / prev - 1) > 0.20:
             big += 1
         prev = c
@@ -81,22 +112,27 @@ def cross_check(upstox_dir, kite_dir):
         if not up:
             continue
         with _open(up) as f:
-            u = {r["date"]: float(r["close"]) for r in csv.DictReader(f)}
+            u = {r["date"]: number(r["close"]) or 0.0 for r in csv.DictReader(f)}
         with open(kp) as f:
-            k = {r["date"]: float(r["close"]) for r in csv.DictReader(f)}
+            k = {r["date"]: number(r["close"]) or 0.0 for r in csv.DictReader(f)}
         shared = sorted(set(u) & set(k))
         if not shared:
-            out.append([sym, 0, "", "NO SHARED DATES"])
+            out.append([sym, 0, "", "NO SHARED DATES", True])
             continue
-        diffs = [abs(u[d] / k[d] - 1) for d in shared if k[d] > 0]
+        # a close one side does not have is a difference, not a skipped day
+        diffs = [abs(u[d] / k[d] - 1) if k[d] > 0 and u[d] > 0 else 1.0 for d in shared]
         n_bad = sum(1 for x in diffs if x > 0.005)
         out.append([sym, len(shared), f"{max(diffs):.4%}",
-                    f"{n_bad} days >0.5%"])
+                    f"{n_bad} days >0.5%", n_bad > 0.01 * len(shared)])
     return out
 
 
 def main():
-    upstox_dir = os.getenv("FETCH_OUT", "data/ohlcv_upstox")
+    raw = os.getenv("FETCH_OUT", "data/ohlcv_upstox").rstrip("/")
+    cleaned = sorted(glob.glob(f"{raw}_clean_*"))          # what clean_intake.py wrote, newest last
+    upstox_dir = cleaned[-1] if cleaned else raw
+    print(f"Reading {upstox_dir}")
+    rejected = []
     rep = [["file", "rows", "date_min", "date_max", "dup_dates", "unsorted",
             "ohlc_invalid", "ret_gt20_days", "coverage", "sha256_16"]]
     hard_fail = 0
@@ -106,9 +142,11 @@ def main():
              if "_failures" not in f and "_rejected" not in f]
     low_cov = 0
     for p in files:
-        a = audit_file(p)
+        a = audit_file(p, rejected)
         if a["rows"] == 0:
             rep.append([p, 0, "", "", 0, 0, 0, 0, "", sha16(p)])
+            rejected.append([p, "", "", "", "", "", "", "empty file"])
+            hard_fail += 1
             continue
         rep.append([p, a["rows"], a["dmin"], a["dmax"], a["dup"],
                     a["unsorted"], a["bad"], a["big"], a["coverage"],
@@ -119,12 +157,21 @@ def main():
     with open("DATA_INTAKE_REPORT.csv", "w", newline="") as f:
         csv.writer(f).writerows(rep)
 
+    if not files:
+        print("No price file found.")
+        hard_fail += 1
+    if rejected:
+        with open(f"REJECTED_ROWS_{dt.date.today().isoformat()}.csv", "w", newline="") as f:
+            csv.writer(f).writerows([["file", "date", "open", "high", "low", "close", "volume", "reason"]] + rejected)
+        print(f"{len(rejected)} rejected row(s) -> REJECTED_ROWS_{dt.date.today().isoformat()}.csv")
+
     xrows = []
     if os.path.isdir("data/ohlcv_kite"):
         xrows = cross_check(upstox_dir, "data/ohlcv_kite")
         with open("CROSS_CHECK_REPORT.csv", "w", newline="") as f:
             csv.writer(f).writerows(
-                [["symbol", "shared_days", "max_close_diff", "verdict"]] + xrows)
+                [["symbol", "shared_days", "max_close_diff", "verdict", "fails"]] + xrows)
+        hard_fail += sum(bool(x[4]) for x in xrows)
 
     n = len(rep) - 1
     tot_bad = sum(int(r[6]) for r in rep[1:])
@@ -133,7 +180,7 @@ def main():
           f"in hard gate | |ret|>20% days: {tot_big} (investigate) | "
           f"coverage<60%: {low_cov} files (often late listings — judge)")
     if xrows:
-        print(f"Cross-check: {len(xrows)} symbols -> CROSS_CHECK_REPORT.csv")
+        print(f"Cross-check: {len(xrows)} symbols, {sum(bool(x[4]) for x in xrows)} disagree -> CROSS_CHECK_REPORT.csv")
     print("Report: DATA_INTAKE_REPORT.csv")
     if hard_fail:
         print(f"HARD GATE FAILED ({hard_fail} violations) — data must not "

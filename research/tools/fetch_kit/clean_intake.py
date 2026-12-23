@@ -1,121 +1,107 @@
 #!/usr/bin/env python3
-"""Surgical intake cleaner — the formal repair step between fetch and verify.
+"""Surgical intake cleaner: the formal repair step between fetch and verify.
 
 Two defect classes, both measured on the 2026-08-09 full-universe fetch:
-1. Duplicate dates (identical rows twice, an API chunk-boundary echo,
-   1 row in ~45% of symbols) — safe to drop, values identical. When the
-   two rows DIFFER the file is left alone and listed for a human.
-2. OHLC-invariant violations at source (high < max(open,close) etc.,
-   84 rows in 29 files out of ~5M rows) — QUARANTINED to _rejected.csv,
-   never silently repaired and never silently kept. No value is invented.
+1. Duplicate dates. Identical rows (an API chunk-boundary echo, 1 row in ~45% of
+   symbols) lose the copy. Rows that DIFFER: the one whose close is nearest the
+   last kept close BEFORE that day stays; without an earlier day none does.
+2. Rows that cannot be true (a price missing, zero or negative, a high or low that
+   does not hold the open and close, negative volume). Never repaired.
 
-Run order: fetch -> clean_intake -> verify_intake (hard gates then pass on
-honest data; whatever sits in _rejected.csv is disclosure, not repair).
+Row D26, 23 Dec 2026. Three things stay apart:
+  <folder>                    the raw files, never written to
+  <folder>_clean_<today>/     the cleaned copies; verify_intake.py reads the newest
+  <folder>_rejected.csv       every row left out, with the day of the run; added to,
+                              never replaced
+Before, the raw file was overwritten, a second run wiped the list of rejections, and
+a conflict was settled by the NEXT day's price, which nobody knew on the day.
 """
 import csv
+import datetime as dt
 import glob
 import gzip
 import os
+import shutil
+
+from verify_intake import number, row_fault
+
+HEAD = ["run", "file", "date", "open", "high", "low", "close", "volume", "reason"]
 
 
 def _open(path, mode="rt"):
-    return gzip.open(path, mode) if path.endswith(".gz") else open(path, mode.rstrip("t") or "r")
+    return gzip.open(path, mode, newline="") if path.endswith(".gz") else open(path, mode.rstrip("t") or "r", newline="")
 
 
 def _near(a, b, tol=0.002):
-    """OHLC within tol and equal volume — a boundary echo, not a conflict."""
+    """OHLC within tol and equal volume: a boundary echo, not a conflict."""
     try:
-        for k in ("open", "high", "low", "close"):
-            if abs(float(a[k]) / float(b[k]) - 1) > tol:
-                return False
-        return a.get("volume") == b.get("volume")
+        return a.get("volume") == b.get("volume") and all(abs(float(a[k]) / float(b[k]) - 1) <= tol for k in ("open", "high", "low", "close"))
     except (ValueError, ZeroDivisionError):
         return False
 
 
-def clean_file(path, rejected_writer):
-    with _open(path) as f:
-        rows = list(csv.DictReader(f))
-    if not rows:
-        return 0, 0, 0
-    header = list(rows[0].keys())
-    # group by date, resolve duplicates deterministically
-    by_date: dict = {}
-    order: list = []
+def clean_rows(rows):
+    """(rows to keep, [(row, reason)] left out, echoes dropped, conflicting days)."""
+    by_date, keep, out = {}, [], []
     for r in rows:
         by_date.setdefault(r["date"], []).append(r)
-        if len(by_date[r["date"]]) == 1:
-            order.append(r["date"])
-    dropped_dup = quarantined = conflicts = 0
-    out = []
-    for i, d in enumerate(order):
-        group = by_date[d]
-        keep = group[0]
-        if len(group) > 1:
-            if all(tuple(g.values()) == tuple(group[0].values())
-                   or _near(g, group[0]) for g in group[1:]):
-                dropped_dup += len(group) - 1     # identical / paisa echo
-            else:
-                # CONFLICTING duplicates (measured: thin names, e.g. two
-                # different instruments' prints on one date). Deterministic
-                # continuity rule: keep the row whose close chains best with
-                # the neighbouring day's close; quarantine the rest with the
-                # full values on record. Nothing is invented, the losers are
-                # disclosed, and the rule reproduces bit-identically.
-                anchor = None
-                for j in range(i + 1, len(order)):
-                    if len(by_date[order[j]]) == 1:
-                        anchor = float(by_date[order[j]][0]["close"])
-                        break
-                if anchor is None:
-                    for j in range(i - 1, -1, -1):
-                        if len(by_date[order[j]]) == 1:
-                            anchor = float(by_date[order[j]][0]["close"])
-                            break
-                if anchor is not None:
-                    keep = min(group,
-                               key=lambda g: abs(float(g["close"]) - anchor))
-                conflicts += 1
-                for g in group:
-                    if g is not keep:
-                        rejected_writer.writerow(
-                            [path] + [g[k] for k in header] +
-                            ["conflicting_duplicate_dropped"])
-                        quarantined += 1
-        o, h, l, c = (float(keep["open"]), float(keep["high"]),
-                      float(keep["low"]), float(keep["close"]))
-        if h < max(o, c) - 1e-9 or l > min(o, c) + 1e-9:
-            rejected_writer.writerow([path] + [keep[k] for k in header] +
-                                     ["ohlc_invariant"])
-            quarantined += 1
+    echoes = conflicts = 0
+    for day in sorted(by_date):
+        group = by_date[day]
+        usable = [r for r in group if not row_fault(r)]
+        out += [(r, row_fault(r)) for r in group if row_fault(r)]
+        if not usable:
             continue
-        out.append(keep)
-    if dropped_dup or quarantined:
-        with _open(path, "wt") as f:
-            w = csv.DictWriter(f, fieldnames=header)
-            w.writeheader()
-            w.writerows(out)
-    return dropped_dup, quarantined, conflicts
+        best = usable[0]
+        if all(g == best or _near(g, best) for g in usable[1:]):
+            echoes += len(usable) - 1
+        else:
+            conflicts += 1
+            before = number(keep[-1]["close"]) if keep else None
+            if before is None:
+                out += [(g, "conflicting rows, no earlier day to judge by") for g in usable]
+                continue
+            best = min(usable, key=lambda g: abs(float(g["close"]) - before))
+            out += [(g, "conflicting rows, further from the day before") for g in usable if g is not best]
+        keep.append(best)
+    return keep, out, echoes, conflicts
 
 
-def main():
-    src = os.getenv("FETCH_OUT", "data/ohlcv_upstox")
-    files = [f for f in sorted(glob.glob(f"{src}/*.csv") +
-                               glob.glob(f"{src}/*.csv.gz"))
+def main(today=None):
+    src = os.getenv("FETCH_OUT", "data/ohlcv_upstox").rstrip("/")
+    today = today or dt.date.today().isoformat()
+    dst, log = f"{src}_clean_{today}", f"{src}_rejected.csv"
+    files = [f for f in sorted(glob.glob(f"{src}/*.csv") + glob.glob(f"{src}/*.csv.gz"))
              if "_failures" not in f and "_rejected" not in f]
-    tot_dup = tot_q = tot_c = 0
-    with open(f"{src}/_rejected.csv", "w", newline="") as rej:
-        w = csv.writer(rej)
-        w.writerow(["file", "symbol", "date", "open", "high", "low", "close",
-                    "volume", "oi", "reason"])
-        for p in files:
-            dup, q, conflicts = clean_file(p, w)
-            tot_dup += dup
-            tot_q += q
-            tot_c += conflicts
-    print(f"cleaned {len(files)} files | identical/echo dups dropped: "
-          f"{tot_dup} | conflicting-dup dates resolved by continuity: "
-          f"{tot_c} | rows quarantined to _rejected.csv: {tot_q}")
+    if os.path.isdir(dst):
+        shutil.rmtree(dst)                                   # this script's own output of the same day
+    os.makedirs(dst)
+    seen = set()
+    if os.path.exists(log):
+        with open(log, newline="") as f:
+            seen = {tuple(r[1:]) for r in csv.reader(f)}
+    fresh, echoes, conflicts, left_out = [], 0, 0, 0
+    for path in files:
+        with _open(path) as f:
+            reader = csv.DictReader(f)
+            rows, header = list(reader), reader.fieldnames
+        kept, out, e, c = clean_rows(rows)
+        echoes, conflicts, left_out = echoes + e, conflicts + c, left_out + len(out)
+        with _open(os.path.join(dst, os.path.basename(path)), "wt") as f:
+            w = csv.DictWriter(f, fieldnames=header or ["date"])
+            w.writeheader()
+            w.writerows(kept)
+        for r, why in out:
+            line = (os.path.basename(path), *(str(r.get(k, "")) for k in HEAD[2:-1]), why)
+            if line not in seen:                             # a second look at the same raw file adds nothing twice
+                seen.add(line)
+                fresh.append((today, *line))
+    new = not os.path.exists(log)
+    with open(log, "a", newline="") as f:
+        w = csv.writer(f)
+        w.writerows(([HEAD] if new else []) + fresh)
+    print(f"read {len(files)} files from {src} (unchanged) -> {dst} | echoes dropped: {echoes} | conflicting days: {conflicts} | "
+          f"rows left out: {left_out}, {len(fresh)} of them new in {log}")
 
 
 if __name__ == "__main__":
