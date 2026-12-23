@@ -14,6 +14,15 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **23 DEC 10:03 IST (read first; supersedes the 07:33 bullet below for "what is live"). MAIN = `6eb73c0` = S53
+  (PR #274, OWN-STOPRESET-01: the one-time reset of stops the old danger code narrowed), LIVE 10:03 IST 23 Dec**
+  (`/healthz build_commit`, save 10:03:33 IST, write_error None, pending 0). **OWNER 23 DEC ~08:27 IST: "Keep shipping the
+  pending approved" = the go for S53 AND a standing go for every approved table row: show the change list, then ship after
+  12 checks + clean health, no separate question per row.** Queue, one PR at a time, every row built and reviewed on its own
+  local branch in the session scratchpad: D37+S47 -> S28 -> S24 -> S7 part 1 -> S29 -> D7+D10 -> D27 -> D11, then S7 part 2
+  (Upstox's ratio, narrower), A21 and the other approved D rows. Recorded, NOT ordered: NEW-30, NEW-31, **NEW-32 (a held
+  stock NSE renames loses its price: ICICIPRULI, HEG, MAHSCOOTER, TAJGVK have no Upstox key today)**. A real MongoDB 8 server
+  runs in the session container (`fastdl.mongodb.org`, tgz, port 27999): test database code against it, not only stand-ins.
 - **23 DEC 07:33 IST (read first; supersedes the 06:26 bullet below for "what is live"). MAIN = `95b9de1` = S46
   (PR #273, ROOT-ROUTE-06: a Settings save checks the whole form first and applies it only when all of it
   passes; a refused save changes nothing and names the field; the NSE list file is read strictly), LIVE 07:33
