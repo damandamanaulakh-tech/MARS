@@ -22,7 +22,7 @@ from trading import corporate_actions as ca
 from trading import quote_evidence as qe
 from trading.paper import PaperPosition
 from trading.tests.test_ca_price_check_2026_12_15 import (  # noqa: F401
-    AT_10, EX, KEY, PRE_OPEN, _act, _journal, _quotes, _run, eng)
+    AT_10, EX, KEY, NO_PRICE, PRE_OPEN, _act, _journal, _quotes, _run, eng)
 
 BONUS_1_2 = dict(ratio=1.5, subject="Bonus 1:2")
 
@@ -40,7 +40,7 @@ def _pos(**kw):
 def _applied(eng, **act):
     pos = _pos()
     eng.portfolio.positions = {pos.ticker: pos}
-    applied = _run(eng, _act(**(act or BONUS_1_2)))
+    applied = _run(eng, _act(**(act or BONUS_1_2)), NO_PRICE)
     assert len(applied) == 1
     return pos, applied[0]
 
@@ -98,7 +98,7 @@ def test_with_no_session_mark_the_last_mark_received_before_the_pre_open_is_the_
     pos.last_mark = {"price": 905.0, "source": "quote_response",
                      "received_at": "2026-12-14T10:00:00+00:00", "asof": None, "provider_time": None}
     eng.portfolio.positions = {pos.ticker: pos}
-    applied = _run(eng, _act(**BONUS_1_2))                  # 1:2 bonus, no session mark
+    applied = _run(eng, _act(**BONUS_1_2), NO_PRICE)                  # 1:2 bonus, no session mark
     assert applied[0]["price_check"]["status"] == "not_decisive" and pos.qty == 450
     rec = pos.ca_pending[KEY]
     assert rec["ref_price"] == 905.0 and rec["ref_day"] == "2026-12-14"
@@ -114,7 +114,7 @@ def test_with_no_old_basis_price_at_all_nothing_is_held(eng):
     pos.last_mark = {"price": 905.0, "source": "quote_response",
                      "received_at": "2026-12-15T03:40:00+00:00", "asof": None, "provider_time": None}
     eng.portfolio.positions = {pos.ticker: pos}
-    applied = _run(eng, _act(**BONUS_1_2))
+    applied = _run(eng, _act(**BONUS_1_2), NO_PRICE)
     assert applied[0]["price_check"]["status"] == "not_decisive" and pos.qty == 450
     assert ca.price_conflict(pos, 905.0, EX) is None
 
@@ -127,7 +127,7 @@ def test_the_freshest_old_basis_price_is_the_reference(eng):
     pos.last_mark = {"price": 905.0, "source": "quote_response",
                      "received_at": "2026-12-14T10:00:00+00:00", "asof": None, "provider_time": None}
     eng.portfolio.positions = {pos.ticker: pos}
-    applied = _run(eng, _act(**BONUS_1_2))
+    applied = _run(eng, _act(**BONUS_1_2), NO_PRICE)
     assert applied[0]["price_check"]["status"] == "not_decisive"
     assert applied[0]["price_check"]["ref_price"] == 860.0          # what the check read
     assert pos.ca_pending[KEY]["ref_price"] == 905.0                # the freshest old price
@@ -209,7 +209,7 @@ def test_a_mark_the_restatement_drops_is_kept_on_the_new_basis(eng, seen, expect
     pos.last_mark = {"price": seen, "source": "quote_response",
                      "received_at": "2026-12-15T03:40:00+00:00", "asof": None, "provider_time": None}
     eng.portfolio.positions = {pos.ticker: pos}
-    _run(eng, _act(**BONUS_1_2))
+    _run(eng, _act(**BONUS_1_2), NO_PRICE)
     assert pos.last_mark["price"] == pytest.approx(expected, abs=0.01)
     assert KEY in pos.last_mark["corporate_actions"]
 

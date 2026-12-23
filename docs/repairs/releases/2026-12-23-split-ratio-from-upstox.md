@@ -12,7 +12,8 @@ is `2026-12-23-split-announcement-reaches-the-app.md`; this is the second line b
   move) is kept in memory for the day as soon as that stock has answered, and named in the journal (`CORPORATE_ACTION_SEEN_IN_PRICES`). Nothing is changed at that moment.
 - **After a restart** the first exit check, or the first 5-minute Intraday pass, reads it before it looks at a stop (at most 60 seconds); another check
   that starts meanwhile waits for it. Stocks Upstox did not answer for are asked again at
-  later exit checks (at most 10 seconds, at most every ten minutes) and named once a day (`CORPORATE_ACTION_PRICES_UNREAD`).
+  later exit checks (at most 10 seconds, at most every ten minutes); from the 09:06 reading on each such stock is named once a day
+  (`CORPORATE_ACTION_PRICES_UNREAD`).
 - **Used only when the price agrees.** With no announcement on record, the holding is restated at an exit pass after 09:15 (more shares at a lower buy
   price, stop, target and peak divided) only if the live price itself is on the new basis, within one session's real move. A price on the old basis
   changes nothing: the stop works as always.
@@ -23,14 +24,15 @@ is `2026-12-23-split-announcement-reaches-the-app.md`; this is the second line b
   it. If Upstox's own ratio differs from the announced one and the price is on Upstox's, the holding is restated by Upstox's. If the price moved by much
   more than the announced ratio and Upstox's is not known, nothing is restated and nothing is sold until NSE's list or the next morning's reading gives
   the ratio that fits, for ten sessions at most; then the announced ratio is used, as before this row.
-- **Small bonuses (1:2, 1:10)** used to be applied at once, before any price was asked. Every exit check, scan and Intraday close now lets its own price
-  speak first, so a small bonus that is only a part of the day's action is held in the same way.
+- **Small bonuses (1:2, 1:10)** used to be applied at once, before any price was asked. Now only a step that asked for that stock's own price (exit check,
+  scan, Intraday close, your sale at a typed price) decides one, so a small bonus that is only a part of the day's action is held in the same way. Until
+  then the action stays open on the holding and its price is not used on a screen, for a mark or for a sale.
 - **Two announced actions on different days**, with no price between them, are judged together and applied in turn.
 - **A real crash is still sold.** When Upstox shows from the third session on that it has divided nothing, the announced action was not carried out: the
   hold ends and the stop works again.
 - **Never twice.** A reading holds every share action since the old price. A row NSE sends later for one of those days is a part of it, and a dividend of
-  that day is paid on the old number of shares. After a restatement the morning's reading of that stock is dropped, so it can never count again. A dividend
-  dated after a split that is still open waits for it.
+  that day is paid on the old number of shares. After a restatement the morning's reading of that stock is not used again. A dividend
+  dated after a split that is still open waits for it, and is paid on the day the split is settled, however long the hold was.
 - **Positions** names such a holding in its own words, and so does a refused sale.
 
 ## Which ratios
@@ -54,8 +56,8 @@ split. One answer takes about 0.35 seconds. SBC Exports' bonus of 24 December wa
   buy price.
 - A holding whose price moved by much more than its announced ratio has no working stop until the whole ratio is known, for ten sessions at most. It is
   named in the journal once a day and on Positions. If neither NSE nor Upstox has named it by then, the announced ratio is used and the stop may sell.
-- A small bonus of a stock with no price of its own is applied on the company's ratio, as before; in a complete price outage only on the last of its five
-  sessions.
+- A small bonus is applied on the company's ratio at the first check that asked for its price, also when none came for that stock. In a complete price
+  outage it stays open until a check gets prices again.
 
 ## Money impact
 
@@ -63,9 +65,9 @@ It can stop a false sale of a held stock on its split day, and nothing else: no 
 
 ## Tests
 
-`trading/tests/test_split_from_history_2026_12_23.py` (58), `web/tests/test_split_from_upstox_2026_12_23.py` (41) and two in
-`web/tests/test_ca_price_check_page_2026_12_15.py`; the later ones run the real exit check (`engine.refresh`). Mutation check: 102 of 102 guards caught.
-Independent reviews (two readers and a skeptic each): the first, 15 points, 13 upheld (10 separate faults); the second, 16 points, 15 upheld (14
-separate). All are fixed. The most serious: the hold on a partial announcement ended by itself on the second or third session (first review), and a
-small part was applied by the step that runs before any price is asked (second review); both ended in a false stop loss. Third review pending. Full suite
-pending.
+`trading/tests/test_split_from_history_2026_12_23.py` (63), `web/tests/test_split_from_upstox_2026_12_23.py` (45) and two in
+`web/tests/test_ca_price_check_page_2026_12_15.py`; the later ones run the real exit check (`engine.refresh`). Mutation check: 109 of 109 guards caught.
+Independent reviews (readers and a skeptic each): the first, 15 points, 13 upheld (10 separate faults); the second, 16 points, 15 upheld (14
+separate); the third, 8 points, all upheld, none high. All are fixed. The most serious: the hold on a partial announcement ended by itself on the second
+or third session (first review), and a small part was applied by a step that runs before any price is asked (second review); both ended in a false stop
+loss. The third found the owner's sale and the Intraday close deciding small bonuses for stocks whose price they had not asked. Full suite pending.

@@ -154,11 +154,12 @@ def _run(where: str, now: datetime, client, budget_s: float, only_left: bool) ->
             ca.set_from_history(iso, found)                 # at once: an exit check may be running
     # refused just now, or not reached in time and not read since 08:50 either
     left = [t for t in todo if t not in answered and not (t in late and t in read and read[t].time() >= EARLY)]
-    named = _READ.get("named") if _READ.get("day") == iso else None
-    if left and not named and where != "08:57":
-        named = True
-        p.decision_journal.append({"ts": datetime.utcnow().isoformat(), "action": "CORPORATE_ACTION_PRICES_UNREAD", "tickers": left[:40], "count": len(left),
-                                   "why": f"Upstox's price history of {len(left)} held stock(s) could not be read today: a split of theirs that NSE has not announced would "
+    named = _READ["named"] if _READ.get("day") == iso else set()
+    new = [t for t in left if t not in named] if where != "08:57" and now.time() >= EARLY else []
+    if new:
+        named = named | set(new)
+        p.decision_journal.append({"ts": datetime.utcnow().isoformat(), "action": "CORPORATE_ACTION_PRICES_UNREAD", "tickers": new[:40], "count": len(new),
+                                   "why": f"Upstox's price history of {len(new)} held stock(s) could not be read today: a split of theirs that NSE has not announced would "
                                           f"read as a fall (row S7)."})
     _READ.clear()
     _READ.update(day=iso, at=now, read=read, left=left, named=named)                # only now: a check that began meanwhile has waited

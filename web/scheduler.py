@@ -1393,7 +1393,7 @@ def apply_corporate_actions_job(where: str = "manual", today=None) -> list:
         log.exception("[%s] corporate-action fetch before the adjuster failed", where)
     try:
         eng = state.engine()
-        applied = eng.apply_corporate_actions(today=today, prices_follow=True)
+        applied = eng.apply_corporate_actions(today=today)
     except Exception as e:                      # noqa: BLE001
         log.exception("[%s] corporate-action apply failed: %s", where, e)
         applied = []

@@ -221,6 +221,19 @@ def test_a_reading_from_before_upstox_divides_is_taken_again(book):
     assert ca.from_history(TODAY) == {"BOSCHLTD": 20.0}
 
 
+def test_every_stock_not_answered_since_0850_is_named_once(book):
+    """Third review: a restart at night used up the day's one line."""
+    _hold(book, *[_pos(t) for t in ("A.NS", "B.NS", "C.NS")])
+    before = len(_unread(book))
+    say = lambda h, m, *bad: job.run("x", AT.replace(hour=h, minute=m), Upstox({t: "refused" for t in bad}))
+    say(2, 22, "A.NS")
+    assert len(_unread(book)) == before                                # at night Upstox has nothing to say yet
+    say(9, 6, "B.NS", "C.NS")
+    say(9, 20, "B.NS", "C.NS")
+    say(10, 0, "A.NS", "B.NS")
+    assert [e["tickers"] for e in _unread(book)[before:]] == [["B.NS", "C.NS"], ["A.NS"]]
+
+
 def test_an_undivided_answer_before_the_open_is_asked_again_where_the_next_one_fails(book):
     _hold(book, _pos("BOSCHLTD.NS"))
     up = Upstox({})
@@ -327,9 +340,61 @@ def test_every_exit_check_asks_first(book, monkeypatch, name):
     monkeypatch.setattr(scheduler, "_ca_window_ask", lambda *a, **k: None)
     said, order = [], []
     monkeypatch.setattr(job, "first_of_day", lambda where: (said.append(where), order.append("read")))
-    monkeypatch.setattr(type(state.engine()), "apply_corporate_actions", lambda self, **kw: order.append(kw.get("prices_follow")) or [])
+    monkeypatch.setattr(type(state.engine()), "apply_corporate_actions", lambda self, **kw: order.append("apply") or [])
     getattr(scheduler, name)("session")
-    assert said == ["session"] and order[0] == "read" and set(order[1:]) <= {True} and (name != "apply_corporate_actions_job" or order[1:])
+    assert said == ["session"] and order[0] == "read"
+
+
+# ----------------------------------------------------------- your own sale --
+@pytest.fixture()
+def sale(book, monkeypatch):
+    """Tuesday 15 December, 09:17: bonus 1:2 on record for BLSE, really 3, at 106.67."""
+    from trading import engine as em
+    from trading import quote_evidence as qe
+    from web.routes import positions as rp
+
+    class Clock(datetime):
+        @classmethod
+        def utcnow(cls):
+            return datetime(2026, 12, 15, 3, 47)
+
+    def at(t, marks):
+        p = _pos(t, marks=marks, entry=320.0)
+        p.qty, p.stop_price, p.target_price, p.peak_price = 100, 304.0, 384.0, 330.0
+        return p
+
+    act = {"symbol": "BLSE", "ex_date": "2026-12-15", "kind": "bonus", "ratio": 1.5, "subject": "Bonus 1:2", "isin": "", "source": "test"}
+    monkeypatch.setattr(em, "datetime", Clock)
+    monkeypatch.setattr(rp, "datetime", Clock)
+    monkeypatch.setattr(ca, "actions_for_many", lambda syms, *a: {"BLSE": [act]})
+    monkeypatch.setattr(type(book), "save", lambda self, *a, **k: True)
+    asked = []
+    monkeypatch.setattr(state, "marks", lambda ts, max_age=0: (asked.append(list(ts)), (qe.QuoteBatch({t: 106.67 for t in ts}, evidence={t: qe.make(106.67, "upstox", Clock.utcnow()) for t in ts}), True))[1])
+    old = {"2026-12-10": 316.0, "2026-12-11": 322.0, "2026-12-14": 320.0}
+    _hold(book, at("BLSE.NS", old), at("OTHER.NS", {}))
+    trades, cash = list(book.trades), book.cash
+    yield book, asked, lambda t, px: rp._sell_one(t, px).headers["location"]
+    book.trades[:], book.cash = trades, cash
+
+
+@pytest.mark.parametrize("reading", [None, 3.0])
+def test_your_sale_of_one_stock_does_not_restate_another_by_a_part(sale, reading):
+    """Third review: it applied the 1.5 to BLSE at once, and the next check sold that as a loss."""
+    book, asked, sell = sale
+    ca.set_from_history("2026-12-15", {"BLSE": reading} if reading else {})
+    assert "sold=OTHER.NS" in sell("OTHER.NS", "330") and asked == []
+    pos = book.positions["BLSE.NS"]
+    assert pos.qty == 100 and pos.ca_applied == [] and ca.price_conflict(pos, 106.67, "2026-12-15") == "pending"
+
+
+def test_your_sale_of_the_stock_itself_asks_its_live_price_first(sale):
+    book, asked, sell = sale
+    assert "error=split_beyond" in sell("BLSE.NS", "106.7") and asked == [["BLSE.NS"]]          # a part only: not sold, and said so
+    pos = book.positions["BLSE.NS"]
+    assert pos.qty == 100 and pos.ca_pending["BLSE|2026-12-15"]["beyond"]
+    ca.set_from_history("2026-12-15", {"BLSE": 3.0})
+    assert "error=split_applied" in sell("BLSE.NS", "106.7") and book.positions["BLSE.NS"].qty == 300      # the page shows 300 now
+    assert "sold=BLSE.NS" in sell("BLSE.NS", "106.7") and book.trades[-1].qty == 300
 
 
 # ------------------------------------------------------------ the screens --

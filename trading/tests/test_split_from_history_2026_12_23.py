@@ -101,7 +101,7 @@ def test_the_unannounced_split_is_applied_before_the_stop_can_read_it(eng):
     assert "read from Upstox's price history; no announcement on record" in line["why"] and "1 share becomes 2" in line["why"]
     # once only, today and on the days after
     assert _run(eng, [], _quotes(161.0)) == [] and pos.qty == 200
-    assert ca.from_history(EX) == {}                                     # the reading was laid beside the old prices
+    assert ca.reading_of(pos, EX) is None                                # the reading was laid beside the old prices
     assert ca.ratio_from_history(pos.session_marks, HALF, "2026-12-16") is None      # read again: nothing left
 
 
@@ -399,19 +399,21 @@ def test_the_exit_check_applies_a_small_bonus_with_its_price(eng, monkeypatch):
     for ratio, px in ((1.1, 291.0), (1.5, 214.0)):
         pos = _held(eng, ratio=None)
         assert _refresh(eng, monkeypatch, _act(ratio=ratio, subject="Bonus"), px) is pos and pos.qty == int(100 * ratio + 1e-9), ratio
-    # ... and with no price for this stock, as before: at once where another one has a
-    # price, on the last day of its five sessions where none has
+    # ... and with no price for this stock, as before; while none came at all, nothing is
+    # decided and nothing is sold, and it is still decided after its five sessions
     from trading import quote_evidence as qe
     other = _pos(ticker="OTHER.NS")
-    for batch, day, qty in ((_quotes(325.0, ticker="OTHER.NS"), EX, 150), (qe.QuoteBatch({}, evidence={}), EX, 100), (qe.QuoteBatch({}, evidence={}), "2026-12-21", 150)):
-        pos = _held(eng, ratio=None)
-        eng.portfolio.positions["OTHER.NS"] = other
+    empty, first = qe.QuoteBatch({}, evidence={}), True
+    pos = _held(eng, ratio=None)
+    eng.portfolio.positions["OTHER.NS"] = other
+    for batch, day, qty in ((empty, EX, 100), (empty, "2026-12-21", 100), (empty, "2026-12-23", 100), (_quotes(325.0, _at("2026-12-24")[1], ticker="OTHER.NS"), "2026-12-24", 150)):
         with monkeypatch.context() as m:
             _refresh(eng, m, _act(ratio=1.5, subject="Bonus"), batch, day=day)
-        assert pos.qty == qty and not eng.portfolio.trades, day
+        assert pos.qty == qty and not eng.portfolio.trades and not _journal(eng, "STOP_OVERDUE"), day
+        assert (ca.price_conflict(pos, 214.0, day) == "pending") is (qty == 100)      # no screen shows the new price on the old quantity
 
 
-def test_the_intraday_close_with_prices_in_hand_decides_at_once(eng, monkeypatch):
+def test_the_intraday_close_judges_its_own_holdings_with_its_prices(eng, monkeypatch):
     from trading import engine as em
     pos, seen = _held(eng, ratio=None), []
     monkeypatch.setattr(em.ir, "ensure_book", lambda *a: False)
@@ -420,22 +422,62 @@ def test_the_intraday_close_with_prices_in_hand_decides_at_once(eng, monkeypatch
     monkeypatch.setattr(eng, "_trading_allowed", lambda *a: True)
     monkeypatch.setattr(eng, "_close", lambda *a, **k: None)
     monkeypatch.setattr(em, "routed_fetch_quotes", lambda *a, **k: _quotes(320.0))
-    monkeypatch.setattr(eng, "_absorb_corporate_actions", lambda where, *a, **k: seen.append((where, k.get("prices_follow"))))
+    monkeypatch.setattr(eng, "_absorb_corporate_actions", lambda where, *a, **k: seen.append((where, k.get("asked"))))
     pos.intraday_close = {"deadline": "2026-12-15T09:55:00+00:00"}
-    eng._recover_intraday_locked(_quotes(320.0))
-    assert seen == [("intraday_close", False)]
-    seen.clear()
-    eng._recover_intraday_locked()
-    assert seen == [("intraday_close", True), ("intraday_close_quotes", None)]
+    for prices in (_quotes(320.0), None):
+        seen.clear()
+        eng._recover_intraday_locked(prices)
+        assert seen == [("intraday_close", None), ("intraday_close_quotes", ["BLSE.NS"])]
+
+
+def test_another_holdings_prices_decide_nothing_here(eng):
+    """Third review: the Intraday close and the owner's sale ask one stock's price, and
+    that step applied the small bonuses of all others."""
+    pos = _held(eng, ratio=3.0)
+    eng.portfolio.positions["INTRA.NS"] = _pos(ticker="INTRA.NS")
+    act = _act(ratio=1.5, subject="Bonus 1:2")
+    for quotes in (_quotes(325.0, ticker="INTRA.NS"), _quotes(0.0, ticker="INTRA.NS")):
+        assert eng.apply_corporate_actions(today=date(2026, 12, 15), actions_for=lambda s: [act] if s == "BLSE" else [], now=AT_10, quotes=quotes, asked=["INTRA.NS"]) == []
+        assert pos.qty == 100 and pos.ca_pending[KEY]["price_not_asked"]
+    assert len(_run(eng, act, _quotes(106.7), asked=["BLSE.NS", "INTRA.NS"])) >= 1 and pos.qty == 300
 
 
 def test_the_job_before_the_check_leaves_the_part_to_it(eng, monkeypatch):
     pos = _held(eng, ratio=3.0)
     act = _act(ratio=1.5, subject="Bonus 1:2")
-    assert eng.apply_corporate_actions(today=date(2026, 12, 15), actions_for=lambda s: [act], now=AT_10, prices_follow=True) == [] and pos.qty == 100
-    # a caller with no prices to come decides on the announced ratio, as before
-    ca.set_from_history("", {})
-    assert len(eng.apply_corporate_actions(today=date(2026, 12, 15), actions_for=lambda s: [act], now=AT_10)) == 1 and pos.qty == 150
+    assert eng.apply_corporate_actions(today=date(2026, 12, 15), actions_for=lambda s: [act], now=AT_10) == [] and pos.qty == 100
+    # until the check has asked, no screen, mark or sale uses its price
+    assert ca.price_conflict(pos, 106.7, EX) == "pending" and dict(pm.book_prices(eng.portfolio, {"BLSE.NS": 106.7}, EX)) == {}
+    assert _refresh(eng, monkeypatch, act, 106.7) is pos and pos.qty == 300 and not eng.portfolio.trades
+
+
+def test_once_the_check_has_asked_the_price_is_judged_again(eng):
+    """The mark 'its price was not asked' ends with the check that asked: held for a price
+    far off, a price that has not moved is used again."""
+    pos = _held(eng, ratio=None)
+    act = _act(ratio=1.5, subject="Bonus 1:2")
+    eng.apply_corporate_actions(today=date(2026, 12, 15), actions_for=lambda s: [act], now=AT_10)
+    assert pos.ca_pending[KEY]["price_not_asked"] and ca.price_conflict(pos, 320.0, EX) == "pending"
+    assert _run(eng, act, _quotes(64.0), asked=["BLSE.NS"]) == [] and pos.qty == 100
+    assert ca.price_conflict(pos, 64.0, EX) == "pending" and ca.price_conflict(pos, 320.0, EX) is None
+
+
+def test_the_part_is_not_applied_on_its_last_session_either(eng, monkeypatch):
+    for reading, qty in ((None, 100), (3.0, 300)):
+        pos = _held(eng, ratio=reading, day="2026-12-21")
+        assert _refresh(eng, monkeypatch, _act(ratio=1.5, subject="Bonus 1:2"), 106.67, day="2026-12-21") is pos and pos.qty == qty
+    assert not eng.portfolio.trades
+
+
+def test_a_postponed_action_is_not_counted_twice(eng, monkeypatch):
+    """Third review: bonus 1:1 of the 14th, not carried out, moved to the 17th, where a 1:2
+    came with it that is not on record. 2 x 2 = 4 looked like the price of 3."""
+    pos = _held(eng, ratio=None, marks={"2026-12-10": 316.0, "2026-12-11": 320.0})
+    old = _act(ex="2026-12-14")
+    for day, px in (("2026-12-14", 319.0), ("2026-12-14", 320.0), (EX, 321.0), ("2026-12-16", 320.0)):
+        assert _refresh(eng, monkeypatch, old, px, day=day) is pos and pos.qty == 100
+    assert _refresh(eng, monkeypatch, [old, _act(ex="2026-12-17")], 106.67, day="2026-12-17") is pos
+    assert pos.qty == 100 and not eng.portfolio.trades
 
 
 def test_two_announced_actions_with_no_price_between_them_are_applied_in_turn(eng, monkeypatch):
@@ -449,7 +491,7 @@ def test_two_announced_actions_with_no_price_between_them_are_applied_in_turn(en
 def test_a_reading_is_dropped_once_a_part_of_it_is_applied(eng):
     """Applied on the announced ratio, the reading of the same morning would be counted again."""
     pos = _held(eng, ratio=2.0)
-    assert len(_run(eng, _act(), _quotes(161.0))) == 1 and ca.from_history(EX) == {}
+    assert len(_run(eng, _act(), _quotes(161.0))) == 1 and ca.from_history(EX) == {"BLSE": 2.0} and ca.reading_of(pos, EX) is None
     later = _act(ex=EX, ratio=5.0, subject="Split")
     later["symbol"] = "OTHER"
     assert _run(eng, [], _quotes(81.0)) == [] and pos.qty == 200         # a fall, not a second split
@@ -504,6 +546,22 @@ def test_a_dividend_after_an_open_action_waits_for_it_and_is_paid_on_the_new_sha
     assert eng.portfolio.cash - cash == pytest.approx(1000.0) and ca.covered_by_history(pos, EX) is None
     _dividend(eng, "2026-12-14", [split], amount=2.0)                    # of the split's own day: on the old ones
     assert eng.portfolio.cash - cash == pytest.approx(1200.0)
+
+
+def test_a_dividend_waits_as_long_as_the_hold_lasts(eng, monkeypatch):
+    """Third review: the split's date left the five sessions while it was still held."""
+    split = _act(**SPLIT5)
+    monkeypatch.setattr(ca, "dividends_for_many", lambda syms: {"BLSE": [{"symbol": "BLSE", "ex_date": ex, "amount": amount, "subject": f"Dividend - Rs {amount:g} Per Share", "kind": "dividend"}]})
+    for ex, amount, due in (("2026-12-16", 1.0, 1000.0), (EX, 2.0, 200.0)):          # on the new shares; on the old ones of its own day
+        pos = _held(eng, ratio=None)
+        for day in (EX, "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22"):
+            cash = eng.portfolio.cash
+            assert _refresh(eng, monkeypatch, split, 32.0, day=day) is pos and (eng.portfolio.cash, pos.stop_price) == (cash, 304.0), day
+        ca.set_from_history("2026-12-23", {"BLSE": 10.0})
+        _refresh(eng, monkeypatch, split, 32.0, day="2026-12-23")
+        assert pos.qty == 1000 and eng.portfolio.cash - cash == pytest.approx(due), ex
+        _refresh(eng, monkeypatch, split, 32.0, day="2026-12-24")
+        assert eng.portfolio.cash - cash == pytest.approx(due)
 
 
 def test_a_dividend_is_not_lost_when_the_action_never_settles(eng):

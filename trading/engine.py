@@ -696,7 +696,7 @@ class TradingEngine:
         # before the kill switch below marks the book on live quotes — a
         # halved quote on an unadjusted position reads as a crash.
         if self.portfolio.positions:
-            self._absorb_corporate_actions("scan", prices_follow=True)
+            self._absorb_corporate_actions("scan")
         held_now = list(self.portfolio.positions.keys())
         held_px: dict = {}
         if held_now:
@@ -2015,7 +2015,7 @@ class TradingEngine:
             p.save()
             return []
 
-        self._absorb_corporate_actions("intraday_close", prices_follow=prices is None)
+        self._absorb_corporate_actions("intraday_close")
         for pos in targets.values():
             record = pos.intraday_close
             record.update(status="pending", last_attempt=ir.utc(now).isoformat(),
@@ -2030,9 +2030,9 @@ class TradingEngine:
             except Exception as exc:
                 prices, quote_error = {}, type(exc).__name__
                 log.warning("Intraday deadline quote lookup failed: %s", quote_error)
-            if prices:
-                self._absorb_corporate_actions("intraday_close_quotes", prices,
-                                               asked=list(targets))           # row S20
+        if prices:
+            self._absorb_corporate_actions("intraday_close_quotes", prices,
+                                           asked=list(targets))               # row S20
         closed = []
         for ticker, pos in targets.items():
             if p.positions.get(ticker) is not pos:
@@ -2109,7 +2109,7 @@ class TradingEngine:
         # Owner order 2026-10-21 (BLSE): absorb today's split/bonus on held
         # names BEFORE any quote is compared with an entry — whichever path
         # (scheduler, owner button, rotation) called this pass.
-        self._absorb_corporate_actions("refresh", prices_follow=True)
+        self._absorb_corporate_actions("refresh")
         tickers = list(self.portfolio.positions.keys())
         prices = routed_fetch_quotes(tickers, upstox_client=self.broker)
         prices = qe.select(prices, lambda t, value: t in self.portfolio.positions and pm.positive_price(value) is not None)
@@ -6178,7 +6178,7 @@ class TradingEngine:
                         failed[0] if failed else missing[0] if missing else "Ocean selection or per-scan work limit")
 
     def apply_corporate_actions(self, today=None, actions_for=None, now=None,
-                                quotes=None, asked=None, dividends_for=None, prices_follow=False) -> list:
+                                quotes=None, asked=None, dividends_for=None) -> list:
         """OWNER ORDER 2026-10-21 ("Yes — adjust held positions on the
         ex-date"), the BLSE lesson: a 10 → 5 split on a held name halved
         the quote, nothing adjusted the position, the −5% stop fired and a
@@ -6221,9 +6221,9 @@ class TradingEngine:
         announced ratio is the authority). Every sale also refuses a price the
         check would read as "moved" while the action waits (_close).
 
-        Row S7 part 2: `prices_follow` = the same pass calls this again with its
-        prices, before it reads a stop; then a ratio the price cannot tell waits
-        for that call too, which can see that it is a part of a larger action."""
+        Row S7 part 2: a call that has not asked for a holding's price applies nothing to
+        it that the price could contradict, a small bonus included (it can be a part of a
+        larger action): it stays open until the pass that has asked."""
         from . import corporate_actions as _ca
         now = now or datetime.utcnow()
         now_ist = now + timedelta(hours=5, minutes=30)
@@ -6292,9 +6292,10 @@ class TradingEngine:
                         for ca in pending:
                             key = _ca.ca_key(ca)
                             # all share actions still to be applied, together: two of
-                            # different days with no price between them (row S7 part 2)
-                            together = math.prod(float(c["ratio"]) for c in pending
-                                                 if _ca.ca_key(c) not in (pos.ca_applied or []))
+                            # different days with no price between them (row S7 part 2). The
+                            # same ratio twice is one action NSE has moved to another day
+                            together = math.prod({float(c["ratio"]) for c in pending
+                                                 if _ca.ca_key(c) not in (pos.ca_applied or [])})
                             if key in (pos.ca_applied or []):
                                 continue            # belt and braces: never twice
                             closed = (getattr(pos, "ca_pending", None) or {}).get(key) or {}
@@ -6321,7 +6322,7 @@ class TradingEngine:
                             verdict, check = self._ca_price_check(
                                 pos, ca, quote, today_iso, window, key in timed, now,
                                 priced_pass=priced, rows=(acts or []) + overruled.get(_ca.bare(ticker), []),
-                                together=together, prices_follow=prices_follow)
+                                together=together)
                             changed = changed or check.pop("_changed", False)
                             if verdict != "apply":
                                 continue
@@ -6456,7 +6457,15 @@ class TradingEngine:
                 entry_day = _ca._ist_date(pos.entry_date).isoformat()
                 for div in batch.get(sym, []) or []:
                     ex = div.get("ex_date") or ""
-                    if not (entry_day < ex <= today_iso) or ex not in sessions:
+                    # row S7 part 2: a split of that day or before whose ratio does not explain
+                    # the price can stay open longer than five sessions: the dividend waits
+                    # for it, and is paid on the day it is settled
+                    kept_open = [r for r in (getattr(pos, "ca_pending", None) or {}).values()
+                                 if isinstance(r, dict) and r.get("beyond_since") and str(r.get("ex_date")) <= ex]
+                    if any(r.get("state") in _ca.UNRESOLVED for r in kept_open):
+                        continue
+                    if not (entry_day < ex <= today_iso) or (ex not in sessions and not any(
+                            today_iso in (r.get("applied_day"), str(r.get("closed_at"))[:10]) for r in kept_open)):
                         continue
                     if ex == today_iso and not after_open:
                         continue                    # the open moves the price, not before
@@ -6586,7 +6595,7 @@ class TradingEngine:
                 "source": ev.get("source", "")}
 
     def _ca_price_check(self, pos, ca, quote, today_iso, window, open_ok, now,
-                        priced_pass=False, rows=(), together=0.0, prices_follow=False):
+                        priced_pass=False, rows=(), together=0.0):
         """Row S20: ('apply' | 'wait' | 'hold', check record) for one pending
         action. `open_ok` = the 09:15 ex-date wait has passed (it governs every
         apply the price does not decide, and a 'not moved' reading: before the
@@ -6688,8 +6697,12 @@ class TradingEngine:
             return "hold", {"_changed": True}
 
         def fallback(status, **info):
-            if not open_ok or (status == "not_decisive" and prices_follow and not past_end):
+            if not open_ok:
                 return "wait", {}
+            if status == "not_decisive" and not priced_pass:
+                # until then no price of this holding is used (price_conflict)
+                return "wait", ({} if state in _ca.UNRESOLVED else
+                                {"_changed": store(state="waiting", since=now.isoformat(), price_not_asked=True)})
             if state == "unconfirmed" or (rec.get("beyond") and quote is None):
                 # the price already read 'not moved' (or moved by much more than the
                 # ratio, row S7 part 2): the company ratio does not overrule it
@@ -6701,8 +6714,9 @@ class TradingEngine:
 
         info = ({"ref_price": ref[1], "ref_day": ref[0],
                  "sessions": _ca.sessions_between(ref[0], today_iso)} if ref else {})
+        base["price_not_asked"] = False if priced_pass else bool(rec.get("price_not_asked"))
         q = quote["price"] if quote is not None and ref is not None and not _ca.no_trade_since(quote["price"], ref[1]) else None
-        shown = _ca.from_history(today_iso).get(_ca.bare(pos.ticker))
+        shown = _ca.reading_of(pos, today_iso)
         # held for ten sessions at most (ten lists of NSE, ten readings of Upstox): after
         # that the announced ratio is used, as before
         since = str(rec.get("beyond_since") or today_iso) if rec.get("beyond") else today_iso
@@ -6860,7 +6874,6 @@ class TradingEngine:
                         pend[k2] = {"state": "duplicate_closed", "ratio": float(ca["ratio"]), "ex_date": d,
                                     "subject": ca["subject"], "duplicate_of": [_ca.ca_key(ca)], "covered": True}
             pos.ca_pending = pend
-            _ca.forget_from_history(_ca.bare(ticker))
             # the position IS restated and stamped now: the cash credit and the
             # journal line below must follow whatever the evidence record does
             # (a raise here used to lose both, and with the journal line the
@@ -6915,7 +6928,7 @@ class TradingEngine:
             "why": why,
         })
 
-    def _absorb_corporate_actions(self, where: str, quotes=None, asked=None, prices_follow=False) -> dict:
+    def _absorb_corporate_actions(self, where: str, quotes=None, asked=None) -> dict:
         """The ex-date adjuster as the first step of refresh() / scan() - and,
         row S20, again right after the pass's own quote fetch with those
         quotes, so an action they confirm is applied before any exit, mark or
@@ -6923,7 +6936,7 @@ class TradingEngine:
         its holding is taken out of the pass (_drop_ca_conflicts). Never
         raises — a fault here must not cost the exit pass."""
         try:
-            self.apply_corporate_actions(quotes=quotes, asked=asked, prices_follow=prices_follow)
+            self.apply_corporate_actions(quotes=quotes, asked=asked)
         except Exception:                           # noqa: BLE001
             log.exception("corporate-action adjuster failed before %s", where)
         if quotes is not None:

@@ -6882,7 +6882,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "trading/tests/test_split_from_history_2026_12_23.py (58), web/tests/test_split_from_upstox_2026_12_23.py (41), web/tests/test_ca_price_check_page_2026_12_15.py (+2). Mutation check 102 of 102. Two independent reviews 23 Dec: 31 points, 28 upheld (24 separate), all fixed. Third review and full suite pending.",
+    "test_result": "trading/tests/test_split_from_history_2026_12_23.py (63), web/tests/test_split_from_upstox_2026_12_23.py (45), web/tests/test_ca_price_check_page_2026_12_15.py (+2). Mutation check 109 of 109. Three independent reviews 23 Dec: 39 points, 36 upheld (32 separate), all fixed. Full suite pending.",
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": "S7"

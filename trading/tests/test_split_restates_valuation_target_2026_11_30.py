@@ -123,11 +123,11 @@ def _hist(end: str, level: float, closes: dict = None) -> dict:
                                     "Volume": 1e6})}
 
 
-def _split(e, ex: str, now: datetime = None, subject: str = SPLIT_1_TO_10, quotes=None) -> list:
+def _split(e, ex: str, now: datetime = None, subject: str = SPLIT_1_TO_10, quotes=None, asked=None) -> list:
     """Apply through the ENGINE's adjuster - the route production uses."""
     return e.apply_corporate_actions(
         today=date.fromisoformat(ex), actions_for=lambda s: _row(ex, subject),
-        now=now or datetime.fromisoformat(ex + "T05:00:00"), quotes=quotes)
+        now=now or datetime.fromisoformat(ex + "T05:00:00"), quotes=quotes, asked=asked)
 
 
 # ------------------------------------------------- 1. the fault itself
@@ -926,7 +926,7 @@ def test_a_raising_evidence_record_never_costs_the_cash_credit_or_the_journal(
     cash = e.portfolio.cash
     due = set(engine_mod.CA_REFETCH_DUE)
     try:
-        applied = _split(e, "2026-10-21", subject="Bonus 1:10")
+        applied = _split(e, "2026-10-21", subject="Bonus 1:10", quotes={}, asked=["TCS.NS"])      # asked, no price came
         assert "TCS.NS" in engine_mod.CA_REFETCH_DUE
     finally:
         engine_mod.CA_REFETCH_DUE.clear()

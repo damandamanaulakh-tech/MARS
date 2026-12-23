@@ -858,6 +858,8 @@ def price_conflict(pos, price, today_iso: str) -> Optional[str]:
             continue
         state = rec.get("state")
         if state in UNRESOLVED:
+            if rec.get("price_not_asked"):
+                return "pending"
             ref = _record_reference(pos, key, rec, today_iso)
             if ref is None:
                 continue
@@ -1098,17 +1100,18 @@ def from_history(day_iso: str) -> dict:
     return _FROM_HISTORY.get("rows") or {} if _FROM_HISTORY.get("day") == day_iso else {}
 
 
-def forget_from_history(symbol: str) -> None:
-    """After a restatement: the reading was laid beside prices that have just been divided."""
-    rows = _FROM_HISTORY.get("rows")
-    if rows and symbol in rows:
-        set_from_history(_FROM_HISTORY["day"], {k: v for k, v in rows.items() if k != symbol})
+def reading_of(pos, day_iso: str) -> Optional[float]:
+    """Today's reading of a holding; none once an action was applied to it today, for it
+    was laid beside prices that have been divided since."""
+    if any(isinstance(r, dict) and r.get("applied_day") == day_iso for r in (getattr(pos, "ca_pending", None) or {}).values()):
+        return None
+    return from_history(day_iso).get(bare(pos.ticker))
 
 
 def split_in_history(pos, today_iso: str) -> Optional[float]:
     """The ratio Upstox's history shows for this holding today: not bought today, no
     share action open, a ratio companies use."""
-    ratio = from_history(today_iso).get(bare(pos.ticker))
+    ratio = reading_of(pos, today_iso)
     if ratio not in HISTORY_RATIOS or _ist_date(pos.entry_date).isoformat() >= today_iso or unresolved(pos):
         return None
     return float(ratio)
@@ -1130,7 +1133,7 @@ def whole_action(pos, ca: dict, today_iso: str, price, together: float = 0.0) ->
     """The announced action - with the ratio of Upstox's history where the two differ and
     `price` is on that one: part of an action on record, or a wrong ratio. `together` =
     all announced actions still open; where they explain the reading, each keeps its own."""
-    r, a = from_history(today_iso).get(bare(pos.ticker)), float(ca["ratio"])
+    r, a = reading_of(pos, today_iso), float(ca["ratio"])
     # a small ratio replaces only a smaller part of itself: beside a larger one the price
     # could be on the old basis just as well
     if not r or r == 1 or same_ratio(r, a) or (together and same_ratio(r, together)) or not (decisive(r) or 1 < a < r):

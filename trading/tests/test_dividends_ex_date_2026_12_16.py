@@ -16,7 +16,7 @@ import pytest
 
 from trading import corporate_actions as ca
 from trading.tests.test_ca_price_check_2026_12_15 import (   # noqa: F401
-    eng, _pos, _quotes, _journal, EX, TODAY, AT_10, PRE_OPEN)
+    eng, _pos, _quotes, _journal, EX, TODAY, AT_10, PRE_OPEN, NO_PRICE)
 
 DIV_KEY = "DIV|BLSE|" + EX
 
@@ -177,7 +177,7 @@ def test_a_bonus_on_the_same_ex_date_is_settled_first_and_the_dividend_paid_on_t
     date (Rs 2,000) and moves the new-basis levels by 20 / 1.5."""
     eng.portfolio.positions["BLSE.NS"] = pos = _pos()
     cash0 = eng.portfolio.cash
-    eng.apply_corporate_actions(today=TODAY, actions_for=lambda s: [_bonus()], now=AT_10,
+    eng.apply_corporate_actions(today=TODAY, actions_for=lambda s: [_bonus()], now=AT_10, quotes=NO_PRICE, asked=["BLSE.NS"],
                                 dividends_for=lambda syms: {"BLSE": [_div(20.0)]})
     assert pos.qty == 150
     assert eng.portfolio.cash == pytest.approx(cash0 + 2000.0)

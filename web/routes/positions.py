@@ -12,7 +12,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 
 from .. import auth, market_gate, nse_files, price_labels, sector_labels, state
 from ..templating import templates
-from trading import decision_evidence as de, quote_evidence as qe
+from trading import corporate_actions, decision_evidence as de, quote_evidence as qe
 from trading.paper import PaperPosition
 from trading import category_budget as category_budgets
 from trading.intraday_recovery import view as intraday_close_view
@@ -987,14 +987,19 @@ def _owner_close(p, eng, ticker, price, reason, decision_of, now, expect_qty=Non
     return "closed", None
 
 
-def _absorb_first(eng):
+def _absorb_first(eng, typed=""):
     """Apply today's split/bonus to held names before an owner sale - the
     same step every engine pass takes first. Returns the tickers it changed.
-    Never raises; called before the book lock is taken."""
+    Never raises; called before the book lock is taken. `typed` = the holding
+    being sold at a typed price: an action still open is judged by its live
+    price first (row S7 part 2)."""
     try:
         before = {t: len(getattr(pos, "ca_applied", None) or [])
                   for t, pos in list(eng.portfolio.positions.items())}
         eng._absorb_corporate_actions("owner_sale")
+        if typed and corporate_actions.unresolved(eng.portfolio.positions.get(typed)):
+            prices, _live = state.marks([typed], max_age=_OWNER_FILL_MAX_AGE)
+            eng._absorb_corporate_actions("owner_sale_quote", prices, asked=[typed])
         return {t for t, pos in list(eng.portfolio.positions.items())
                 if len(getattr(pos, "ca_applied", None) or []) > before.get(t, 0)}
     except Exception:                                   # noqa: BLE001
@@ -1064,7 +1069,7 @@ def _sell_one(ticker: str, typed: str, shown: str = ""):
         return market_gate.blocked_redirect("/positions", _blocked)
 
     eng = state.engine()
-    if ticker in _absorb_first(eng) and typed:
+    if ticker in _absorb_first(eng, ticker if typed else "") and typed:
         # The screen the price was typed on showed the holding before today's
         # split/bonus; booking that price on the restated quantity would be
         # wrong. The owner sees the new quantity and sells again.
