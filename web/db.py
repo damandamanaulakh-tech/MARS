@@ -1280,6 +1280,40 @@ def save_nse_day(feed: str, doc: dict) -> bool:
         return False
 
 
+def save_company_facts(symbol: str, doc: dict) -> bool:
+    """One company's ownership rows (row D30), replaced whole; True only when the database took them."""
+    if not _CONNECTED or _DB is None:
+        return False
+    try:
+        return bool(_DB.company_facts.replace_one({"_id": symbol}, {**doc, "_id": symbol}, upsert=True).acknowledged)
+    except Exception as e:
+        log.warning("Mongo save_company_facts failed: %s", e)
+        return False
+
+
+def load_company_facts(symbols: list, strict: bool = False) -> dict:
+    """{symbol: doc}. {} on a fault, unless `strict`: a job must not take a fault for "nothing stored"."""
+    if not _CONNECTED or _DB is None:
+        if strict:
+            raise RuntimeError("the database is not connected")
+        return {}
+    try:
+        return {d["_id"]: d for d in _DB.company_facts.find({"_id": {"$in": list(symbols)}}, max_time_ms=8000)}
+    except Exception as e:
+        if strict:
+            raise
+        log.warning("Mongo load_company_facts failed: %s", e)
+        return {}
+
+
+def count_company_facts(quarter: str) -> tuple:
+    """(companies stored, those with this quarter or a later one). Raises on a fault."""
+    if not _CONNECTED or _DB is None:
+        raise RuntimeError("the database is not connected")
+    c = _DB.company_facts
+    return c.count_documents({}, maxTimeMS=5000), c.count_documents({"quarters.quarter": {"$gte": quarter}}, maxTimeMS=5000)
+
+
 def load_nse_days(feed: str, limit: int, strict: bool = False) -> list:
     """The newest `limit` stored days of one file, newest first. The id is
     "feed|day", so its own index serves the read. [] on a fault, unless `strict`."""
@@ -1490,6 +1524,10 @@ def save_fundamentals_rows(rows: list) -> int:
     [{'symbol','field','as_of','value'}] — the committed CSV's own schema.
     Keyed by symbol|field|as_of so a re-fetch updates in place.
 
+    Row D17: each figure is stored with its currency, source and the day it was
+    fetched, and one that changes keeps the earlier values (the newest five) in
+    `was`, each with the days it was read. An unchanged figure keeps its history.
+
     NEW-01 (2026-11-27): this used to send ONE replace_one per row in a plain
     loop, with no batching and no bound, after the fetch's own time budget had
     already expired. A first-of-the-month run fetches ~929 symbols at ~60 rows
@@ -1502,7 +1540,7 @@ def save_fundamentals_rows(rows: list) -> int:
     """
     if not _CONNECTED or _DB is None or not rows:
         return 0
-    from pymongo import ReplaceOne
+    from pymongo import UpdateOne
     from pymongo.errors import BulkWriteError
     chunk_rows = 500
 
@@ -1521,7 +1559,11 @@ def save_fundamentals_rows(rows: list) -> int:
         if not sym or not field or not as_of:
             continue
         key = f"{sym}|{field}|{as_of}"
-        ops.append(ReplaceOne({"_id": key}, {**r, "_id": key}, upsert=True))
+        changed = {"$and": [{"$isNumber": "$value"}, {"$ne": ["$value", {"$literal": r.get("value")}]}]}
+        earlier = {"value": "$value", "currency": {"$ifNull": ["$currency", ""]}, "fetched": {"$ifNull": ["$fetched", ""]}, "until": {"$literal": str(r.get("fetched") or "")}}
+        kept = {"$ifNull": ["$was", []]}
+        ops.append(UpdateOne({"_id": key}, [{"$set": {**{k: {"$literal": v} for k, v in r.items() if k not in ("_id", "was")},
+                                                      "was": {"$cond": [changed, {"$slice": [{"$concatArrays": [kept, [earlier]]}, -5]}, kept]}}}], upsert=True))
     n = 0
     for i in range(0, len(ops), chunk_rows):
         chunk = ops[i:i + chunk_rows]
@@ -1546,9 +1588,20 @@ def load_fundamentals_rows() -> list:
     if not _CONNECTED or _DB is None:
         return []
     try:
-        return list(_DB.fundamentals.find({}))
+        return list(_DB.fundamentals.find({}, {"_id": 0, "symbol": 1, "field": 1, "as_of": 1, "value": 1}))        # what the readers use, no more in memory
     except Exception as e:
         log.warning("Mongo load_fundamentals_rows failed: %s", e)
+        return []
+
+
+def load_figures(symbol: str) -> list:
+    """Row D17: one company's stored figures with currency, source, fetch day and earlier values. [] on a fault."""
+    if not _CONNECTED or _DB is None:
+        return []
+    try:
+        return list(_DB.fundamentals.find({"_id": {"$gte": f"{symbol}|", "$lt": f"{symbol}}}"}}, max_time_ms=5000))
+    except Exception as e:
+        log.warning("Mongo load_figures failed: %s", e)
         return []
 
 

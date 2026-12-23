@@ -96,7 +96,7 @@ def resource_view(now: datetime | None = None) -> dict:
     """No external fetching on a page view; show observed data, not promises."""
     from trading.online_resources import FEEDS
     from trading import macro_feeds as mf
-    from . import intraday_store
+    from . import company_facts_job, intraday_store
     from .valuation_market_view import NSE_STALE_DAYS
     from . import state
 
@@ -161,7 +161,7 @@ def resource_view(now: datetime | None = None) -> dict:
                     "as_of": nse_asof, "reason": f"{len(fresh_nse & expected_nse)} of {len(expected_nse)} expected sector/index P/E readings within {NSE_STALE_DAYS} days; P/B availability varies by sector.",
                     "remedy": "Official NSE allIndices refresh; a failed or missing sector stays unavailable."})
     ist = now.astimezone(timezone(timedelta(hours=5, minutes=30)))
-    sources += [intraday_store.source_row(ist), _fpi_sector_row(ist), *_news_job_rows(ist)]
+    sources += [intraday_store.source_row(ist), _fpi_sector_row(ist), *_news_job_rows(ist), *company_facts_job.source_rows(ist)]
     for item in sources:
         if item["kind"] != "Market data":
             continue
@@ -392,6 +392,8 @@ USED_BY = {
     "nse_cash": "Score: the money-flow part of every segment except Momentum; the Den and the Engine page",
     "nse_oi": "Register, two triggers and the stock card; the score only if you switch it on",
     "intraday_bars": "Nothing yet: kept for a later Intraday test", "fpi_sector": "Scan, sector moves: display only",
+    "shareholding": "Scan, the Register and the stock's page: display only; the valuation still reads the August 2026 file",
+    "pledges": "Scan and the stock's page: display only", "results": "The Register and one trigger: display only",
     "filings": "Scan, new orders; the stock card when NSE does not answer: display only", "world_news": "The Den, valuation context: display only",
     "nse_shorts": "Stock card: display only", "nse_trades": "The Register: display only",
 }

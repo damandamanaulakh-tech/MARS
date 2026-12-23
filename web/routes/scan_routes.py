@@ -64,17 +64,17 @@ def _institutional(picks) -> dict:
     /register page; this only puts it on the screen the owner buys from.
 
     QUARTERLY, never live: the numbers are as of the shareholding filing,
-    which the page states and the tooltip dates. Only the ~193 symbols in
-    the fetched set resolve — everything else reads as an em dash, never a
-    zero. Reads a committed CSV through a module-level cache, so it costs
-    one dict lookup per row and touches no network.
+    which the page states and the tooltip dates. A stock whose filing is not
+    stored yet reads as an em dash, never a zero. One database read a page
+    (row D30), in front of the August 2026 file; no network.
 
     external_panels is a display module; a page route may import it (the
     boundary test bars engine/risk/orders/danger, not routes).
     """
     out: dict[str, dict] = {}
     try:
-        from trading import external_panels
+        from trading import company_facts, external_panels
+        company_facts.warm((pk or {}).get("ticker") for pk in picks or [])         # row D30: one read for the page
     except Exception:
         log.exception("institutional holdings unavailable")
         return out
@@ -88,7 +88,7 @@ def _institutional(picks) -> dict:
             log.exception("institutional holdings failed for %s", t)
             row = None
         if row:
-            out[t] = row
+            out[t] = {**row, "pledge": company_facts.stored(t).get("pledge")}
     return out
 
 

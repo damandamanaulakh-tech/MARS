@@ -996,15 +996,18 @@ class PanelSet:
         # Reference feeds are tiny CSVs, cached — cheap enough to attach on
         # every path, including the danger layer's light one (which does not
         # consume them).
+        # Rows D30, D33: only a screen's panels read what the app stored since; the
+        # danger check on held stocks (panel and index alone) never waits for a database.
+        stored = live and "deals" in self.sources_requested
         ew = earnings_window(ticker, str(asof.date()) if asof is not None
-                             else None)
+                             else None, stored=stored)
         if ew:
             sx.earnings_days_away = ew["days_away"]
             sx.earnings_is_estimate = ew["is_estimate"]
-        rv = revisions_view(ticker)
+        rv = revisions_view(ticker, stored=stored)
         if rv:
             sx.analyst_net_revisions = rv["net_revisions_30d"]
-        av = analyst_view(ticker)
+        av = analyst_view(ticker, stored=stored)
         if av:
             sx.analyst_score = av["score"]
         dv = self.delivery.get(sym)
@@ -1235,20 +1238,24 @@ def shareholding_quarters(ticker: str) -> Optional[list[dict]]:
     """Promoter % and public % by quarter, newest first. None = not fetched.
 
     Source: the NSE shareholding-pattern JSONs (Colab v2 intake). These carry
-    ONLY the promoter/public split — the FII/DII/mutual-fund breakdown and
-    pledge % live in the XBRL file each record links to, which this app cannot
-    fetch (nsearchives blocks the cloud IP). So H-01 computes; H-02..H-06 and
-    X-07 stay DATA_NEEDED with a known free path (Colab).
+    ONLY the promoter/public split. Row XR106: one row a quarter by its date,
+    not in file order (19 of the 193 files are out of order, 177 quarters are told
+    twice). Row D30: quarters the app stored since then come first.
     """
     import json
+    from .company_facts import quarters
+    from .shareholding_filing import day_of, one_a_quarter
+    newer = [{"date": str(q["quarter"]), "promoter_pct": round(float(q["promoter_pct"]), 2),
+              "public_pct": None if _f(q, "public_pct") is None else round(float(q["public_pct"]), 2), "submitted": str(q.get("submitted") or "")}
+             for q in quarters(ticker) if _f(q, "promoter_pct") is not None]
     path = _SHAREHOLDING_DIR / f"{_base_symbol(ticker)}.json"
     try:
         raw = json.loads(path.read_text())
     except (OSError, ValueError):
-        return None
+        raw = []
     if not isinstance(raw, list):
-        return None
-    out = []
+        raw = []
+    out = newer
     for r in raw:
         if not isinstance(r, dict):
             continue
@@ -1262,7 +1269,8 @@ def shareholding_quarters(ticker: str) -> Optional[list[dict]]:
             "public_pct": (round(float(pub), 2) if np.isfinite(pub) else None),
             "submitted": str(r.get("submissionDate") or ""),
         })
-    return out or None
+    told = lambda r: (day_of(r["submitted"]) or day_of("1900-01-01")).isoformat()
+    return one_a_quarter(out, lambda r: day_of(r["date"]), told) or None
 
 
 _insider_cache: Optional[dict[str, pd.DataFrame]] = None
@@ -1404,15 +1412,20 @@ def _f(row: dict, key: str) -> Optional[float]:
 def institutional_holdings(ticker: str) -> Optional[dict]:
     """FII / DII / mutual-fund / insurance holdings + holder counts + pledge.
 
-    Parsed from the NSE shareholding XBRL (the file each committed JSON links
-    to). Two quarters per symbol, so the QoQ deltas H-06 and X-07 need are
-    real, not inferred. None = not fetched for this symbol.
+    Parsed from the NSE shareholding XBRL. Row D30: the quarters the app stores
+    in front of the August file's two, newest first. `prior` is the quarter just
+    before: an older one would make a "change over a quarter" of two. None = not
+    fetched for this symbol.
     """
-    rows = _load_ref("shareholding_institutional").get(_base_symbol(ticker))
+    from .company_facts import quarters
+    from .shareholding_filing import day_of, quarter_of
+    rows = quarters(ticker)
     if not rows:
         return None
-    # newest first: the fetch wrote latest-quarter rows first per symbol
     latest, prior = rows[0], (rows[1] if len(rows) > 1 else None)
+    if prior:
+        (y, q), before = quarter_of(day_of(latest["quarter"])), quarter_of(day_of(prior["quarter"]))
+        prior = prior if before == ((y, q - 1) if q else (y - 1, 3)) else None
 
     def d(field):
         a, b = _f(latest, field), _f(prior, field) if prior else None
@@ -1426,7 +1439,8 @@ def institutional_holdings(ticker: str) -> Optional[dict]:
         "mf_pct": _f(latest, "mf_pct"), "mf_delta": d("mf_pct"),
         "insurance_pct": _f(latest, "insurance_pct"),
         "promoter_pct": _f(latest, "promoter_pct"),
-        "promoter_pledged": (latest.get("promoter_pledged") or "").lower(),
+        "promoter_pledged": str(latest.get("promoter_pledged") or "").lower(),
+        "pledged_pct": _f(latest, "pledged_pct"),
         "fii_holders": _f(latest, "fii_holders"),
         "fii_holders_delta": d("fii_holders"),
         "dii_holders": _f(latest, "dii_holders"),
@@ -1436,12 +1450,27 @@ def institutional_holdings(ticker: str) -> Optional[dict]:
     }
 
 
-def analyst_view(ticker: str) -> Optional[dict]:
+AUGUST = "2026-08-13"          # the day the three reference files were fetched
+
+
+def _analysts(ticker: str, part: str, stored: bool) -> tuple:
+    """(what the app stored, the day it was asked), row D33; (None, "") without any. `stored` False = the
+    August files alone: past days (a study) and the danger check, which must not wait for a database."""
+    if not stored:
+        return None, ""
+    from .company_facts import stored as facts
+    got = facts(ticker).get("analysts") or {}
+    return got.get(part), got.get("asked") or ""
+
+
+def analyst_view(ticker: str, stored: bool = True) -> Optional[dict]:
     """Broker ratings, consensus target and analyst count."""
-    rows = _load_ref("analyst_ratings").get(_base_symbol(ticker))
-    if not rows:
-        return None
-    r = rows[0]
+    r, day = _analysts(ticker, "rating", stored)
+    if not r:
+        rows = _load_ref("analyst_ratings").get(_base_symbol(ticker))
+        if not rows:
+            return None
+        r, day = rows[0], AUGUST
     counts = {k: _f(r, k) or 0.0 for k in
               ("strong_buy", "buy", "hold", "sell", "strong_sell")}
     total = sum(counts.values())
@@ -1456,7 +1485,7 @@ def analyst_view(ticker: str) -> Optional[dict]:
         "counts": counts, "n_analysts": _f(r, "n_analysts"),
         "mean_rating": _f(r, "mean_rating"),
         "target_mean": _f(r, "target_mean"),
-        "period": r.get("period"),
+        "period": r.get("period"), "asof": day,
         "formula": "ASSUMED linear weights (100 strong-buy .. 0 strong-sell)",
     }
 
@@ -1469,7 +1498,7 @@ def analyst_view(ticker: str) -> Optional[dict]:
 _MAX_CREDIBLE_EPS_CHANGE_PCT = 50.0
 
 
-def revisions_view(ticker: str) -> Optional[dict]:
+def revisions_view(ticker: str, stored: bool = True) -> Optional[dict]:
     """EPS revision counts (primary) and estimate drift (guarded).
 
     The register's momentum item reads the NET REVISION COUNT, not the percent
@@ -1477,7 +1506,9 @@ def revisions_view(ticker: str) -> Optional[dict]:
     — see _MAX_CREDIBLE_EPS_CHANGE_PCT. A percent change outside the credible
     band is returned as None with `pct_unreliable` set, never as a number.
     """
-    rows = _load_ref("estimate_revisions").get(_base_symbol(ticker))
+    rows, day = _analysts(ticker, "estimates", stored)
+    if not rows:
+        rows, day = _load_ref("estimate_revisions").get(_base_symbol(ticker)), AUGUST
     if not rows:
         return None
     # the current fiscal year row is the one the register's momentum item wants
@@ -1487,7 +1518,7 @@ def revisions_view(ticker: str) -> Optional[dict]:
     up = _f(cur, "up_last30d") or 0.0
     down = _f(cur, "down_last30d") or 0.0
     out = {"period": cur.get("period"), "end_date": cur.get("end_date"),
-           "eps_avg": now, "up_30d": up, "down_30d": down,
+           "eps_avg": now, "up_30d": up, "down_30d": down, "asof": day,
            "net_revisions_30d": up - down, "pct_change_30d": None,
            "pct_change_7d": None, "pct_unreliable": False}
     for key, base in (("pct_change_30d", d30), ("pct_change_7d", d7)):
@@ -1502,34 +1533,41 @@ def revisions_view(ticker: str) -> Optional[dict]:
     return out
 
 
-def shares_view(ticker: str) -> Optional[dict]:
+def shares_view(ticker: str, stored: bool = True) -> Optional[dict]:
     """Real shares outstanding and TRUE free float.
 
     This retires two proxies at once: the ASSUMED shares-from-NI/EPS estimate
     (W-011) and the public-shareholding-% stand-in for free float (X-06).
     """
-    rows = _load_ref("shares_outstanding").get(_base_symbol(ticker))
-    if not rows:
-        return None
-    r = rows[0]
+    r, day = _analysts(ticker, "shares", stored)
+    if not r or not _f(r, "shares_outstanding"):
+        rows = _load_ref("shares_outstanding").get(_base_symbol(ticker))
+        if not rows:
+            return None
+        r, day = rows[0], AUGUST
     so, fl = _f(r, "shares_outstanding"), _f(r, "float_shares")
     return {
         "shares_outstanding": so, "float_shares": fl,
         "free_float_pct": (round(100.0 * fl / so, 2)
                            if so and fl and so > 0 else None),
-        "held_pct_institutions": _f(r, "held_pct_institutions"),
+        "held_pct_institutions": _f(r, "held_pct_institutions"), "asof": day,
     }
 
 
-def earnings_window(ticker: str, asof: Optional[str] = None) -> Optional[dict]:
+def earnings_window(ticker: str, asof: Optional[str] = None, stored: bool = True) -> Optional[dict]:
     """Days until the next reported earnings date.
 
     FORWARD-LOOKING SNAPSHOT: this is the next date as known at fetch time, so
     it can inform today but cannot be backtested — there is no archive of past
     'next earnings date' values. `is_estimate` says whether the exchange has
-    confirmed the date or Yahoo guessed it.
+    confirmed the date or Yahoo guessed it. Row D33: the date the company told
+    NSE (a board meeting about results) comes first.
     """
-    rows = _load_ref("earnings_dates").get(_base_symbol(ticker))
+    told = None
+    if stored:
+        from .company_facts import stored as facts
+        told = facts(ticker).get("results")
+    rows = [{"earnings_date": told, "is_estimate": "false"}] if told else _load_ref("earnings_dates").get(_base_symbol(ticker))
     if not rows:
         return None
     r = rows[0]

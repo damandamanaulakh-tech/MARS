@@ -243,6 +243,9 @@ def start_if_enabled() -> None:
         for _nh, _nm in ((8, 24), (12, 14), (17, 34), (21, 34)):
             _SCHED.add_job(_news_run, "cron", day_of_week="mon-fri", hour=_nh, minute=_nm,
                            args=[f"{_nh:02d}:{_nm:02d}", _nh in (12, 17)], id=f"news_{_nh}", max_instances=1)
+        # rows D30, D33: who owns the scan list's companies, pledges, results dates
+        from .company_facts_job import run as _facts_run
+        _SCHED.add_job(_facts_run, "cron", day_of_week="mon-fri", hour=22, minute=10, args=["22:10"], id="company_facts", max_instances=1)
         # row D38: NSDL's fortnightly table, some days after the 15th and the month's end
         _SCHED.add_job(_fpi_sector_refresh, "cron", day_of_week="mon-fri", hour=19, minute=55, id="fpi_sector", max_instances=1)
         _SCHED.add_job(_ca_window_evening, "cron", day_of_week="mon-fri", hour=18, minute=40,

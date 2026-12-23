@@ -148,6 +148,9 @@ def set_index_reader(fn: Callable[[], list]) -> None:
     _index_reader = fn
 
 
+FUND_SOURCE = "Yahoo"            # its raw figures: whole units of the currency it names, not crore
+
+
 def set_fundamentals_reader(fn: Callable[[], list]) -> None:
     global _fund_reader
     _fund_reader = fn
@@ -855,6 +858,7 @@ def fetch_fundamentals_budgeted(symbols: list[str],
     types = ",".join(FUND_FIELDS_ANNUAL + FUND_FIELDS_QUARTERLY)
     headers = {"User-Agent": "Mozilla/5.0"}
     p2 = int(time.time())
+    fetched = datetime.now(timezone.utc).date().isoformat()
     budget = float(time_budget_s) if time_budget_s and time_budget_s > 0 else None
     t0 = time.monotonic()
     rows: list[dict] = []
@@ -880,7 +884,9 @@ def fetch_fundamentals_budgeted(symbols: list[str],
                         rows.append({"symbol": s, "field": typ,
                                      "as_of": item["asOfDate"],
                                      "value": float(
-                                         item["reportedValue"]["raw"])})
+                                         item["reportedValue"]["raw"]),
+                                     "currency": str(item.get("currencyCode") or ""),      # row D17
+                                     "source": FUND_SOURCE, "fetched": fetched})
                         n += 1
             n_ok += 1 if n else 0
         except Exception as e:                                 # noqa: BLE001

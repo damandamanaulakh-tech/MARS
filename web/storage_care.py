@@ -52,6 +52,7 @@ RULES = {
     "pwoi_daily": ("Participant open interest", ALWAYS, "Tiny."), "fii_daily": ("FII and DII flows", ALWAYS, "Tiny."),
     "nse_daily": ("NSE's evening files: watch lists, deals, short selling", ALWAYS, "About 0.1 MB a day; past deals are not published again."),
     "intraday_bars": ("5-minute bars of the Intraday list", ALWAYS, "About 0.4 MB a day, for a later test; which stocks were on the list that day is kept nowhere else."),
+    "company_facts": ("Who owns each company, brokers' ratings", ALWAYS, "Replaced in place, eight quarters a company: about 6 MB in all."),
     "macro_daily": ("Rates, currency and index ratios", ALWAYS, "Tiny."), "index_daily": ("Index closes", ALWAYS, "Tiny."),
     "sector_index": ("Sector index closes", ALWAYS, "Tiny."), "index_constituents": ("Monthly index member lists", ALWAYS, "The past lists cannot be fetched later."),
     "corporate_actions": ("Splits, bonuses and dividends", ALWAYS, "Holdings are restated from it."),

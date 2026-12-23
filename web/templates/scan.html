@@ -818,8 +818,8 @@
             {% if h.dii_pct is not none %}<span class="text-ink-faint"> · </span>DII {{ h.dii_pct }}%{% if h.dii_delta %}<span class="{% if h.dii_delta > 0 %}text-emerald-700{% else %}text-rose-700{% endif %} font-semibold">{{ '▲' if h.dii_delta > 0 else '▼' }}{{ h.dii_delta | abs }}</span>{% endif %}{% endif %}
             {% if h.fii_pct is none and h.dii_pct is none %}<span class="text-ink-faint">filed, no split</span>{% endif %}
           </span>
-          {% if h.promoter_pledged == 'true' %}<span class="ml-1 text-rose-700 font-semibold" title="Promoter shares are pledged as of {{ h.quarter }}">⚠ pledged</span>{% endif %}
-          {% else %}<span class="text-ink-faint" title="No shareholding filing parsed for this symbol — the fetched set covers ~193 names. Not a zero.">—</span>{% endif %}
+          {% if h.pledge and h.pledge[2] %}<span class="ml-1 text-rose-700 font-semibold" data-scan-pledged title="Promoters have pledged {{ h.pledge[2] }}% of their shares, quarter to {{ h.pledge[0] }}">⚠ pledged {{ h.pledge[2] }}%</span>{% elif not h.pledge and h.promoter_pledged == 'true' %}<span class="ml-1 text-rose-700 font-semibold" title="Promoter shares are pledged as of {{ h.quarter }}">⚠ pledged</span>{% endif %}
+          {% else %}<span class="text-ink-faint" title="No shareholding filing parsed for this symbol — the app reads up to 150 companies an evening. Not a zero.">—</span>{% endif %}
         </td>
         <td class="px-3 lg:px-6 py-3 text-ink-soft max-w-md truncate">{{ p.reasoning }}</td>
         {% if user and user.role == 'owner' %}

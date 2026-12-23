@@ -1,0 +1,36 @@
+<xbrli:xbrl>
+<in-bse-shp:WhetherAnySharesHeldByPromotersAreEncumberedUnderPledgedForPromoterAndPromoterGroup contextRef="MainI">false</in-bse-shp:WhetherAnySharesHeldByPromotersAreEncumberedUnderPledgedForPromoterAndPromoterGroup>
+<in-bse-shp:NumberOfShareholders contextRef="ShareholdingOfPromoterAndPromoterGroup_ContextI" decimals="INF" unitRef="pure">23</in-bse-shp:NumberOfShareholders>
+<in-bse-shp:NumberOfFullyPaidUpEquityShares contextRef="ShareholdingOfPromoterAndPromoterGroup_ContextI" decimals="INF" unitRef="shares">133369101</in-bse-shp:NumberOfFullyPaidUpEquityShares>
+<in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfShares contextRef="ShareholdingOfPromoterAndPromoterGroup_ContextI" decimals="INF" unitRef="pure">0.501</in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfShares>
+<in-bse-shp:NumberOfShareholders contextRef="MutualFundsOrUTI_ContextI" decimals="INF" unitRef="pure">26</in-bse-shp:NumberOfShareholders>
+<in-bse-shp:NumberOfFullyPaidUpEquityShares contextRef="MutualFundsOrUTI_ContextI" decimals="INF" unitRef="shares">48762729</in-bse-shp:NumberOfFullyPaidUpEquityShares>
+<in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfShares contextRef="MutualFundsOrUTI_ContextI" decimals="INF" unitRef="pure">0.1832</in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfShares>
+<in-bse-shp:NumberOfShareholders contextRef="Banks_ContextI" decimals="INF" unitRef="pure">18</in-bse-shp:NumberOfShareholders>
+<in-bse-shp:NumberOfFullyPaidUpEquityShares contextRef="Banks_ContextI" decimals="INF" unitRef="shares">21600</in-bse-shp:NumberOfFullyPaidUpEquityShares>
+<in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfShares contextRef="Banks_ContextI" decimals="INF" unitRef="pure">0.0001</in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfShares>
+<in-bse-shp:NumberOfShareholders contextRef="InsuranceCompanies_ContextI" decimals="INF" unitRef="pure">15</in-bse-shp:NumberOfShareholders>
+<in-bse-shp:NumberOfFullyPaidUpEquityShares contextRef="InsuranceCompanies_ContextI" decimals="INF" unitRef="shares">5849969</in-bse-shp:NumberOfFullyPaidUpEquityShares>
+<in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfShares contextRef="InsuranceCompanies_ContextI" decimals="INF" unitRef="pure">0.022</in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfShares>
+<in-bse-shp:NumberOfShareholders contextRef="InstitutionsDomestic_ContextI" decimals="INF" unitRef="pure">69</in-bse-shp:NumberOfShareholders>
+<in-bse-shp:NumberOfFullyPaidUpEquityShares contextRef="InstitutionsDomestic_ContextI" decimals="INF" unitRef="shares">55263218</in-bse-shp:NumberOfFullyPaidUpEquityShares>
+<in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfShares contextRef="InstitutionsDomestic_ContextI" decimals="INF" unitRef="pure">0.2076</in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfShares>
+<in-bse-shp:NumberOfShareholders contextRef="InstitutionsForeignPortfolioInvestorCategoryOne_ContextI" decimals="INF" unitRef="pure">123</in-bse-shp:NumberOfShareholders>
+<in-bse-shp:NumberOfFullyPaidUpEquityShares contextRef="InstitutionsForeignPortfolioInvestorCategoryOne_ContextI" decimals="INF" unitRef="shares">22206713</in-bse-shp:NumberOfFullyPaidUpEquityShares>
+<in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfShares contextRef="InstitutionsForeignPortfolioInvestorCategoryOne_ContextI" decimals="INF" unitRef="pure">0.0834</in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfShares>
+<in-bse-shp:NumberOfShareholders contextRef="InstitutionsForeignPortfolioInvestorCategoryTwo_ContextI" decimals="INF" unitRef="pure">11</in-bse-shp:NumberOfShareholders>
+<in-bse-shp:NumberOfFullyPaidUpEquityShares contextRef="InstitutionsForeignPortfolioInvestorCategoryTwo_ContextI" decimals="INF" unitRef="shares">923428</in-bse-shp:NumberOfFullyPaidUpEquityShares>
+<in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfShares contextRef="InstitutionsForeignPortfolioInvestorCategoryTwo_ContextI" decimals="INF" unitRef="pure">0.0035</in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfShares>
+<in-bse-shp:NumberOfShareholders contextRef="InstitutionsForeign_ContextI" decimals="INF" unitRef="pure">135</in-bse-shp:NumberOfShareholders>
+<in-bse-shp:NumberOfFullyPaidUpEquityShares contextRef="InstitutionsForeign_ContextI" decimals="INF" unitRef="shares">23130251</in-bse-shp:NumberOfFullyPaidUpEquityShares>
+<in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfShares contextRef="InstitutionsForeign_ContextI" decimals="INF" unitRef="pure">0.0869</in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfShares>
+<in-bse-shp:NumberOfShareholders contextRef="NonInstitutions_ContextI" decimals="INF" unitRef="pure">249905</in-bse-shp:NumberOfShareholders>
+<in-bse-shp:NumberOfFullyPaidUpEquityShares contextRef="NonInstitutions_ContextI" decimals="INF" unitRef="shares">54437430</in-bse-shp:NumberOfFullyPaidUpEquityShares>
+<in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfShares contextRef="NonInstitutions_ContextI" decimals="INF" unitRef="pure">0.2045</in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfShares>
+<in-bse-shp:NumberOfShareholders contextRef="PublicShareholding_ContextI" decimals="INF" unitRef="pure">250109</in-bse-shp:NumberOfShareholders>
+<in-bse-shp:NumberOfFullyPaidUpEquityShares contextRef="PublicShareholding_ContextI" decimals="INF" unitRef="shares">132830899</in-bse-shp:NumberOfFullyPaidUpEquityShares>
+<in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfShares contextRef="PublicShareholding_ContextI" decimals="INF" unitRef="pure">0.499</in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfShares>
+<in-bse-shp:NumberOfShareholders contextRef="ShareholdingPattern_ContextI" decimals="INF" unitRef="pure">250132</in-bse-shp:NumberOfShareholders>
+<in-bse-shp:NumberOfFullyPaidUpEquityShares contextRef="ShareholdingPattern_ContextI" decimals="INF" unitRef="shares">266200000</in-bse-shp:NumberOfFullyPaidUpEquityShares>
+<in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfShares contextRef="ShareholdingPattern_ContextI" decimals="INF" unitRef="pure">1</in-bse-shp:ShareholdingAsAPercentageOfTotalNumberOfShares>
+</xbrli:xbrl>

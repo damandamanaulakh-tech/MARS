@@ -934,15 +934,16 @@ def _wire_fetched_feeds(out: dict[str, Reading], symbol: str, XP) -> None:
         hold("H-04", h["dii_pct"], h["dii_delta"], "DII holding %")
         hold("H-05", h["mf_pct"], h["mf_delta"], "mutual-fund holding %")
 
-        # H-02 promoter pledge: the XBRL carries a yes/no encumbrance flag,
-        # not a pledged percentage, so this is a FLAG — said so on the page.
+        # H-02 promoter pledge: a yes/no flag in the August files; the filings the
+        # app stores carry the pledged percentage too (row D30).
         pl = h.get("promoter_pledged")
+        much = h.get("pledged_pct")
         if pl in ("true", "false"):
             out["H-02"] = Reading(
                 "H-02", "FIRED" if pl == "true" else "QUIET",
                 1.0 if pl == "true" else 0.0,
                 f"promoter shares pledged/encumbered: {pl.upper()} {asof} "
-                "(XBRL gives a flag, not a pledged %)")
+                + (f"({much:g}% of the promoters' shares)" if much is not None else "(the filing gives a flag, not a pledged %)"))
 
         # H-06 institutional activity delta: the three legs together.
         legs = [h.get(k) for k in ("fii_delta", "dii_delta", "mf_delta")]
@@ -968,7 +969,7 @@ def _wire_fetched_feeds(out: dict[str, Reading], symbol: str, XP) -> None:
         out["H-07"] = Reading(
             "H-07", "VALUE", a["score"],
             f"{a['n_analysts']:.0f} analysts, consensus target "
-            f"{a['target_mean']:.0f}; score by {a['formula']}")
+            f"{a['target_mean']:.0f}, read {a['asof']}; score by {a['formula']}")
 
     # --- estimate revisions (W-020 momentum, X-11 decomposition) ----------
     r = XP.revisions_view(symbol)
@@ -977,7 +978,7 @@ def _wire_fetched_feeds(out: dict[str, Reading], symbol: str, XP) -> None:
         out["W-020"] = Reading(
             "W-020", "VALUE", net,
             f"net EPS revisions last 30d: {r['up_30d']:.0f} up / "
-            f"{r['down_30d']:.0f} down for {r['period']} ({r['end_date']})")
+            f"{r['down_30d']:.0f} down for {r['period']} ({r['end_date']}), read {r['asof']}")
         if r.get("pct_change_30d") is not None:
             out["X-11"] = Reading(
                 "X-11", "VALUE", r["pct_change_30d"],
@@ -998,13 +999,13 @@ def _wire_fetched_feeds(out: dict[str, Reading], symbol: str, XP) -> None:
             out["X-06"] = Reading(
                 "X-06", "VALUE", sh["free_float_pct"],
                 f"TRUE free float % ({sh['float_shares']:,.0f} of {so:,.0f} "
-                "shares) — replaces the public-shareholding proxy")
+                f"shares), read {sh['asof']} — replaces the public-shareholding proxy")
         # W-011 turnover ratio needs today's volume, which stock_view has; the
         # shares count is the piece that was missing, so publish it here and
         # let the caller's volume finish the ratio.
         out["W-011"] = Reading(
             "W-011", "VALUE", so,
-            f"real shares outstanding {so:,.0f} (source: issuer key "
+            f"real shares outstanding {so:,.0f}, read {sh['asof']} (source: issuer key "
             "statistics) — retires the ASSUMED NI/EPS share estimate")
 
 
@@ -1073,7 +1074,7 @@ def _wire_intake_items(out: dict[str, Reading], symbol: str, value) -> None:
             "H-25", "VALUE", float(ins["net_qty"]),
             f"net insider qty over {ins['window_days']}d "
             f"({ins['buys']} buy / {ins['sells']} sell disclosures"
-            + (f", last {ins['last']}" if ins['last'] else "") + ")")
+            + (f", last {ins['last']}" if ins['last'] else "") + "). NSE stopped this feed on 2 May 2026: nothing newer is stored")
 
     # ---- the 13 items whose feeds were fetched 2026-08-13 ----------------
     # Owner: "API keys r there, fetch it" then "wire the 13". Each reads a
