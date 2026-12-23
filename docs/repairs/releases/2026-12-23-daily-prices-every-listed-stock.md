@@ -75,3 +75,5 @@ and the journal says where the history now starts. Before, a shorter one could r
 - Second review (a reader on the fixes, then a skeptic): seven points, all upheld and fixed: one old year refused could block a
   held stock's history after a split; an unknown holiday stopped every stock; three wrong days or reasons on the page; the entry
   gate's fallback read evening bars; "five minutes" is "about five".
+- `trading/tests/test_danger_guard_2026_11_27.py` measures the trimmed journal the way the trim does, row by row. It measured the whole list as one text, up
+  to 800 bytes more, and failed in CI on this row because the rows happened to end 4 bytes under the 2 MiB cap. The limit is unchanged.

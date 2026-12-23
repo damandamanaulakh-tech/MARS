@@ -83,7 +83,10 @@ def test_the_guard_does_not_depend_on_the_byte_capped_journal(tmp_path):
     eng, p, prices, hist = _book(tmp_path)
     eng._danger_pass(prices, hist, datetime.utcnow())
     import json
-    kept = len(json.dumps(p.decision_journal, default=str))
+    # each row's own bytes, as paper.tail_start counts them: the whole list as one text has
+    # separators and escaped characters besides, up to 800 bytes more, and failed whenever
+    # the rows filled the cap to within that (CI, 23 Dec: 4 bytes under it)
+    kept = sum(len(json.dumps(e, default=str, ensure_ascii=False).encode()) for e in p.decision_journal)
     assert kept <= JOURNAL_BYTES_CAP
     danger_rows = [e for e in p.decision_journal[-300:]
                    if str(e.get("action", "")).startswith("DANGER_")]
