@@ -6640,7 +6640,7 @@
     "priority": "P2",
     "area": "Data",
     "finding": "Open interest stops on 11 Aug 2026, is compared with prices of other days, and passes when dated ahead; NSE's daily FII and DII cash figures are read for the score and never stored, so the five-session window lags in mid-week.",
-    "impact": "SCORE, small: up to 1.25 points on Swing and Positional if switched on (off by default, tested, no information); the money-flow part of four segments reads the true last five sessions.",
+    "impact": "SCORE, small: up to 1.25 points on Swing and Positional if switched on (off by default, tested, no information); the money-flow part of four segments reads the true last five sessions (22 Dec: about +1.3 points on Intraday, Short and Swing, +0.6 on Positional).",
     "source_severity": "MEDIUM",
     "source_status": "Upgrade table rows D2, D45 (approved)",
     "updated_state": "LOCAL_TESTED",
@@ -6658,7 +6658,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "web/tests/test_open_interest_2026_12_23.py (25); mutation check 40 of 40. Full suite pending.",
+    "test_result": "web/tests/test_open_interest_2026_12_23.py (31); mutation check 56 of 56. Full suite pending.",
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""

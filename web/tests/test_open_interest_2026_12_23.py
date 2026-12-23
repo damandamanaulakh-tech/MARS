@@ -67,7 +67,7 @@ def oi(monkeypatch):
 
 @pytest.mark.parametrize("futures,price,score,what", [
     (110, 95, 25.0, "shorts building"), (90, 95, 41.7, "longs leaving"), (90, 105, 75.0, "shorts covering"), (110, 105, 58.3, "longs building"),
-    (105, 95, 37.5, "shorts building"), (300, 95, 25.0, "shorts building"), (100, 105, 50.0, "longs building")])
+    (105, 95, 37.5, "shorts building"), (180, 95, 25.0, "shorts building"), (100, 105, 50.0, "longs building")])
 def test_the_four_cases(oi, futures, price, score, what):
     oi.set(futures, price)
     got = oi.read()
@@ -94,6 +94,66 @@ def test_a_day_ahead_a_stale_record_or_a_gap_is_no_reading(oi):
     FO.forget()
     oi.close = pd.concat([pd.Series(100.0, index=pd.to_datetime(["2026-11-02", "2026-11-03", "2026-11-04"])), oi.close])       # prices are there, the positions between are not
     assert oi.read() is None and FO.score_short_interest("TCS.NS", oi.close, DAY) == 50.0
+
+
+def test_a_split_or_a_contract_that_just_started_is_no_reading(oi, monkeypatch):
+    """BAJFINANCE, 16 Jun 2025: +910% open interest was its split and bonus, not shorts."""
+    from trading import corporate_actions as tca
+    for futures in (190, 1010, 55, 20):
+        oi.set(futures, 95)
+        assert oi.read() is None, futures
+    for d in oi.days[-3:]:
+        oi.stored[d]["TCS"] = [150, 1, 1]                                              # a 1:2 bonus: x1.5, inside the jump limit
+    FO.forget()
+    assert oi.read()["what"] == "shorts building"
+    row = {"symbol": "TCS", "exDate": pd.Timestamp(oi.days[-3]).strftime("%d-%b-%Y"), "subject": "Bonus 1:2"}
+    monkeypatch.setattr(tca, "window_rows", lambda s, today=None: [row] if s == "TCS" else [])
+    assert oi.read() is None and FO.share_action_between("TCS", oi.days[-6], oi.days[-1]) and not FO.share_action_between("TCS", oi.days[-3], oi.days[-1])
+    monkeypatch.setattr(tca, "window_rows", lambda s, today=None: [])
+    monkeypatch.setattr(tca, "_SHARE_LOG", {"rows": [{"symbol": "TCS", "ex_date": oi.days[-3], "kind": "bonus"}]})
+    assert oi.read() is None
+
+
+def test_a_failed_read_is_asked_again(oi, monkeypatch):
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(FO.time, "monotonic", lambda: clock["t"])
+    oi.set(110, 95)
+    monkeypatch.setattr(FO, "_READER", lambda: 1 / 0)
+    monkeypatch.setattr(XP, "_FO_READER", lambda: 1 / 0)
+    FO.forget(); XP.forget_fo_oi()
+    assert oi.read() is None and XP._load_fo_oi()["TCS"].index[-1].date() == date(2026, 8, 11)
+    good = lambda: oi.stored                                                                                          # noqa: E731
+    monkeypatch.setattr(FO, "_READER", good); monkeypatch.setattr(XP, "_FO_READER", good)
+    assert oi.read() is None                                                              # not on every stock of the same scan
+    clock["t"] += 601
+    assert oi.read() and str(XP._load_fo_oi()["TCS"].index[-1].date()) == oi.days[-1]
+    monkeypatch.setattr(FO, "_READER", lambda: 1 / 0); monkeypatch.setattr(XP, "_FO_READER", lambda: 1 / 0)
+    clock["t"] += 9999
+    assert oi.read() and str(XP._load_fo_oi()["TCS"].index[-1].date()) == oi.days[-1]      # a good reading is kept until new days come
+    XP.forget_fo_oi()
+
+
+def test_the_triggers_read_the_same_days_as_everything_else(oi, monkeypatch):
+    """RELIANCE is in the price file that ends in July; its open interest is not July's."""
+    panel = XP.PanelSet(["RELIANCE.NS"], sources=("panel",)); committed = pd.Timestamp("2026-06-30")
+    for d in oi.days:
+        oi.stored[d].update(RELIANCE=[100 - oi.days.index(d), 1, 1], LEFT=[1, 1, 1])
+    monkeypatch.setattr(XP, "_FO_READER", lambda: oi.stored)
+    monkeypatch.setattr(FO, "date", type("D", (date,), {"today": classmethod(lambda c: DAY)}))
+    def read(sym="RELIANCE", when=None):
+        XP.forget_fo_oi()
+        return XP.PanelSet([f"{sym}.NS"], sources=("panel", "fo_oi")).externals_at(f"{sym}.NS", when)
+    now = read()
+    assert now.fo_asof == oi.days[-1] and now.fut_oi[-1] == 91 and panel
+    past = read(when=committed)
+    assert past.fo_asof <= "2026-06-30" and past.fut_oi is not None                      # a study's past day reads as before
+    for d in oi.days[1:-1]:
+        oi.stored[d].pop("RELIANCE")
+    assert read().fut_oi is None                                                          # days missing in between: DATA_NEEDED
+    assert read("IEX").fut_oi is None                                                     # its futures ended in August
+    ahead = str(DAY + pd.Timedelta(days=1).to_pytimedelta())
+    assert not FO.comparable("X", oi.days[-5:] + [ahead], [1.0] * 6, DAY) and FO.comparable("X", oi.days[-6:], [1.0] * 6, DAY)   # nothing dated ahead
+    XP.forget_fo_oi()
 
 
 def test_the_committed_days_and_the_stored_ones_join(monkeypatch):
@@ -162,6 +222,43 @@ def test_nses_figure_of_the_day_stands_and_nsdl_fills_the_rest(monkeypatch):
     assert len(FL.get_flows(max_age_days=0)) == 4
     monkeypatch.setattr(FL, "_DAILY_READER", None)
     assert FL.fetch_flows_from_daily() is None
+
+
+def test_the_window_never_reaches_back_over_a_gap(monkeypatch):
+    """A failed read joined 22 Dec to four days of August and read buying where there was selling."""
+    old = [FL.FlowReading(date(2026, 8, d), 0, 0, 1500.0, 0, 0, 0.0) for d in (3, 4, 5, 6)]
+    monkeypatch.setattr(FL, "fetch_flows_from_csv", lambda: old)
+    monkeypatch.setattr(FL, "_STORE_READER", None); monkeypatch.setattr(FL, "_DAILY_READER", None)
+    monkeypatch.setattr(FL, "fetch_latest_flows", lambda: [_flow(fii=(0.0, 3000.0))])
+    monkeypatch.setattr(FL, "date", type("D", (date,), {"today": classmethod(lambda c: DAY)}))
+    got = FL.get_flows()
+    assert [f.trade_date for f in got] == [DAY] and FL.fii_net_last_n_days(got) == -3000.0 and len(FL.get_flows(max_age_days=0)) == 5
+    monkeypatch.setattr(FL, "fetch_latest_flows", lambda: [_flow(DAY - timedelta(days=n), (0.0, 1.0)) for n in (0, 14, 15)])
+    assert len(FL.get_flows()) == 2
+
+
+def test_the_engine_page_shows_the_window_the_score_reads(monkeypatch):
+    monkeypatch.setattr(FL, "fetch_flows_from_csv", lambda: None); monkeypatch.setattr(FL, "fetch_latest_flows", lambda: None)
+    monkeypatch.setattr(FL, "_STORE_READER", None)
+    monkeypatch.setattr(FL, "date", type("D", (date,), {"today": classmethod(lambda c: DAY)}))
+    monkeypatch.setattr(FL, "_DAILY_READER", lambda s: [{"date": f"2026-12-{d}", "fii_buy": 1, "fii_sell": 2, "fii_net": -1000.0, "dii_net": 1.0} for d in (16, 17, 18, 21, 22)])
+    got = FL.flow_status()
+    assert (got["state"], got["fii_5d_net"], got["newest"]) == ("LIVE", -5000.0, "2026-12-22")
+    monkeypatch.setattr(FL, "_DAILY_READER", lambda s: [{"date": "2026-08-06", "fii_buy": 1, "fii_sell": 2, "fii_net": -1.0}])
+    assert FL.flow_status()["state"] == "STALE" and "NSE's daily figure" in FL.flow_status()["why"]
+
+
+def test_the_words_follow_the_switch(monkeypatch):
+    from web import resource_feed
+    from web.templating import templates
+    note = lambda: {r["key"]: r for r in nse_files.source_rows({}, datetime(2026, 12, 22, 22))}["nse_oi"]["reason"]           # noqa: E731
+    monkeypatch.setattr(FO, "_SWITCH", None)
+    assert "The score does not use it" in note()
+    monkeypatch.setattr(FO, "_SWITCH", lambda: True)
+    assert "you switched it on" in note() and "does not use" not in note()
+    assert "Register" not in resource_feed.USED_BY["nse_cash"] and "the Register" in resource_feed.USED_BY["fii_cash"]
+    html = templates.env.loader.get_source(templates.env, "_pick_detail.html")[0]
+    assert "stub —" not in html and "not in the score" in html and "v == 50" in html
 
 
 # ---------------------------------------------------------------- the evening job

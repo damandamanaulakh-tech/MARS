@@ -11,8 +11,12 @@ It carries 5% of the Swing and Positional score, so it can move a score by at mo
 any horizon. At 5 sessions both the lowest and the highest readings trail the middle; at 20 and 60 sessions the lowest band ("shorts
 building") is the best of the first half and one of the two worst of the second.
 
-**So** the score keeps the neutral 50 it has had since the file went stale in August. The Settings switch "Futures Open Interest in Score" turns
+**So** the score keeps the neutral 50 it has had since the file went stale in August. The switch (MARS Den, Algo settings) "Futures Open Interest in Score" turns
 it on. The stock card shows the reading either way.
+
+**Splits.** Open interest is counted in shares, so a 1:5 split read as "+400%, shorts building" for five sessions. The reading now says nothing
+when a share action or a one-day jump beyond x0.55 to x1.9 lies between the two days (`jumps.py`: 129 of 109,776 stock-days). The study above
+was run before that; those days are 0.1% of it.
 
 `study.py` regenerates `output.txt`. `readings_2026-12-22.csv`: what the switch would do on 22 Dec, 218 stocks, average -0.31 points.
 Limits: two years, large and mid caps that exist today, no costs.

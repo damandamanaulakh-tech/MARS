@@ -47,9 +47,9 @@
         {% for name, val in comps.items() %}
           {% set v = val | float %}
           {% set col = '#dc2626' if v < 40 else ('#d97706' if v < 60 else '#059669') %}
-          {% set stub = name in ['short_interest'] %}
+          {% set stub = name in ['short_interest'] and v == 50 %}
           <div class="group relative flex-1 flex flex-col justify-end h-full"
-               title="{{ name | replace('_',' ') }}: {{ v | round(0) }}{% if stub %} (stub — no live feed){% endif %}">
+               title="{{ name | replace('_',' ') }}: {{ v | round(0) }}{% if stub %} (not in the score){% endif %}">
             <div class="w-full rounded-t transition-all duration-500"
                  style="height:{{ v }}%; background:{{ '#94a3b8' if stub else col }};
                         {% if stub %}background-image:repeating-linear-gradient(45deg,transparent,transparent 3px,rgba(255,255,255,.45) 3px,rgba(255,255,255,.45) 6px);{% endif %}">
@@ -57,7 +57,7 @@
             <div class="pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 whitespace-nowrap
                         rounded bg-ink px-2 py-1 text-[10px] text-white opacity-0
                         group-hover:opacity-100 transition z-10">
-              {{ name | replace('_',' ') }} · <b>{{ v | round(0) }}</b>{% if stub %} · stub{% endif %}
+              {{ name | replace('_',' ') }} · <b>{{ v | round(0) }}</b>{% if stub %} · not in the score{% endif %}
             </div>
           </div>
         {% endfor %}

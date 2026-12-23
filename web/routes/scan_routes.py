@@ -542,7 +542,7 @@ _PARAM_DEFS: dict[str, dict] = {
                  "default since 23 Dec 2026 (it then reads neutral 50 for every "
                  "stock): tested over two years, it said nothing about later returns."),
         "rule": "0–100; 50 = neutral / switched off / no F&O / stale panel. Weight 5% in swing & positional only.",
-        "knob": "Settings: Futures Open Interest in Score · trading/signals/futures_oi.py · NSE's daily F&O file"},
+        "knob": "MARS Den, Algo settings: Futures Open Interest in Score · trading/signals/futures_oi.py · NSE's daily F&O file"},
     "analyst_revision": {
         "title": "Analyst revisions",
         "what": "Are analysts raising or cutting their estimates for this stock?",

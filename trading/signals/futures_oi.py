@@ -39,6 +39,7 @@ HONESTY RULES:
 from __future__ import annotations
 
 import logging
+import time
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Optional
@@ -54,11 +55,18 @@ WINDOW = 5
 FULL_TILT_OI_PCT = 0.10
 #: A panel older than this returns neutral — stale OI is not today's shorts.
 MAX_AGE_DAYS = 10
+#: Open interest is counted in shares, so a split or bonus multiplies it overnight.
+#: No reading across a one-day change beyond these: 129 of 109,776 stock-days since
+#: July 2024, of which 22 at a share action, 54 in a contract's first three weeks
+#: and 53 in index contracts or rare large moves (research/futures_oi_2026-12-23/jumps.py).
+JUMP = (0.55, 1.9)
+RETRY_S = 600                      # a reading made while the store could not be read is asked again after this
 
 _READER = None                     # fn() -> {day: {symbol: [futures, calls, puts]}}
 _SWITCH = None                     # fn() -> bool: may the reading enter the score
 _cache: Optional[dict] = None      # {symbol: [(iso_date, fut_oi), ...] tail}
 _cache_last: str = ""
+_cache_until: Optional[float] = None
 
 
 def set_reader(fn) -> None:
@@ -84,12 +92,37 @@ def forget() -> None:
     _cache = None
 
 
+def share_action_between(symbol: str, after: str, upto: str) -> bool:
+    """A split, bonus or other share action with its ex-date after `after` and on
+    or before `upto`, from the lists the app holds."""
+    from .. import corporate_actions as tca
+    try:
+        rows = tca.parse_rows(tca.window_rows(symbol)) + [r for r in (tca._SHARE_LOG.get("rows") or ()) if r.get("symbol") == symbol]
+    except Exception:                                        # noqa: BLE001
+        return False
+    return any(after < str(r.get("ex_date") or "") <= upto for r in rows)
+
+
+def comparable(symbol: str, days, values, today: Optional[date] = None) -> bool:
+    """May the last WINDOW + 1 days of one stock's open interest be compared? The
+    newest is at most MAX_AGE_DAYS old and not ahead, none is missing in between,
+    and no share action or jump changed what a contract counts."""
+    if len(days) < WINDOW + 1:
+        return False
+    days, values = [str(d)[:10] for d in days[-1 - WINDOW:]], [float(v) for v in values[-1 - WINDOW:]]
+    first, last, now = date.fromisoformat(days[0]), date.fromisoformat(days[-1]), today or date.today()
+    return (timedelta(0) <= now - last <= timedelta(days=MAX_AGE_DAYS) and last - first <= timedelta(days=MAX_AGE_DAYS)
+            and all(a > 0 and JUMP[0] < b / a < JUMP[1] for a, b in zip(values, values[1:]))
+            and not share_action_between(symbol, days[0], days[-1]))
+
+
 def _load() -> dict:
     """One pass over the committed panel and the stored days since; keep only
     each symbol's tail. The store wins a day both hold."""
-    global _cache, _cache_last
-    if _cache is not None:
+    global _cache, _cache_last, _cache_until
+    if _cache is not None and (_cache_until is None or time.monotonic() < _cache_until):
         return _cache
+    until = None
     import csv
     tails: dict[str, list] = {}
     last = ""
@@ -117,9 +150,10 @@ def _load() -> dict:
             last = max(last, d)
     except Exception as e:                                   # noqa: BLE001
         log.warning("stored open interest unread: %s", e)
+        until = time.monotonic() + RETRY_S
     for s in tails:
         tails[s] = sorted(dict(tails[s]).items())[-(WINDOW + 5):]
-    _cache, _cache_last = tails, last
+    _cache, _cache_last, _cache_until = tails, last, until
     return _cache
 
 
@@ -130,20 +164,17 @@ def panel_asof() -> str:
 
 
 def reading(ticker: str, close, today: Optional[date] = None) -> Optional[dict]:
-    """{score, day, since, oi_pct, price_pct, what}, or None: no futures, too
-    short or stale a record, or no price on the two days compared.
+    """{score, day, since, oi_pct, price_pct, what}, or None: no futures, two days
+    that cannot be compared (see comparable), or no price on one of them.
 
     `close` is the price series the caller already holds. Both legs are read on
     the same two dates (row D2: they were each series' own last bars, so a price
     history a day longer compared other days)."""
-    rows = _load().get(ticker.split(".")[0].upper()) or []
-    now = today or date.today()
-    rows = [r for r in rows if r[0] <= now.isoformat()]      # a day ahead is no reading
-    if len(rows) < WINDOW + 1:
+    sym, now = ticker.rsplit(".", 1)[0].upper(), today or date.today()
+    rows = [r for r in _load().get(sym) or () if r[0] <= now.isoformat()]      # a day ahead is no reading
+    if not comparable(sym, [r[0] for r in rows], [r[1] for r in rows], now):
         return None
     (d0, then), (d1, oi) = rows[-1 - WINDOW], rows[-1]
-    if now - date.fromisoformat(d1) > timedelta(days=MAX_AGE_DAYS) or date.fromisoformat(d1) - date.fromisoformat(d0) > timedelta(days=MAX_AGE_DAYS):
-        return None                                          # stale, or days missing in between
     by_day = {str(k)[:10]: float(v) for k, v in close.dropna().tail(40).items()}
     if not by_day.get(d0) or not by_day.get(d1):
         return None

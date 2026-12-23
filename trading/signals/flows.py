@@ -255,6 +255,10 @@ def _stored_flows(reader) -> Optional[list[FlowReading]]:
     return out or None
 
 
+#: Five sessions with the longest run of holidays between them.
+WINDOW_REACH_DAYS = 14
+
+
 def get_flows(max_age_days: int = MAX_FLOW_AGE_DAYS) -> Optional[list[FlowReading]]:
     """All three sources MERGED by date (Node 3, 2026-08-23):
 
@@ -288,7 +292,9 @@ def get_flows(max_age_days: int = MAX_FLOW_AGE_DAYS) -> Optional[list[FlowReadin
         log.warning("FII/DII data is %d days old (> %d) — treating as NO SIGNAL",
                     age, max_age_days)
         return None
-    return flows
+    # Row D45: a window of five sessions never reaches back over a gap (a failed
+    # read used to join today's figure to four days of the committed file's end).
+    return [f for f in flows if (flows[0].trade_date - f.trade_date).days <= WINDOW_REACH_DAYS]
 
 
 def fii_net_last_n_days(flows: Optional[list[FlowReading]], n: int = 5) -> Optional[float]:
@@ -341,7 +347,7 @@ def flow_status(max_age_days: int = MAX_FLOW_AGE_DAYS) -> dict:
     net — why its not wired yet?"). It IS wired; the source is dead. The
     Engine Regime page prints this instead of the literal words 'not wired',
     so a data gap never reads as a build gap."""
-    raw = fetch_latest_flows() or fetch_flows_from_csv()
+    raw = get_flows(max_age_days=0)                          # the same window the score reads
     if not raw:
         return {"state": "DATA_NEEDED", "why": "No FII/DII source reachable.",
                 "newest": None, "age_days": None, "fii_5d_net": None}
@@ -350,9 +356,8 @@ def flow_status(max_age_days: int = MAX_FLOW_AGE_DAYS) -> dict:
     if age is not None and age > max_age_days:
         return {"state": "STALE",
                 "why": (f"Newest FII/DII row is {age} days old ({newest}). "
-                        "NSE blocks cloud servers and SEBI publishes months "
-                        "late, so the committed CSV ends there. Not used for "
-                        "decisions."),
+                        "Neither NSE's daily figure nor NSDL's archive has "
+                        "reached the app since. Not used for decisions."),
                 "newest": newest, "age_days": age, "fii_5d_net": None}
     return {"state": "LIVE", "why": "Fresh FII/DII flow in use.",
             "newest": newest, "age_days": age,
