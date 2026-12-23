@@ -52,3 +52,10 @@ a refused save was called "not received"; two threads could see a half-loaded li
 
 - `web/tests/test_nse_files_2026_12_23.py` (41), five of the real pages rendered. Mutation check: 73 of 73 guards caught.
 - Full local suite: 5,787 of 5,788 passed together; the other, a test with a time limit, passed alone.
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#285 squash-merged 03:05 IST 24 Dec 2026 under the owner's order of 23 Dec ("ship evening files after price bars once all 12
+checks pass"). All 12 CI checks passed on 72a0249; full local suite 5,788 passed; market closed, no job running, write_error None, pending exports 0.
+Main = `cfe0af113859d5f3e00aa11f3ca13e5e2759f06d`. Live 03:07 IST: `/healthz` `build_commit` = `cfe0af113859d5f3e00aa11f3ca13e5e2759f06d`, book save confirmed 03:07:10 IST by the new process,
+write_error None, pending exports 0. Still to see: the first evening's files from NSE (24 Dec).

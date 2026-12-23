@@ -14,6 +14,11 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **24 DEC 03:07 IST (read first; supersedes the 01:03 bullet below for "what is live"). MAIN = `cfe0af1` = NSE's evening files (PR #285: D1
+  D31 D32 D45), LIVE 03:07 IST 24 Dec** (`/healthz build_commit`, save 03:07:10 IST, write_error None, pending 0). Queue after it, one PR at a time: open
+  interest -> small rows -> more data -> news and labels -> company facts -> newest ownership (NEW-44) -> S7 part 2 -> New strategy -> Shipment set 2.
+  **OLDER FAULT FOUND 24 DEC, NOT YET SHIPPED (NEW-48, local/s54, waits for the owner's word on its place): a refused read of the one-time-orders record at a
+  start-up carries the order of 30 July out again and stores a capital of Rs 50 lakh.** Every merge is a restart.
 - **24 DEC 01:03 IST (read first; supersedes the 23:30 bullet below for "what is live"). MAIN = `e906221` = price bars (PR #284: D14 D15 D18
   D29, impossible price bars are not stored, a sector index's missed day is filled, a scan's downloads are kept), LIVE 01:03 IST 24 Dec**
   (`/healthz build_commit`, save 01:03:21 IST, write_error None, pending 0). **OWNER'S FULL SHIP ORDER, each once all 12 checks pass:** evening files ->

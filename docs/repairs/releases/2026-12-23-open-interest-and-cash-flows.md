@@ -50,4 +50,4 @@ the price file; a split read as shorts building; the triggers compared across th
 
 - `web/tests/test_open_interest_2026_12_23.py` (31). Mutation check: 56 of 56 guards caught.
 - `trading/tests/test_futures_oi.py`: its price series now carries dates, as real ones do.
-- Full suite pending.
+- Full local suite 5,819 passed, none failed.
