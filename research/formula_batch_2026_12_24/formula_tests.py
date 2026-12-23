@@ -204,7 +204,7 @@ def levels(s, i, px, seg):
 
 
 def replay(s, e, px, seg, lev, x=None):
-    """Net result of one buy at bar e for px, as a share of the money put in, and how it ended.
+    """Net result of one buy at bar e for px as a share of the money put in; how it ended; sessions; tickets put in.
 
     Bars after e only. A gap through a level fills at the open; stop before target on one day;
     the highest price counts from the day after it was made. x = the changed exit rule."""
@@ -229,17 +229,16 @@ def replay(s, e, px, seg, lev, x=None):
                 lv = s.h[max(0, j - 22):j].max() - 3 * s.atr22[j - 1]
             if lv > floor:
                 floor, why = lv, "trail"
-        if o <= floor or l <= floor:
-            got += left * (o if o <= floor else floor) / px
-            return got / put - 1 - COST, why, j - e
-        if avg and l <= px * (1 - sd / 2):
+        if avg and o > floor and l <= px * (1 - sd / 2):
             p2 = min(o, px * (1 - sd / 2))
             half = .5 * px / p2                         # shares bought with half a ticket
             stop = (left * px + half * p2 - sd * px) / (left + half)
             left, put, avg = left + half, put + .5, False
-            if c <= stop:                               # the day closed through the closer stop
-                got += left * c / px
-                return got / put - 1 - COST, "stop", j - e
+            if stop > floor:                            # on the way down the closer stop comes next, the same day too
+                floor, why = min(stop, p2), "stop"
+        if o <= floor or l <= floor:
+            got += left * (o if o <= floor else floor) / px
+            return got / put - 1 - COST, why, j - e, put
         while adds and h >= px * (1 + adds[0][0]):
             p2 = max(o, px * (1 + adds[0][0]))
             left, put = left + adds[0][1] * px / p2, put + adds[0][1]
@@ -253,7 +252,7 @@ def replay(s, e, px, seg, lev, x=None):
                 stop, tgt = max(stop, tgt - a), math.inf
             elif not x.get("no_target"):
                 got += left * max(o, tgt) / px
-                return got / put - 1 - COST, "target", j - e
+                return got / put - 1 - COST, "target", j - e, put
         peak = max(peak, h)
         if x.get("even") is not None and peak >= px * (1 + x["even"]):
             stop = max(stop, px * (1 + COST))
@@ -266,9 +265,9 @@ def replay(s, e, px, seg, lev, x=None):
                 or (x.get("slow") == n and c < px * (1 + sd)) or x.get("days") == n \
                 or (s.days[j] - s.days[e]).astype(int) >= p["hold"]:
             got += left * c / px
-            return got / put - 1 - COST, "close", n
+            return got / put - 1 - COST, "close", n, put
     got += left * s.c[last] / px
-    return got / put - 1 - COST, "open", last - e
+    return got / put - 1 - COST, "open", last - e, put
 
 
 def obvious_stop(s, i, px, sd):
@@ -323,7 +322,7 @@ def run_trades(stocks, trades, nifty=None, at_close=True):
             continue
         px = float(k.px)
         lev = levels(s, i, px, k.seg)
-        base, why, n = replay(s, e, px, k.seg, lev)
+        base, why, n, _ = replay(s, e, px, k.seg, lev)
         row = dict(ticker=k.ticker, seg=k.seg, day=pd.Timestamp(k.day), px=px, ticket=float(k.ticket), base=base, why=why, sessions=n,
                    stop=lev[0], score=s.score[i], vol=s.vol12[i], actual=getattr(k, "actual", np.nan), signal=s.c[i])
         for name, a in s.t.items():
@@ -350,7 +349,9 @@ def run_trades(stocks, trades, nifty=None, at_close=True):
             lv, x = r
             if x.pop("trail_off", False):
                 x["arm"] = math.inf
-            row[name] = replay(s, e, px, k.seg, lv, x)[0]
+            row[name], _, row[name + "_n"], put = replay(s, e, px, k.seg, lv, x)
+            if x.get("adds") or x.get("avg_down"):
+                row[name + "_put"] = put
         # what the price did next, for the average path and the best and worst point
         fwd = s.c[e + 1:e + 61] / px - 1
         for d in (1, 5, 10, 20, 40, 60):
@@ -426,6 +427,8 @@ def judge(d, name, y0, half, block, draws=2000, weight=None):
                 new, ww, w0 = base, np.ones(len(g)), g["slab"].to_numpy(float)
             else:
                 new, ww, w0 = g[name].to_numpy(float), w, w
+                if name + "_put" in g:                  # more money in some trades than in others: a rupee counts, not a trade
+                    ww = w * g[name + "_put"].fillna(1).to_numpy(float)
             known = ~np.isnan(new)
             new, bs, ww, w0, b = new[known], base[known], ww[known], w0[known], b[known]
             if not len(new):
@@ -435,7 +438,11 @@ def judge(d, name, y0, half, block, draws=2000, weight=None):
             nw, ny, ow, oy = (np.bincount(bi, z, len(u)) for z in (ww, ww * new, w0, w0 * bs))
             f = lambda n: n @ ny / (n @ nw) - n @ oy / (n @ ow)      # noqa: E731
             one = np.ones(len(u))
-            out.append(dict(rule=name, half=h, trades=len(new), all_pct=100 * (one @ oy / (one @ ow)), kept_pct=100 * (one @ ny / (one @ nw)),
+            more = {}
+            if name + "_n" in g:                        # for information: sessions held, and the first ticket's money result
+                held = g[name + "_n"].to_numpy(float)[known]
+                more = dict(sessions_base=g["sessions"].to_numpy(float)[known].mean(), sessions_rule=held.mean(), per_first_ticket_pct=100 * (ww * new).sum() / w0.sum())
+            out.append(dict(**more, rule=name, half=h, trades=len(new), all_pct=100 * (one @ oy / (one @ ow)), kept_pct=100 * (one @ ny / (one @ nw)),
                             gain_pts=100 * f(one), agree=_agree(f, b, draws), worst_block_base=100 * (oy / ow).min(), worst_block_rule=100 * (ny / nw).min()))
     return out
 

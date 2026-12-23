@@ -87,3 +87,21 @@ estimates), P26, F20, U22 on 5-minute bars and X10-limit orders (Intraday buying
   better before July 2020 is the one that is judged.
 - 24 entry and 18 exit or size rules are tried. By luck alone about one in a hundred passes both halves, so 0 or 1 false pass is expected.
 - A PASS means "worth a full-book replay", not "switch on". The switch stays with the owner.
+
+## Correction after the first run (24 December 2026, before any result was reported as a finding)
+
+`panel_first_run/` is that run, kept. Reading X13 (add when the price is down) showed two mistakes of the replay, both in its favour:
+- a day that fell through the add price and on through the closer stop counted as sold only when it also closed under that stop. Falling
+  to the lower price it must pass both, so it is now sold at the closer stop that same day;
+- its losers hold 1.5 tickets and its other trades 1, so an average per trade made losses look smaller. X12 and X13 are now read per rupee
+  put in, and the money result per first ticket is shown beside it.
+No rule, setting or pass mark changed. Sessions held are printed for information only.
+
+## Part 2: the full book for the rule that passed (written before this run)
+
+After the correction one of the 42 rules passes: X08, the stop judged on the day's close with a hard stop at twice the distance. One pass in 42 can be
+luck, so it goes through the whole-book replay of `scripts/stop_cooldown_study.py`: real cash, position and sector limits, costs, daily buying,
+six windows, the same 191 stocks. Arms: `live` (stop max(5%, 2 x ATR14), touched in the day; run again on today's code) and `close`
+(the same stop judged on the close; touched in the day only at twice the distance). Pass mark of that study, unchanged: more total return than `live`
+before July 2020 and after it, and no window's deepest fall more than 2 points worse. The same stocks and years as the first test, so this
+checks the size and the cash effect; it is not new evidence.

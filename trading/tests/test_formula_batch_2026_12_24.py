@@ -25,7 +25,7 @@ def bars(*rows, start="2026-01-05"):
 
 
 def play(rows, x=None, lev=(.05, .20, 2.0), seg=M):
-    y, why, n = F.replay(bars(*rows), 39, 100.0, seg, lev, x)
+    y, why, n, _put = F.replay(bars(*rows), 39, 100.0, seg, lev, x)
     return round(y + F.COST, 4), why, n
 
 
@@ -61,6 +61,9 @@ def test_the_exit_rules_by_hand():
     assert why == "stop" and y == round((1 + half) * .90 / 1.5 - 1, 4)
     stop = (100 + half * 97.5 - 5) / (1 + half)                                                # the money at risk is the first ticket's 5%
     assert play([(99, 99, 97, 98), (98, 98, 90, 91)], dict(avg_down=True))[0] == pytest.approx(-.05 / 1.5, abs=1e-4) and stop > 95
+    for low, close in ((95.5, 99), (90, 91)):                                                  # the same day falls on to the closer stop, whatever its close
+        assert play([(99, 99, low, close), up(120)], dict(avg_down=True)) == (round(-.05 / 1.5, 4), "stop", 1)
+    assert play([(92, 93, 91, 92)], dict(avg_down=True)) == (-.08, "stop", 1)                  # a gap under the stop buys nothing more
     assert play([up(101)] * 6, dict(days=5)) == (.01, "close", 5)
     ch = bars(*[up(100 + k) for k in range(1, 16)], (114, 114, 104, 105))
     want = max(ch.h[33:55]) - 3 * ch.atr22[54]
@@ -121,5 +124,7 @@ def test_a_rule_that_helps_is_found_and_luck_is_not():
     r = F.judge(d, "E98", "base", half, block, 10)[0]
     g = d[:1200]
     assert r["gain_pts"] == pytest.approx(100 * (g.base[g.E98 > 0].mean() - g.base.mean())) and r["refused_mean_pct"] == pytest.approx(100 * g.base[g.E98 == 0].mean())
+    d["X12"], d["X12_put"] = np.where(good, .10, -.02), np.where(good, 1.0, 2.0)
+    assert F.judge(d, "X12", "base", half, block, 10)[0]["kept_pct"] == pytest.approx(100 * (g.assign(y=d.X12, p=d.X12_put).eval("y * p").sum() / d.X12_put[:1200].sum()))
     d["E98"] = np.nan
     assert F.verdict(F.judge(d, "E98", "base", half, block, 10)) == "NO ANSWER" and math.isnan(F._agree(lambda n: 1.0, np.zeros(5), 5))
