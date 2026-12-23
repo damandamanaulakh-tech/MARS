@@ -57,6 +57,7 @@ RULES = {
     "sector_index": ("Sector index closes", ALWAYS, "Tiny."), "index_constituents": ("Monthly index member lists", ALWAYS, "The past lists cannot be fetched later."),
     "corporate_actions": ("Splits, bonuses and dividends", ALWAYS, "Holdings are restated from it."),
     "sebi_orders": ("SEBI orders matched to your stocks", ALWAYS, "Tiny."),
+    "scan_readings": ("What every scanned stock read at each pass, for New strategy", ROLL + ": 500 days (already so)", "About 0.5 MB a trading day; a changed floor or limit is tested on it."),
     "watchlist_snapshots": ("Watchlist captures", CAP + " 120 (already so)", "The app already keeps 120."),
     "market_info_raw": ("Raw copies of Upstox's FII/DII answers", ROLL + ": 90 days", "The figures are stored apart; the raw copy only helps to check a parsing fault."),
     "resource_feeds": ("News and source readings", ROLL + ": 90 days", "News is read once; older items are on no screen."),

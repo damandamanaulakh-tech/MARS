@@ -55,6 +55,12 @@
       {% if not is_owner %}<span class="text-amber-700">Owner role required to save.</span>{% endif %}
     </p>
     {% include "_settings_algo.html" %}
+    <!-- rows A20 / A21 -->
+    <div id="new-strategy" class="bg-white border border-line p-4 lg:p-6 mt-4 scroll-mt-20">
+      <h3 class="font-bold">Limits from New strategy</h3>
+      <p class="text-xs text-ink-soft mt-1 mb-3">Put to use with "Yes, use this" under <a class="underline" href="/trades#new-strategy">Closed Trades</a>. A scan does not buy a stock outside them; your own BUY button is not limited.</p>
+      {% set ns_back = "den" %}{% include "_new_strategy_in_use.html" %}
+    </div>
   </section>
 
   {% include "_den_sandbox.html" %}

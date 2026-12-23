@@ -6886,5 +6886,33 @@
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": "S7"
+  },
+  {
+    "id": "NEW-43",
+    "priority": "P2",
+    "area": "Research",
+    "finding": "The owner had no way to test a changed score floor or a limit on a reading on the closed trades, nor to put one into use and undo it.",
+    "impact": "Entry floors stayed at untested numbers.",
+    "source_severity": "MEDIUM",
+    "source_status": "Owner request 2-3 Dec 2026 (rows A20, A21)",
+    "updated_state": "LOCAL_TESTED",
+    "review_note": "",
+    "draft_state": "BUILT",
+    "proposed_fix": "A section 'New strategy' under Closed Trades: change a floor or limits, Run, see rupees; an evening search whose finds are tested once more on trades bought later; 'Yes, use this' with Undo, also in MARS Den.",
+    "effort": "M",
+    "source_evidence": "docs/repairs/releases/2026-12-23-new-strategy.md",
+    "source_origin": "MARS Upgrade Table rows A20, A21",
+    "owner_decision": "2-3 Dec 2026: Show it under Closed Trades, header New strategy; in rupees; only after it passes on trades it never saw; on one click, with an Undo. 23 Dec 2026: Keep shipping the pending approved.",
+    "owner_note": "",
+    "current_evidence": "docs/repairs/releases/2026-12-23-new-strategy.md",
+    "related_id": "",
+    "acceptance": "The owner opens Closed Trades, changes a floor, presses Run and sees the trades left out; the 18:52 search is shown the same evening.",
+    "workflow": "IN_PROGRESS",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "trading/tests/test_entry_rules_2026_12_23.py (56), web/tests/test_new_strategy_2026_12_23.py (112); mutation check 236 of 236, 37 of 37, 9 of 9, 13 of 13 and 16 of 16; fifteen independent readings, 111 points, 107 upheld, all fixed or said on the page. Full suite pending.",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": "A20, A21"
   }
 ]

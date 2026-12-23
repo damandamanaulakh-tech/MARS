@@ -153,3 +153,4 @@ def pct(value: float, digits: int = 2) -> str:
 templates.env.filters["inr"] = inr
 templates.env.filters["inr_lakh"] = inr_lakh
 templates.env.filters["pct"] = pct
+templates.env.filters["num"] = lambda v: f"{round(float(v), 2):g}"          # 62, 62.4, 63.47

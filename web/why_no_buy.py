@@ -47,6 +47,8 @@ REASON_WORDS = {
     "insufficient_cash": "not enough cash",
     "blocklisted": "blocklisted",
     "settings_not_read": "your stored settings not read yet",
+    "new_strategy": "your New strategy limit",
+    "volume_spike": "no volume jump",
 }
 
 BLOCK_WORDS = {
@@ -148,14 +150,20 @@ def stopped_by(rec: dict) -> str:
     scanned = int(rec.get("scanned") or 0)
     above = int(rec.get("above_floor") or 0)
     floor = rec.get("floor") or 0
+    # stocks above the floor that never became a pick for a reason of their own
+    before = {k: sum(int(n) for r, n in rec.get("skipped") or [] if str(r).startswith(k)) for k in ("new_strategy", "volume_spike")}
+    said = [text for n, text in ((before["new_strategy"], f"{before['new_strategy']} refused by your New strategy limits"),
+                                 (before["volume_spike"], f"{before['volume_spike']} without the volume jump it needs")) if n]
     if int(rec.get("picks") or 0) == 0:
         if above == 0:
             return f"no name cleared the floor {floor:g} ({scanned} scanned)"
+        if said:
+            rest = above - sum(before.values())
+            return f"{above} above the floor {floor:g}: " + ", ".join(said + ([f"{rest} did not pass the other checks"] if rest > 0 else []))
         return (f"{above} above the floor {floor:g} but none passed momentum, "
                 f"timing or liquidity")
-    parts = [f"{_reason_word(k)} {n}" for k, n in (rec.get("skipped") or [])[:3]]
-    return f"{rec.get('picks')} picks refused: " + ", ".join(parts) if parts else \
-        f"{rec.get('picks')} picks, none opened"
+    parts = [f"{_reason_word(k)} {n}" for k, n in rec.get("skipped") or [] if not str(k).startswith(tuple(before))][:3]
+    return (f"{rec.get('picks')} picks refused: " + ", ".join(parts) if parts else f"{rec.get('picks')} picks, none opened") + (f"; besides, {', '.join(said)}" if said else "")
 
 
 def summary_text(rot: dict) -> str:

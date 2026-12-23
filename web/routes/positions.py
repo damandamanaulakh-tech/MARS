@@ -702,9 +702,12 @@ def trades_view(request: Request):
     if request.query_params.get("check") == "1" and user and user.get("role") == "owner":
         trade_check = _run_trade_check(p, db, total)
 
+    from .. import new_strategy
     return templates.TemplateResponse(
         request, "trades.html",
         {
+            "ns": new_strategy.page(request.query_params) if user and user.get("role") == "owner" else None,
+            "ns_said": request.query_params.get("ns_said", ""),
             "audit": audit,
             "trade_check": trade_check,
             "audit_msg": audit_msg,
@@ -731,6 +734,30 @@ def trades_view(request: Request):
             "intraday_removed": _intraday_removed(p),
         },
     )
+
+
+@router.post("/trades/new-strategy/{what}")
+async def new_strategy_change(request: Request, what: str):
+    """Rows A20 / A21: 'Yes, use this' (the test is run again before anything is written),
+    Undo and 'Store again'."""
+    from starlette.concurrency import run_in_threadpool
+
+    from .. import new_strategy
+    user = auth.current_user(request)
+    if not user or user.get("role") != "owner":
+        return RedirectResponse("/login", status_code=303)
+    form = await request.form()
+    if what == "use":
+        spec, error = new_strategy.parse(form)
+        done, said = (await run_in_threadpool(new_strategy.use, spec)) if spec else (False, "bad")
+    elif what == "undo":
+        done, said = await run_in_threadpool(new_strategy.undo, str(form.get("id") or ""))
+    elif what == "store":
+        done, said = await run_in_threadpool(new_strategy.store_again)
+    else:
+        said = "bad"
+    page = "/den" if form.get("back") == "den" else "/trades"
+    return RedirectResponse(f"{page}?ns_said={said}#new-strategy", status_code=303)
 
 
 def _run_trade_check(p, db, total: int) -> dict:

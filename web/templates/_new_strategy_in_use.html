@@ -1,0 +1,45 @@
+{# rows A20 / A21: the limits in use, with Undo; shown under Closed Trades and in MARS Den #}
+{% if ns_said %}
+<p class="text-xs mb-3 {{ 'text-emerald-700' if ns_said in ('used', 'undone', 'undone_floor', 'undone_more', 'undone_both', 'stored', 'nothing_waits') else 'text-amber-800' }}" data-ns-said="{{ ns_said }}">
+  {%- if ns_said == 'used' %}In use from the next scan.
+  {%- elif ns_said == 'undone' %}Undone. The next scan buys as before.
+  {%- elif ns_said == 'undone_floor' %}Undone, and the lower floor with it: it was tested together with that limit. The next scan buys as before.
+  {%- elif ns_said == 'undone_more' %}Undone, with the other limits that were put to use together with it. The next scan buys as before.
+  {%- elif ns_said == 'undone_both' %}Undone, with the other limits that were put to use together with it, and with a lower floor that was tested together with them. The next scan buys as before.
+  {%- elif ns_said == 'changed' %}Not used: the limits in use or your settings changed while this was read. Press Run again.
+  {%- elif ns_said in ('used_not_stored', 'undone_not_stored', 'not_stored') %}The change holds now, but the database did not confirm it.
+  {%- elif ns_said == 'stored' %}Stored.
+  {%- elif ns_said == 'nothing_waits' %}Nothing is waiting any more. The limits in use are shown below.
+  {%- elif ns_said == 'already' %}That limit is already in use. Nothing changed.
+  {%- elif ns_said == 'not_passed' %}Not used: read again just now, it does not pass the test.
+  {%- elif ns_said == 'unread' %}Not used: the closed trades could not be read again just now. Try again in a few minutes.
+  {%- elif ns_said == 'busy' %}A scan is running. Nothing changed; try again in a few minutes.
+  {%- elif ns_said == 'settings' %}Nothing changed: your stored settings are not read yet. The app asks every minute; try again in a few minutes.
+  {%- elif ns_said == 'gone' %}That limit was already undone.
+  {%- else %}Nothing changed.{% endif %}
+</p>
+{% endif %}
+{% if ns.unsaved %}
+<form method="post" action="/trades/new-strategy/store" class="text-xs text-amber-800 mb-3" data-ns-unsaved>The database has not confirmed these limits yet. The app tries again every minute; a restart before that would bring back the ones before.{% if ns_back %}<input type="hidden" name="back" value="{{ ns_back }}">{% endif %}
+  {% if user and user.role == 'owner' %}<button type="submit" class="border border-ink px-3 py-1 ml-2 font-semibold hover:bg-ink hover:text-white">Store again</button>{% endif %}</form>
+{% endif %}
+{% if ns.in_use %}
+<table class="w-full text-sm" data-ns-in-use>
+  <tbody>
+    {% for r in ns.in_use %}
+    <tr class="border-b border-line last:border-0">
+      <td class="py-2 pr-3 whitespace-nowrap">{{ ns.labels[r.segment] }}</td>
+      <td class="py-2 pr-3">{{ r.words }}{% if r.replaced is not none %}<span class="text-xs text-ink-faint"> ({% if r.max is not none %}its floor of {{ '%g' % r.replaced }} gave way to a later one{% else %}a later floor is used instead{% endif %})</span>{% endif %}{% if r.takes %}<span class="block text-xs text-ink-soft">Undo also ends "{{ r.takes | join('", "') }}", which {{ 'were' if r.takes | length > 1 else 'was' }} tested together with this limit.</span>{% endif %}</td>
+      <td class="py-2 pr-3 text-xs text-ink-soft whitespace-nowrap">{% if r.at %}since {{ r.at | ist('%d %b %Y') }}{% endif %}</td>
+      <td class="py-2 text-right">{% if user and user.role == 'owner' and r.id %}
+        <form method="post" action="/trades/new-strategy/undo"><input type="hidden" name="id" value="{{ r.id }}">{% if ns_back %}<input type="hidden" name="back" value="{{ ns_back }}">{% endif %}
+          <button type="submit" class="border border-ink px-3 py-1 text-xs font-semibold hover:bg-ink hover:text-white">Undo</button></form>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% elif ns.unread %}
+<p class="text-xs text-amber-800" data-ns-unread>Your stored limits are not read yet. Nothing new is bought until they are.</p>
+{% else %}
+<p class="text-xs text-ink-soft">None in use: every segment buys by its own floor and gates.</p>
+{% endif %}

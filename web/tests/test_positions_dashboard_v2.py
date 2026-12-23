@@ -195,6 +195,15 @@ def test_f5_watchlist_blocked_reason():
     assert "cash reserve" in r.text
 
 
+def test_a_new_strategy_limit_is_named_as_the_reason():
+    p = state.portfolio()
+    p.last_scan_picks = [{"ticker": "BLKD.NS", "score": 80, "last_close": 100.0}]
+    p.last_scan_skipped = [{"ticker": "BLKD.NS", "reason": "new_strategy: Quality (score part) at least 50"}]
+    p.positions.pop("BLKD.NS", None)
+    page = _client().get("/").text
+    assert "⛔ your limit" in page and "new_strategy: Qual" not in page
+
+
 def test_f4_decay_watch_flag():
     p = _seed_position("DECAY.NS", entry=100.0)
     cfg = state.cfg()

@@ -18,6 +18,7 @@ page can say "you can fund N of these today" and mean it.
 """
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 
 
@@ -85,8 +86,14 @@ def slot_view(portfolio, cfg, picks=None, close_of=None,
     `risk.can_open` caps it, so the card cannot promise a slot the category
     budget would refuse.
     """
+    from .entry_rules import new_floor
     from .sizing import position_notional_for
 
+    floor = new_floor(cfg, category or getattr(cfg, "mode", ""))   # one put to use in 'New strategy', or None
+    if floor is not None and category and category != getattr(cfg, "mode", ""):
+        cfg = copy.copy(cfg)               # its sizes are counted from that segment's own floor
+        cfg.mode = category
+        cfg.apply_mode_preset()
     cash = float(portfolio.cash)
     deployed = float(sum(p.qty * p.entry_price
                          for p in portfolio.positions.values()))
@@ -129,6 +136,8 @@ def slot_view(portfolio, cfg, picks=None, close_of=None,
         t = pk.get("ticker")
         if t in held:
             continue                       # already owned: not a new trade
+        if floor is not None and pk.get("score") is not None and float(pk["score"]) < floor:
+            continue                       # under the floor in force: not bought
         close = None
         if close_of is not None:
             try:

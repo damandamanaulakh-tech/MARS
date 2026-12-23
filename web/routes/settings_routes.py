@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import fields
+from datetime import datetime
 
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -106,7 +107,7 @@ EDITABLE_FIELDS = [
     ("daily_loss_halt_pct",     "Daily Loss Kill Switch %","Risk",    "number", 0.5,  "Negative %. If the book falls this much in one day, the engine (1) blocks new entries for the rest of the day AND (2) sells every open position that has a live quote at the next exit check in market hours; a name with no quote stays open. Applies only while 'Daily Kill Switch On' is 1", True),
     ("daily_kill_switch_enabled", "Daily Kill Switch On (1/0)", "Risk", "number", 1, "YOUR ORDER (row S10): 0 = the daily loss rule is OFF - a day's loss sells nothing and stops no buy (the live setting since your order; the drawdown ladder, stops and targets are separate and unchanged). 1 = the old rule: at the % above the engine blocks new buys for the day and sells every holding with a live quote.", False),
     ("drawdown_deep_steps_enabled", "Drawdown -15/-20% Sell Steps On (1/0)", "Risk", "number", 1, "YOUR ORDER (row S10 part 1b, 21 Dec): 0 = the drawdown ladder stops at its -10% step - a fall of 15% or 20% from the peak sells nothing more (the live setting since your order; the -5% smaller-buys, -8% no-new-buys and -10% cut-half steps still apply). Note: with 0, a deep fall keeps new buys stopped until the book is back above -8% of its peak or the remaining holdings leave on their own exits (the old -20% step emptied the book and restarted buying). 1 = the old ladder: -15% sells 80% of the holdings, -20% sells all of them; switched back to 1 during a deep fall, those steps start afresh on what is held then (80% or all of it, at the next exit check).", False),
-    ("min_score_to_enter",      "Min Score to Enter",      "Strategy","number", 1,    "Entry floor for the category selected above. Momentum: applies to the momentum + quality blend. Intraday, short, swing, positional: applies to the AM07 composite on that category's own weights", False),
+    ("min_score_to_enter",      "Min Score to Enter",      "Strategy","number", 1,    "Entry floor for the category selected above. Momentum: applies to the momentum + quality blend. Intraday, short, swing, positional: applies to the AM07 composite on that category's own weights. A floor put to use in New strategy (Closed Trades) is used instead while it is in use; the size of a buy is still counted from this one", False),
     ("ocean_enabled",           "Ocean Engine On (1/0)",   "Strategy","number", 1,    "1 = ON (default): Ocean dip buys run in every market regime, beside momentum, but only when all four safety rails pass (VIX knife, damage cluster, stock reclaim, danger veto). 0 = parked. Ocean picks skip the score floor, the momentum gate and the breadth gate", False),
     ("ocean_reserve_pct",       "Ocean Reserve %",         "Strategy","number", 0.5,  "OWNER ORDER 2026-12-02 ('Kept for Ocean dips', '25 lac yes'): this % of the book is held back for Ocean's dip buys only. No other segment may spend it; Ocean may use all of it in any market state (it replaces Ocean's 2% share). The market-state reserve (correction 20%, panic 40%) still binds every other segment. 0 = no Ocean reserve. Capped at 50%", True),
     ("ocean_max_positions",     "Ocean Max Positions",     "Strategy","number", 1,    "Most Ocean dip positions held at once, each at the fixed Ocean ticket. 14 x Rs 1,68,750 = Rs 23.6 L uses the 5% reserve in full (owner order 2026-12-02); 8 stopped at Rs 13.5 L", False),
@@ -504,7 +505,6 @@ def set_intraday_entries(want: bool, source: str) -> str:
     """Set the Intraday buying switch. Returns one of INTRADAY_SWITCH_STATES.
     A tap that asks for the state the switch is already in changes nothing
     and writes no journal line (a stale page or a double tap is harmless)."""
-    from datetime import datetime
     cfg = state.cfg()
     was = bool(getattr(cfg, "intraday_entries_enabled", True))
     want = bool(want)
@@ -597,13 +597,23 @@ def _reset_body():
     # presets govern again exactly as shipped.
     cfg.preset_overrides = {}
     cleared["preset_overrides"] = {}
+    # rows A20 / A21: the limits put to use in New strategy end with it
+    from .. import new_strategy
+    ended = new_strategy.in_use()
+    cfg.entry_rules = []
+    cleared["entry_rules"] = []
     # Re-apply mode preset (mode stays — only AM07 / risk params reset)
     cfg.apply_mode_preset()
     # Push the new defaults into Mongo (so persistence reflects the reset);
     # row S44: read back, and say so when it did not land
     stored = _settings_stored({**cleared, "mode": getattr(cfg, "mode", "swing")})
+    new_strategy.note_saved(stored)
     p = state.portfolio()
-    if p.sync_capital(cfg):
+    if ended:
+        p.decision_journal.append({"ts": datetime.utcnow().isoformat(), "action": "NEW_STRATEGY_RESET", "rules": ended, "settings_saved": stored,
+                                   "why": "Owner, factory reset: " + "; ".join(f"{new_strategy.SEGMENT_NAMES[r['segment']]}, {r['words']}" for r in ended) + " - no longer used."
+                                   + ("" if stored else " The database did not confirm it yet; the app tries again every minute.")})
+    if p.sync_capital(cfg) or ended:
         p.save()
     state.reload_config()
     return RedirectResponse("/settings?saved=" + ("reset" if stored else "reset_unsaved"),

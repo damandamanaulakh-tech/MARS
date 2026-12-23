@@ -31,6 +31,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Callable, Optional
 
+from trading import entry_rules
+
 SEGMENTS = ("nifty200_momentum", "intraday", "short", "swing", "positional")
 MOMENTUM = "nifty200_momentum"
 
@@ -186,7 +188,7 @@ def build(ticker: str, df, portfolio, cfg, mode_cfg: Callable, today=None) -> di
             mcfg = mode_cfg(mode)
         except Exception:                                      # noqa: BLE001
             continue
-        buy_mark = float(mcfg.min_score_to_enter)
+        buy_mark = entry_rules.floor_of(mcfg)
         row = {"mode": mode, "label": cb.LABELS.get(mode, mode), "buy_mark": buy_mark,
                "share": cb.share(cfg, mode), "max_hold_days": int(mcfg.max_hold_days),
                "score": None, "score_source": "", "stop_pct": None, "stop_price": None,
