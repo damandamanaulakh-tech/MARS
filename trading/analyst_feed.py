@@ -54,10 +54,15 @@ def parse(result: dict) -> dict:
 
 
 def ask(client, key: str, symbol: str) -> dict | None:
-    """One company; None when Yahoo has nothing on it. Raises Refused on 401, 403 and 429."""
+    """One company; None when Yahoo says it has nothing on it. Raises Refused on 401, 403
+    and 429, and on any other fault: an error page is no answer about the company."""
     from urllib.parse import quote
     r = client.get(URL + quote(symbol + ".NS", safe=""), params={"modules": MODULES, "crumb": key})
     if r.status_code in (401, 403, 429):
         raise Refused(str(r.status_code))
-    rows = ((r.json() or {}).get("quoteSummary") or {}).get("result") or []
-    return parse(rows[0]) if rows else None
+    said = (r.json() or {}).get("quoteSummary") or {}
+    if said.get("result"):
+        return parse(said["result"][0])
+    if r.status_code == 404 or (said.get("error") or {}).get("code") == "Not Found":
+        return None
+    raise ValueError(f"Yahoo answered {r.status_code} without a result")

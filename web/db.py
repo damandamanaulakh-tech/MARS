@@ -1311,7 +1311,7 @@ def count_company_facts(quarter: str) -> tuple:
     if not _CONNECTED or _DB is None:
         raise RuntimeError("the database is not connected")
     c = _DB.company_facts
-    return c.count_documents({}, maxTimeMS=5000), c.count_documents({"quarters.quarter": {"$gte": quarter}}, maxTimeMS=5000)
+    return c.count_documents({"quarters": {"$exists": True}}, maxTimeMS=5000), c.count_documents({"quarters.quarter": {"$gte": quarter}}, maxTimeMS=5000)
 
 
 def load_nse_days(feed: str, limit: int, strict: bool = False) -> list:

@@ -78,11 +78,17 @@ def _owners(ticker: str, today: date) -> dict:
     from trading import company_facts, external_panels
     from .company_facts_job import due_quarter
     facts, rows = company_facts.stored(ticker), company_facts.quarters(ticker)
-    newest = rows[0] if rows and rows[0].get("shares") and str(rows[0]["quarter"]) >= due_quarter(today).isoformat() else None
-    got = {**newest, "day": str(newest["quarter"])} if newest else shareholding_filing.latest(ticker.rsplit(".", 1)[0])
+    beside = {"change": {}, "pledge": facts.get("pledge"), "results": facts.get("results")}
+    newest = rows[0] if rows and rows[0].get("shares") else None
+    if not newest or str(newest["quarter"]) < due_quarter(today).isoformat():
+        try:
+            return {**shareholding_filing.latest(ticker.rsplit(".", 1)[0]), **beside}
+        except Exception as e:                              # noqa: BLE001
+            log.warning("shareholding of %s: %s", ticker, e)
+            if not newest:
+                return {"error": True, **beside}
     held = external_panels.institutional_holdings(ticker) or {}
-    change = {k: held.get(f"{k}_delta") for k in ("fii", "dii", "mf")} if newest else {}
-    return {**got, "change": change, "pledge": facts.get("pledge"), "results": facts.get("results")}
+    return {**newest, "day": str(newest["quarter"]), **beside, "change": {k: held.get(f"{k}_delta") for k in ("fii", "dii", "mf")}}
 
 
 FIGURE_WORDS = {"TotalRevenue": "sales", "NetIncome": "profit", "BasicEPS": "earnings a share", "OperatingIncome": "operating profit", "EBITDA": "EBITDA",

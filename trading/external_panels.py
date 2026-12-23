@@ -1454,13 +1454,13 @@ AUGUST = "2026-08-13"          # the day the three reference files were fetched
 
 
 def _analysts(ticker: str, part: str, stored: bool) -> tuple:
-    """(what the app stored, the day it was asked), row D33; (None, "") without any. `stored` False = the
+    """(what the app stored, the day it was read), row D33; (None, "") without any. `stored` False = the
     August files alone: past days (a study) and the danger check, which must not wait for a database."""
     if not stored:
         return None, ""
     from .company_facts import stored as facts
     got = facts(ticker).get("analysts") or {}
-    return got.get(part), got.get("asked") or ""
+    return got.get(part), got.get("read") or ""
 
 
 def analyst_view(ticker: str, stored: bool = True) -> Optional[dict]:

@@ -139,7 +139,7 @@ YAHOO = {"recommendationTrend": {"trend": [{"period": "0m", "strongBuy": 2, "buy
 def test_ratings_replace_the_august_file_and_say_their_day():
     got = af.parse(YAHOO)
     assert got["rating"]["target_mean"] == 410.875 and len(got["estimates"]) == 1 and got["shares"]["float_shares"] == 158346912
-    cf.set_reader(lambda names: {"KEC": {"analysts": {**got, "asked": "2026-12-23"}, "results": "2027-01-29"}, "ABB": {"analysts": {"asked": "2026-12-23"}}})
+    cf.set_reader(lambda names: {"KEC": {"analysts": {**got, "read": "2026-12-23", "asked": "2027-01-25"}, "results": "2027-01-29"}, "ABB": {"analysts": {"asked": "2026-12-23"}}})
     try:
         a, r, s = xp.analyst_view("KEC.NS"), xp.revisions_view("KEC.NS"), xp.shares_view("KEC.NS")
         assert a["asof"] == r["asof"] == s["asof"] == "2026-12-23" and r["net_revisions_30d"] == -18 and s["free_float_pct"] == 59.48
@@ -154,9 +154,9 @@ def test_ratings_replace_the_august_file_and_say_their_day():
 
 def test_yahoos_refusal_is_told_apart(monkeypatch):
     class Client:
-        status, text = 200, "abc"
+        status, text, body = 200, "abc", {"quoteSummary": {"result": None, "error": {"code": "Not Found"}}}
         def __init__(self, **k): self.closed = False
-        def get(self, url, **k): return SimpleNamespace(status_code=Client.status, text=Client.text, json=lambda: {"quoteSummary": {"result": None}})
+        def get(self, url, **k): return SimpleNamespace(status_code=Client.status, text=Client.text, json=lambda: Client.body)
         def close(self): self.closed = True
     monkeypatch.setattr(af.httpx, "Client", Client)
     client, key = af.session(); assert key == "abc" and af.ask(client, key, "X") is None
@@ -167,6 +167,20 @@ def test_yahoos_refusal_is_told_apart(monkeypatch):
     Client.status, Client.text = 200, "<html>too many requests</html>"
     with pytest.raises(af.Refused):
         af.session()
+    Client.status = 404; Client.body = {"quoteSummary": {"result": None, "error": None}}
+    assert af.ask(client, key, "X") is None
+    for Client.status, Client.body in ((500, {"quoteSummary": {"result": None, "error": {"code": "Internal Server Error"}}}), (500, {"finance": {"error": "x"}}), (200, {})):
+        with pytest.raises(ValueError):                                                      # an error page says nothing about the company
+            af.ask(client, key, "X")
+
+
+def test_a_rating_without_a_target_keeps_the_register_whole():
+    cf.set_reader(lambda names: {"KEC": {"quarters": [_row("2026-09-30")], "analysts": {"rating": {"buy": 1}, "read": "2026-12-23"}}})
+    try:
+        out = {}; register_v4._wire_fetched_feeds(out, "KEC", xp)
+        assert out["H-07"].note.startswith("1 ratings, no consensus target, read 2026-12-23") and out["H-07"].value == 75.0
+    finally:
+        cf.set_reader(None)
 
 
 # ------------------------------------------------------------------ the evening job
@@ -197,7 +211,7 @@ def store(monkeypatch):
     for name, fn in (("save_company_facts", s.save), ("load_company_facts", s.load), ("save_nse_day", s.save_day), ("load_nse_days", s.load_days), ("is_connected", lambda: True)):
         monkeypatch.setattr(db, name, fn)
     monkeypatch.setattr(job.time, "sleep", lambda s: None)
-    monkeypatch.setattr("trading.results_dates.fetch", lambda s, timeout=0: {})
+    monkeypatch.setattr("trading.results_dates.fetch", lambda start, end, timeout=0: {})
     monkeypatch.setattr(state, "portfolio", lambda: SimpleNamespace(positions={"KEC.NS": 1}))
     monkeypatch.setattr(state, "cfg", lambda: SimpleNamespace(custom_universe=("ITC.NS", "KEC.NS", "M&M.NS")))
     job._LISTS.clear()
@@ -215,15 +229,70 @@ def test_an_evening_reads_who_is_behind_held_first(store, monkeypatch):
     monkeypatch.setattr(sf, "filings", lambda s, timeout=0: asked.append(s) or [{"day": d, "told": "2026-10-16", "link": d} for d in there[s]])
     monkeypatch.setattr(sf, "fetch", lambda f, timeout=0: _row(f["day"]))
     day = date(2026, 12, 23)
-    assert job._filings(day) == "3 behind 2026-09-30; 3 new, 0 without a newer one, 0 failed, 0 refused by the database" and asked == ["KEC", "ITC", "M&M"]
+    assert job._filings(day) == "3 to ask for 2026-09-30; 3 new, 0 with nothing new, 0 failed, 0 refused by the database" and asked == ["KEC", "ITC", "M&M"]
     assert [q["quarter"] for q in store.docs["M&M"]["quarters"]] == ["2026-09-30", "2026-06-30"] and store.docs["KEC"]["asked"] == "2026-12-23"
-    asked.clear(); assert job._filings(day).startswith("0 behind") and asked == []
-    assert job._filings(date(2026, 12, 30)).startswith("0 behind") and asked == []           # a week on: what is stored is still the newest due
+    asked.clear(); assert job._filings(day).startswith("0 to ask") and asked == []
+    assert job._filings(date(2026, 12, 30)).startswith("0 to ask") and asked == []           # a week on: what is stored is still the newest due
     later = date(2027, 1, 25)                                                                # December is due and not there yet
-    assert "3 behind 2026-12-31; 0 new, 3 without" in job._filings(later) and len(store.docs["KEC"]["quarters"]) == 2
+    assert "3 to ask for 2026-12-31; 0 new, 3 with nothing new" in job._filings(later) and len(store.docs["KEC"]["quarters"]) == 2
     asked.clear(); job._filings(date(2027, 1, 28)); assert asked == []                       # asked again after five days, not every evening
     there["KEC"].insert(0, "2026-12-31"); job._filings(date(2027, 1, 30))
     assert [q["quarter"] for q in store.docs["KEC"]["quarters"]] == ["2026-12-31", "2026-09-30", "2026-06-30"]
+
+
+def test_a_failure_is_not_an_answer(store, monkeypatch):
+    """NSE answers one company and then refuses: the run stops, and nobody it could not read counts as asked."""
+    monkeypatch.setattr(state, "cfg", lambda: SimpleNamespace(custom_universe=tuple(f"S{i}.NS" for i in range(150))))
+    asked, bad = [], lambda s: s != "KEC"
+
+    def filings(s, timeout=0):
+        asked.append(s)
+        if bad(s):
+            raise RuntimeError("403")
+        return [{"day": "2026-09-30", "told": "2026-10-16", "link": "x"}]
+    monkeypatch.setattr(sf, "filings", filings); monkeypatch.setattr(sf, "fetch", lambda f, timeout=0: _row(f["day"]))
+    day = date(2026, 12, 23)
+    assert "1 new, 0 with nothing new, 10 failed" in job._filings(day) and len(asked) == 11
+    asked.clear(); bad = lambda s: False                                                     # noqa: E731
+    assert "150 new" in job._filings(date(2026, 12, 24)) and asked[-10:] == [f"S{i}" for i in range(10)]                # asked again, after those not tried yet
+    # one company in eleven cannot be read for good: the others are not held up
+    store.docs.clear(); asked.clear(); bad = lambda s: s[-1] == "7"                          # noqa: E731
+    assert "15 failed" in job._filings(day) and len(asked) == job.PER_RUN
+
+
+def test_a_corrected_filing_and_a_missed_quarter_are_read_later(store, monkeypatch):
+    told, foreign = {"2026-09-30": "2026-10-16", "2026-06-30": "2026-07-16"}, {"2026-09-30": 9.0, "2026-06-30": 8.0}
+    monkeypatch.setattr(state, "cfg", lambda: SimpleNamespace(custom_universe=()))
+    monkeypatch.setattr(sf, "filings", lambda s, timeout=0: [{"day": d, "told": t, "link": d} for d, t in told.items()])
+    reads, slow = [], {"2026-06-30"}
+
+    def fetch(f, timeout=0):
+        reads.append(f["day"])
+        if f["day"] in slow:
+            raise TimeoutError
+        return {**_row(f["day"], foreign[f["day"]]), "submitted": f["told"]}
+    monkeypatch.setattr(sf, "fetch", fetch)
+    fii = lambda: {q["quarter"]: q["fii_pct"] for q in store.docs["KEC"]["quarters"]}        # noqa: E731
+    job._filings(date(2026, 12, 23)); assert fii() == {"2026-09-30": 9.0}                    # what was read is kept
+    slow.clear(); reads.clear(); job._filings(date(2026, 12, 24))
+    assert reads == ["2026-06-30"] and fii() == {"2026-09-30": 9.0, "2026-06-30": 8.0}       # the missed one the next evening
+    told["2026-09-30"], foreign["2026-09-30"] = "2026-12-28", 4.0; reads.clear()
+    assert job._filings(date(2027, 1, 20)).startswith("0 to ask") and reads == []            # stored: left alone for a while ...
+    monkeypatch.setattr(job, "due_quarter", lambda today: date(2026, 9, 30))
+    job._filings(date(2027, 2, 8)); assert reads == ["2026-09-30"] and fii()["2026-09-30"] == 4.0      # ... then looked at once more
+
+
+def test_yahoos_error_page_is_no_answer(store, monkeypatch):
+    names = tuple(f"S{i}.NS" for i in range(150)); monkeypatch.setattr(state, "cfg", lambda: SimpleNamespace(custom_universe=names))
+    old = {**af.parse(YAHOO), "read": "2026-11-01", "asked": "2026-11-01"}
+    store.docs = {"KEC": {"_id": "KEC", "quarters": [], "analysts": dict(old)}}
+    asked, slept = [], []
+    monkeypatch.setattr(job.time, "sleep", slept.append); monkeypatch.setattr(af, "session", lambda: (SimpleNamespace(close=lambda: None), "k"))
+    monkeypatch.setattr(af, "ask", lambda c, k, s: asked.append(s) or (_ for _ in ()).throw(ValueError("502")))
+    assert "10 failed in a row" in job._ratings(date(2026, 12, 23)) and len(asked) == 10 and len(slept) >= 10
+    assert store.docs == {"KEC": {"_id": "KEC", "quarters": [], "analysts": old}}            # nothing wiped, nobody counted as asked
+    monkeypatch.setattr(af, "ask", lambda c, k, s: None); job._ratings(date(2026, 12, 23))   # unknown to Yahoo now: the last rating stays with its day
+    assert store.docs["KEC"]["analysts"] == {**old, "asked": "2026-12-23"}
 
 
 def test_a_refusing_exchange_or_database_ends_the_run(store, monkeypatch):
@@ -247,7 +316,7 @@ def test_ratings_once_a_month_and_never_over_the_ownership(store, monkeypatch):
     client, asked = SimpleNamespace(close=lambda: asked.append("closed")), []
     monkeypatch.setattr(af, "session", lambda: (client, "k"))
     monkeypatch.setattr(af, "ask", lambda c, k, s: asked.append(s) or (None if s == "ITC" else af.parse(YAHOO)))
-    assert job._ratings(date(2026, 12, 23)) == "3 due; 2 stored, 1 unknown to Yahoo, 0 refused by the database" and asked[-1] == "closed"
+    assert job._ratings(date(2026, 12, 23)) == "3 due; 2 stored, 1 unknown to Yahoo, 0 failed in a row at the end, 0 refused by the database" and asked[-1] == "closed"
     assert store.docs["KEC"]["quarters"] and store.docs["KEC"]["asked"] == "2026-12-01" and store.docs["KEC"]["analysts"]["rating"]["n_analysts"] == 24
     assert job._ratings(date(2027, 1, 21)) == "all asked this month" and job._ratings(date(2027, 1, 22)).startswith("3 due")
     monkeypatch.setattr(sf, "filings", lambda s, timeout=0: []); job._filings(date(2027, 1, 25))
@@ -263,12 +332,15 @@ def test_the_two_lists_and_a_failing_part(store, monkeypatch):
     job._LISTS.clear(); assert job._pledges(date(2026, 12, 29)) == "a week old at most"
     job._LISTS.clear(); assert job._pledges(date(2026, 12, 30)).startswith("5 companies")
     store.days["results"] = {"2026-12-30": {"day": "2026-12-30", "dates": {"KEC": "2027-01-29"}}}; job._LISTS.clear()
+    monkeypatch.setattr(clock, "ist_now", lambda: datetime(2027, 1, 29, 9, 0, tzinfo=clock.IST))
     got = job.read(["KEC", "NOSUCH"])
     assert got["KEC"]["pledge"][2] == 0.0 and got["KEC"]["results"] == "2027-01-29" and got["NOSUCH"] == {"quarters": [], "analysts": {}, "published": {}, "pledge": None, "results": None}
-    for part in ("_results", "_filings", "_ratings"):
+    monkeypatch.setattr(clock, "ist_now", lambda: datetime(2027, 1, 30, 9, 0, tzinfo=clock.IST))
+    assert job.read(["KEC"])["KEC"]["results"] is None                                       # that day is over: no coming meeting
+    for part in ("_results", "_told", "_filings", "_ratings"):
         monkeypatch.setattr(job, part, lambda d: "ok")
     monkeypatch.setattr(job, "_pledges", lambda d: 1 / 0)
-    assert job.run("t", date(2026, 12, 30)) == {"pledges": "failed: ZeroDivisionError", "results": "ok", "filings": "ok", "ratings": "ok"}
+    assert job.run("t", date(2026, 12, 30)) == {"pledges": "failed: ZeroDivisionError", "results": "ok", "told": "ok", "filings": "ok", "ratings": "ok"}
 
 
 def test_the_sources_page(store, monkeypatch):
@@ -323,6 +395,16 @@ def test_the_stocks_page_says_who_owns_it_and_where_figures_come_from(client, mo
         net.clear(); cf.set_reader(lambda names: {}); cn._KEPT.clear()
         said = words(client.get("/chart/KEC/news").text)
         assert net == ["KEC"] and "foreign investors 8.7% ·" in said and "pledged" not in said                     # nothing stored: NSE's filing, no change shown
+        # NSE refuses: what the app has stays on the page, with its quarter
+        monkeypatch.setattr(sf, "latest", lambda s, timeout=0: 1 / 0); cn._KEPT.clear()
+        june = {"quarters": [{**_row("2026-06-30", 9.0), "fii_pct": None, "mf_pct": None}], "pledge": ["2026-09-30", 50.1, 12.21, 5.43], "results": "2027-01-29"}
+        cf.set_reader(lambda names: {"KEC": june})
+        said = words(client.get("/chart/KEC/news").text)
+        assert "(quarter to 2026-06-30): promoters 50.1% · foreign investors not told · Indian institutions 20.8% , of which funds not told." in said
+        assert "pledged 12.21%" in said and "results on 2027-01-29" in said
+        cn._KEPT.clear(); cf.set_reader(lambda names: {"KEC": {**june, "quarters": []}}); monkeypatch.setattr(cf, "quarters", lambda t: [])
+        said = words(client.get("/chart/KEC/news").text)
+        assert "Who owns it : could not be read just now." in said and "pledged 12.21%" in said and "results on 2027-01-29" in said
     finally:
         cf.set_reader(None); cn._KEPT.clear()
 
@@ -391,22 +473,48 @@ def test_the_dens_valuation_starts_on_the_real_day_and_the_exits_record_does_not
     shown, record = row(), row(tested_rule=True)
     assert (shown["snapshot"]["publication_date"], shown["snapshot"]["publication_assumed"]) == ("2026-04-09", False)
     assert (record["snapshot"]["publication_date"], record["snapshot"]["publication_assumed"]) == ("2026-05-15", True)
-    monkeypatch.setattr(rd, "of", lambda s: {"2026-03-31": "2026-05-29"})
+    monkeypatch.setattr(rd, "of", lambda s, stored=True: {"2026-03-31": "2026-05-29"})
     moved, still = row(), row(tested_rule=True)
     assert moved["snapshot"]["publication_date"] == "2026-05-29" and moved["range"]["base"] and still["range"] == record["range"]
-    monkeypatch.setattr(rd, "of", lambda s: {})
+    monkeypatch.setattr(rd, "of", lambda s, stored=True: {})
     assert row()["snapshot"]["publication_assumed"] is True                                  # a company without a day: the guess, named as one
 
 
-def test_the_evening_job_keeps_the_days(store, monkeypatch):
+def test_the_evening_job_reads_what_every_company_told_since(store, monkeypatch):
     from trading import results_dates as rd
-    monkeypatch.setattr(sf, "filings", lambda s, timeout=0: [{"day": "2026-09-30", "told": "2026-10-16", "link": "x"}]); monkeypatch.setattr(sf, "fetch", lambda f, timeout=0: _row(f["day"]))
-    store.docs = {"KEC": {"_id": "KEC", "quarters": [], "published": {"2026-06-30": "2026-08-10"}}}
-    monkeypatch.setattr(rd, "fetch", lambda s, timeout=0: 1 / 0 if s == "ITC" else {"2026-09-30": "2026-11-02", "2026-06-30": "2026-09-01"})
-    assert "3 new" in job._filings(date(2026, 12, 23))
-    assert store.docs["KEC"]["published"] == {"2026-06-30": "2026-08-10", "2026-09-30": "2026-11-02"} and store.docs["ITC"]["published"] == {}
+    asked, said = [], {"KEC": {"2026-09-30": "2026-11-02", "2026-06-30": "2026-08-10"}, "TCS": {"2026-12-31": "2027-01-11"}, "ELSEWHERE": {"2026-09-30": "2026-11-01"}}
+    monkeypatch.setattr(rd, "fetch", lambda start, end, timeout=0: asked.append((start.isoformat(), end.isoformat())) or said)
+    assert job._told(date(2027, 1, 12)) == "2 companies told results" and asked == [("2026-12-20", "2027-01-12")]      # on from the committed file
+    assert set(store.docs[job.TOLD]["told"]) == {"KEC", "TCS"}                               # held, scanned or valued ones only
+    said = {"KEC": {"2026-09-30": "2026-12-01"}, "TCS": {"2027-03-31": "2027-04-10"}}
+    assert job._told(date(2027, 4, 12)) == "1 companies told results" and asked[-1] == ("2027-01-09", "2027-04-12")
+    assert store.docs[job.TOLD]["told"] == {"KEC": {"2026-09-30": "2026-11-02", "2026-06-30": "2026-08-10"}, "TCS": {"2026-12-31": "2027-01-11", "2027-03-31": "2027-04-10"}}      # the first telling stays
     cf.set_reader(job.read)
     try:
-        assert rd.of("KEC")["2026-09-30"] == "2026-11-02"
+        assert rd.of("KEC")["2026-09-30"] == "2026-11-02" and rd.of("KEC", stored=False) == {} and rd.of("TCS")["2026-03-31"] == "2026-04-09"
+        assert rd.of("TCS")["2027-03-31"] == "2027-04-10"
     finally:
         cf.set_reader(None)
+    monkeypatch.setattr(db, "load_company_facts", lambda names, strict=False: 1 / 0 if strict else {})
+    assert job.run("t", date(2027, 4, 13))["told"] == "failed: ZeroDivisionError"            # an unread store is not an empty one: the list would be lost
+
+
+def test_nses_list_of_results_page_by_page(monkeypatch):
+    from trading import results_dates as rd
+    monkeypatch.setattr(rd, "PAGE", 2)
+    row = lambda s, d: {"symbol": s, "qe_Date": "30-SEP-2026", "broadcast_Date": d}         # noqa: E731
+    pages, asked = [[row("KEC", "02-Nov-2026 10:00"), row("TCS", "08-Oct-2026 22:07:33")], [row("KEC", "01-Nov-2026 10:00"), {"symbol": None}], []], []
+
+    def get(url, params, **k):
+        asked.append(params)
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"data": pages[params["page"] - 1]} if pages else ["no"])
+    monkeypatch.setattr(rd.httpx, "get", get)
+    got = rd.fetch(date(2026, 10, 1), date(2026, 11, 5))
+    assert got["KEC"] == {"2026-09-30": "2026-11-01"} and got["TCS"] == {"2026-09-30": "2026-10-08"}
+    assert [a["page"] for a in asked] == [1, 2, 3] and (asked[0]["from_date"], asked[0]["to_date"]) == ("01-10-2026", "05-11-2026")
+    pages[:] = [[row("KEC", "02-Nov-2026 10:00")] * 2] * 12
+    with pytest.raises(ValueError):                                                          # never a cut list told as the whole one
+        rd.fetch(date(2026, 1, 1), date(2026, 11, 5))
+    pages.clear()
+    with pytest.raises(ValueError):
+        rd.fetch(date(2026, 1, 1), date(2026, 11, 5))

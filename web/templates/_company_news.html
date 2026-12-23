@@ -19,10 +19,11 @@
   {% if f.more %}<p class="mt-1">and {{ f.more }} older since {{ f.since }}.</p>{% endif %}
   {% endif %}
 </div>
-{% if not o.error and o.public_pct is defined and o.public_pct is not none %}
+{% set told = not o.error and o.public_pct is defined and o.public_pct is not none %}
+{% if told or o.pledge or o.results %}
 <div class="px-4 lg:px-6 py-3 border-t border-line text-xs text-ink-soft" data-owners>
-  <span class="font-semibold text-ink">Who owns it</span> (quarter to {{ o.day }}): {% macro who(name, pct, d) %}{% if pct is not none and pct is defined %}<span class="whitespace-nowrap">{{ name }} <b>{{ pct | round(1) }}%</b>{% if d %} ({{ '%+.1f' % d }}){% endif %}</span>{% endif %}{% endmacro %}
-  {{ who('promoters', o.promoter_pct, none) if o.promoter_pct is not none else 'promoters not told' }} · {{ who('foreign investors', o.fii_pct, o.change.fii) }} · {{ who('Indian institutions', o.dii_pct, o.change.dii) }}, of which {{ who('funds', o.mf_pct, o.change.mf) }}.
+  {% macro who(name, pct, d) %}{% if pct is not none and pct is defined %}<span class="whitespace-nowrap">{{ name }} <b>{{ pct | round(1) }}%</b>{% if d %} ({{ '%+.1f' % d }}){% endif %}</span>{% else %}{{ name }} not told{% endif %}{% endmacro %}
+  <span class="font-semibold text-ink">Who owns it</span>{% if told %} (quarter to {{ o.day }}): {{ who('promoters', o.promoter_pct, none) }} · {{ who('foreign investors', o.fii_pct, o.change.fii) }} · {{ who('Indian institutions', o.dii_pct, o.change.dii) }}, of which {{ who('funds', o.mf_pct, o.change.mf) }}.{% else %}: could not be read just now.{% endif %}
   {% if o.pledge %}Promoters have pledged <b data-pledged="{{ o.pledge[2] }}">{{ o.pledge[2] }}%</b> of their shares ({{ o.pledge[0] }}).{% elif o.pledged_pct %}Promoters have pledged <b data-pledged="{{ o.pledged_pct }}">{{ o.pledged_pct }}%</b> of their shares.{% endif %}
   {% if o.results %}<span data-results-day>Board meets about results on <b>{{ o.results }}</b>.</span>{% endif %}
 </div>

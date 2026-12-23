@@ -1492,8 +1492,9 @@ def row_for(ticker: str, cfg, p, *, show_terms: bool = False,
         extra["e101_it_rupee"] = True               # and no results dates: the study's rule never had them (row D21)
     else:
         from trading import results_dates
-        sym = str(ticker).rsplit(".", 1)[0]
-        extra["result_dates"] = {sym: results_dates.of(sym)}
+        sym, g = str(ticker).rsplit(".", 1)[0], _gate()
+        g.call("results dates read", results_dates.warm, [ticker])          # kept already when the page read them together
+        extra["result_dates"] = {sym: results_dates.of(sym, stored=not g.down)}
         if typed_change:
             extra["typed_change"] = typed_change
     kwargs.update({k: v for k, v in extra.items() if k in accepted})
@@ -2119,6 +2120,9 @@ def _section_rows(cfg, p, names, typed_full, show_terms, overrides, ctx,
     rows = []
     computed = cached = skipped_budget = skipped_busy = failed = 0
     inputs = inputs or {}
+    if not busy:
+        from trading import results_dates
+        ctx.gate.call("results dates read", results_dates.warm, names)      # row D21: one read for every row of the page
     for t in names:
         terms = show_terms and t == typed_full
         key = _row_key(t, overrides, terms, _key_row(inputs, t))

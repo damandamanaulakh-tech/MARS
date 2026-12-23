@@ -393,7 +393,7 @@ USED_BY = {
     "nse_oi": "Register, two triggers and the stock card; the score only if you switch it on",
     "intraday_bars": "Nothing yet: kept for a later Intraday test", "fpi_sector": "Scan, sector moves: display only",
     "shareholding": "Scan, the Register and the stock's page: display only; the valuation still reads the August 2026 file",
-    "pledges": "Scan and the stock's page: display only", "results": "The Register and one trigger: display only",
+    "pledges": "Scan and the stock's page: display only", "results": "The stock's page and one trigger (results within days): display only",
     "filings": "Scan, new orders; the stock card when NSE does not answer: display only", "world_news": "The Den, valuation context: display only",
     "nse_shorts": "Stock card: display only", "nse_trades": "The Register: display only",
 }

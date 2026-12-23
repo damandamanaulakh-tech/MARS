@@ -4,7 +4,8 @@
 - the shareholding filing of held and scan-list stocks whose newest stored quarter is
   older than the one that is due: at most PER_RUN a run, so a new quarter fills in
   about a week and a run never lasts;
-- announced results dates (NSE's board meetings);
+- announced results dates (NSE's board meetings), and the day each company told its
+  results (NSE's list of all of them, one call);
 - brokers' ratings, estimates and the free float (Yahoo), once a month a stock.
 Shown on the Register, Scan and the stock's page. NOT read by the valuation: its
 foreign and Indian holding figures stay on the committed August 2026 file, because
@@ -23,7 +24,10 @@ PLEDGES, RESULTS = "pledges", "results"
 PER_RUN, BUDGET_S, PAUSE_S = 150, 900.0, 0.25
 DUE_DAYS = 21                       # SEBI: a quarter's holdings are told within 21 days
 ASK_AGAIN_DAYS = 5                  # a company whose filing was not there yet
+LOOK_AGAIN_DAYS = 45                # ... and a stored quarter once more, for a corrected filing
+IN_A_ROW = 10                       # failures after which the source is refusing, not one company
 KEPT_QUARTERS = 8
+TOLD = "_told"                      # one document beside the companies' own: {symbol: {period end: day told}}
 RATINGS_DAYS = 30
 MEETINGS_URL = "https://www.nseindia.com/api/corporate-board-meetings"
 _LISTS: dict = {}                   # the two whole-market lists, read once in a while
@@ -39,7 +43,7 @@ def due_quarter(today: date) -> date:
 def run(where: str, today: date | None = None) -> dict:
     out = {}
     today = today or clock.ist_now().date()
-    for name, work in ((PLEDGES, _pledges), (RESULTS, _results), ("filings", _filings), ("ratings", _ratings)):
+    for name, work in ((PLEDGES, _pledges), (RESULTS, _results), ("told", _told), ("filings", _filings), ("ratings", _ratings)):
         try:
             out[name] = work(today)
         except Exception as e:                              # noqa: BLE001
@@ -102,52 +106,65 @@ def _days_since(day, today: date) -> int:
     return (today - date.fromisoformat(day)).days if day else 10_000
 
 
+def _told(today: date) -> str:
+    """Row D21: the day each company told its results, from NSE's list of all of them since the last reading."""
+    from trading import company_facts, results_dates
+    from . import db
+    if not db.is_connected():
+        return "no database"
+    doc = db.load_company_facts([TOLD], strict=True).get(TOLD) or {}
+    since = date.fromisoformat(doc.get("day") or results_dates.FILE_READ) - timedelta(days=3)      # some filings reach the list days late
+    keep, told, new = results_dates.known() | set(_names()), dict(doc.get("told") or {}), 0
+    for s, days in results_dates.fetch(since, today).items():
+        if s in keep:
+            both = results_dates.first_of(told.get(s), days)
+            new, told[s] = new + (both != told.get(s)), both
+    ok = db.save_company_facts(TOLD, {"day": today.isoformat(), "told": told})
+    company_facts.set_reader(read)
+    return f"{new} companies told results" if ok else "refused by the database"
+
+
+def _owed(doc: dict, due: str, today: date) -> bool:
+    """Is this company's shareholding to be asked for? Until the due quarter is stored,
+    every few days; once stored, one more time later in the quarter (a corrected filing)."""
+    newest = max((q["quarter"] for q in doc.get("quarters") or []), default="")
+    return _days_since(doc.get("asked"), today) >= (ASK_AGAIN_DAYS if newest < due else LOOK_AGAIN_DAYS)
+
+
 def _filings(today: date) -> str:
-    from trading import company_facts, results_dates, shareholding_filing as sf
+    from trading import company_facts, shareholding_filing as sf
     from . import db
     if not db.is_connected():
         return "no database"
     due, names = due_quarter(today).isoformat(), _names()
     known = db.load_company_facts(names, strict=True)
-    todo = []
-    for s in names:
-        doc = known.get(s) or {}
-        newest = max((q["quarter"] for q in doc.get("quarters") or []), default="")
-        if newest < due and _days_since(doc.get("asked"), today) >= ASK_AGAIN_DAYS:
-            todo.append(s)
-    until, new, silent, failed, refused = time.monotonic() + BUDGET_S, 0, 0, 0, 0
+    # one that failed last time goes to the end of the line, so that it never keeps the others out
+    todo = sorted((s for s in names if _owed(known.get(s) or {}, due, today)), key=lambda s: (known.get(s) or {}).get("failed") or "")
+    until, new, same, failed, in_a_row, refused = time.monotonic() + BUDGET_S, 0, 0, 0, 0, 0
     for s in todo[:PER_RUN]:
-        if time.monotonic() > until:
+        if time.monotonic() > until or in_a_row >= IN_A_ROW or refused >= 3:      # NSE or the database is refusing, not one company
             break
-        doc = known.get(s) or {}
-        have = {q["quarter"]: q for q in doc.get("quarters") or []}
+        doc = {k: v for k, v in (known.get(s) or {}).items() if k != "_id"}
+        have, fresh, asked = {q["quarter"]: q for q in doc.get("quarters") or []}, 0, {"asked": today.isoformat(), "failed": ""}
         try:
-            fresh = [f for f in sf.filings(s)[:2] if f["day"] not in have]
-            for f in fresh:
-                time.sleep(PAUSE_S)
-                have[f["day"]] = sf.fetch(f)
+            for f in sf.filings(s)[:2]:
+                if f["day"] not in have or f["told"] > str(have[f["day"]].get("submitted") or ""):
+                    time.sleep(PAUSE_S)
+                    have[f["day"]] = sf.fetch(f)
+                    fresh += 1
+            in_a_row = 0
         except Exception as e:                              # noqa: BLE001
             log.warning("shareholding of %s: %s", s, e)
-            failed += 1
-            if failed >= 10 and failed > new + silent:      # NSE is refusing, not one company
-                break
-            fresh = []
-        try:                                                # row D21: when it told its results, asked with the filing
-            told = results_dates.fetch(s)
-        except Exception as e:                              # noqa: BLE001
-            log.info("results dates of %s: %s", s, e)
-            told = {}
+            failed, in_a_row = failed + 1, in_a_row + 1
+            asked = {"failed": today.isoformat()}           # not asked: the next evening asks again
         rows = sf.one_a_quarter(list(have.values()), lambda q: sf.day_of(q.get("quarter")), lambda q: str(q.get("submitted") or ""))
-        if not db.save_company_facts(s, {**{k: v for k, v in doc.items() if k != "_id"}, "quarters": rows[:KEPT_QUARTERS],
-                                         "published": {**told, **(doc.get("published") or {})}, "asked": today.isoformat()}):
+        if not db.save_company_facts(s, {**doc, "quarters": rows[:KEPT_QUARTERS], **asked}):
             refused += 1
-            if refused >= 3:
-                break
             continue
-        new, silent = new + bool(fresh), silent + (not fresh)
+        new, same = new + bool(fresh), same + (not fresh and "asked" in asked)
         time.sleep(PAUSE_S)
     company_facts.set_reader(read)                          # what was kept in memory is old now
-    return f"{len(todo)} behind {due}; {new} new, {silent} without a newer one, {failed} failed, {refused} refused by the database"
+    return f"{len(todo)} to ask for {due}; {new} new, {same} with nothing new, {failed} failed, {refused} refused by the database"
 
 
 def _ratings(today: date) -> str:
@@ -164,30 +181,32 @@ def _ratings(today: date) -> str:
         client, key = af.session()
     except af.Refused as e:
         return f"Yahoo refused: {e}"
-    until, got, none, refused = time.monotonic() + BUDGET_S / 2, 0, 0, 0
+    until, got, none, refused, in_a_row = time.monotonic() + BUDGET_S / 2, 0, 0, 0, 0
     try:
         for s in todo[:PER_RUN]:
-            if time.monotonic() > until:
+            if time.monotonic() > until or in_a_row >= IN_A_ROW or refused >= 3:
                 break
+            time.sleep(0.5)                                 # Yahoo turns a faster caller away
             try:
                 new = af.ask(client, key, s)
+                in_a_row = 0
             except af.Refused as e:
                 return f"Yahoo refused after {got + none}: {e}"
             except Exception as e:                          # noqa: BLE001
                 log.warning("ratings of %s: %s", s, e)
+                in_a_row += 1
                 continue
             doc = {k: v for k, v in (known.get(s) or {"quarters": []}).items() if k != "_id"}
-            if not db.save_company_facts(s, {**doc, "analysts": {**(new or {}), "asked": today.isoformat()}}):
+            # unknown to Yahoo now: what it said before stays, with the day it was read
+            kept = {**new, "read": today.isoformat()} if new else doc.get("analysts") or {}
+            if not db.save_company_facts(s, {**doc, "analysts": {**kept, "asked": today.isoformat()}}):
                 refused += 1
-                if refused >= 3:
-                    break
                 continue
             got, none = got + bool(new), none + (not new)
-            time.sleep(0.5)                                 # Yahoo turns a faster caller away
     finally:
         client.close()
         company_facts.set_reader(read)
-    return f"{len(todo)} due; {got} stored, {none} unknown to Yahoo, {refused} refused by the database"
+    return f"{len(todo)} due; {got} stored, {none} unknown to Yahoo, {in_a_row} failed in a row at the end, {refused} refused by the database"
 
 
 def _newest(feed: str) -> dict | None:
@@ -201,10 +220,11 @@ def _newest(feed: str) -> dict | None:
 def read(symbols) -> dict:
     """What trading/company_facts.py asks for: ownership, pledge and results date of some stocks."""
     from . import db
-    docs, pledge, dates = db.load_company_facts(list(symbols)), (_newest(PLEDGES) or {}).get("rows") or {}, (_newest(RESULTS) or {}).get("dates") or {}
+    docs, pledge, dates = db.load_company_facts([*symbols, TOLD]), (_newest(PLEDGES) or {}).get("rows") or {}, (_newest(RESULTS) or {}).get("dates") or {}
+    told, today = (docs.get(TOLD) or {}).get("told") or {}, clock.ist_now().date().isoformat()
     return {s: {"quarters": (docs.get(s) or {}).get("quarters") or [], "analysts": (docs.get(s) or {}).get("analysts") or {},
-                "published": (docs.get(s) or {}).get("published") or {}, "pledge": pledge.get(s),
-                "results": dates.get(s)} for s in symbols}
+                "published": told.get(s) or {}, "pledge": pledge.get(s),
+                "results": dates.get(s) if str(dates.get(s) or "") >= today else None} for s in symbols}      # a day gone by is no coming meeting
 
 
 def source_rows(ist: datetime) -> list:

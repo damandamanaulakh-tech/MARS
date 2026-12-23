@@ -968,8 +968,9 @@ def _wire_fetched_feeds(out: dict[str, Reading], symbol: str, XP) -> None:
     if a:
         out["H-07"] = Reading(
             "H-07", "VALUE", a["score"],
-            f"{a['n_analysts']:.0f} analysts, consensus target "
-            f"{a['target_mean']:.0f}, read {a['asof']}; score by {a['formula']}")
+            (f"{a['n_analysts']:.0f} analysts, " if a["n_analysts"] else f"{sum(a['counts'].values()):.0f} ratings, ")
+            + (f"consensus target {a['target_mean']:.0f}" if a["target_mean"] else "no consensus target")
+            + f", read {a['asof']}; score by {a['formula']}")
 
     # --- estimate revisions (W-020 momentum, X-11 decomposition) ----------
     r = XP.revisions_view(symbol)
