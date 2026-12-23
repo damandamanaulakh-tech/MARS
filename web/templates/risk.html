@@ -11,7 +11,7 @@
 
 <div class="bg-white border border-line p-4 lg:p-6 mb-6" data-portfolio-mark-evidence>
   <div class="font-bold">Portfolio valuation: ₹{{ equity | inr }}</div>
-  <p class="mt-2 text-sm text-ink-soft">Last observed prices are retained when a quote is missing. They are estimates for valuation, never prices used to fill an exit. Times are India time, when the app received the price.</p>
+  <p class="mt-2 text-sm text-ink-soft">Last observed prices are retained when a quote is missing. They are estimates for valuation, never prices used to fill an exit. Times are India time, when the app received the price; provider quote age is not yet verified.</p>
   {% if mark_missing %}<p class="mt-2 text-sm text-amber-800">Entry-only estimates: {{ mark_missing | join(', ') }}. These gaps cannot create a loss halt. Automatic scan entries wait for observed prices; protective exits with valid quotes continue.</p>{% endif %}
   {% if mark_rows %}
   <div class="overflow-x-auto mt-3"><table class="w-full text-sm">

@@ -238,6 +238,11 @@ def start_if_enabled() -> None:
         for _nh, _nm in ((15, 50), (18, 20)):
             _SCHED.add_job(_bars_run, "cron", day_of_week="mon-fri", hour=_nh, minute=_nm,
                            args=[f"{_nh}:{_nm}"], id=f"intraday_bars_{_nh}", max_instances=1)
+        # rows D6, D40, D41: news and filings; held stocks' news again at midday and after the close
+        from .news_jobs import run as _news_run
+        for _nh, _nm in ((8, 24), (12, 14), (17, 34), (21, 34)):
+            _SCHED.add_job(_news_run, "cron", day_of_week="mon-fri", hour=_nh, minute=_nm,
+                           args=[f"{_nh:02d}:{_nm:02d}", _nh in (12, 17)], id=f"news_{_nh}", max_instances=1)
         # row D38: NSDL's fortnightly table, some days after the 15th and the month's end
         _SCHED.add_job(_fpi_sector_refresh, "cron", day_of_week="mon-fri", hour=19, minute=55, id="fpi_sector", max_instances=1)
         _SCHED.add_job(_ca_window_evening, "cron", day_of_week="mon-fri", hour=18, minute=40,
@@ -5955,7 +5960,7 @@ def run_trigger_layer(where: str = "manual") -> dict:
 
 
 def run_news_feed(where: str = "manual", limit: int = 60,
-                  tickers: Optional[list[str]] = None) -> dict:
+                  tickers: Optional[list[str]] = None, merge: bool = False) -> dict:
     """📰 The owner's news pass — their design, on their order.
 
     Owner 2026-08-13: "when i will fetch new universe for stocks, u will run
@@ -5974,6 +5979,9 @@ def run_news_feed(where: str = "manual", limit: int = 60,
     0107/0108/0109/0110). `tickers` lets the trigger layer hand over the exact
     list it is about to score, so the two passes can never disagree about
     which names were looked at.
+
+    `merge` (row D6): a later reading of some stocks joins the morning's; a
+    stock whose news could not be fetched keeps the reading it had.
 
     A crash here can no more break the scan than the trigger layer can.
     """
@@ -5994,9 +6002,12 @@ def run_news_feed(where: str = "manual", limit: int = 60,
             return {}
         readings = news_feed.run(tickers, limit=limit)
         rows = {t: r.to_dict() for t, r in readings.items()}
-        triggered = sorted(t for t, r in readings.items()
-                           if r.verdict == "TRIGGER")
-        unknown = sorted(t for t, r in readings.items() if r.fetch_failed)
+        if merge:
+            old = (p.news_watch or {}).get("rows") or {}
+            rows = {**old, **{t: r for t, r in rows.items() if not r["fetch_failed"] or t not in old}}
+        triggered = sorted(t for t, r in rows.items()
+                           if r.get("verdict") == "TRIGGER")
+        unknown = sorted(t for t, r in rows.items() if r.get("fetch_failed"))
         prev = set((p.news_watch or {}).get("triggered") or [])
         p.news_watch = {
             "ts": _dt.utcnow().isoformat(),

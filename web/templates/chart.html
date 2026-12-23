@@ -116,6 +116,38 @@
 </div>
 {% endif %}
 
+<section class="bg-white border border-line mb-6" data-company-news aria-labelledby="company-news-title">
+  <h2 id="company-news-title" class="px-4 lg:px-6 py-3 border-b border-line text-sm font-semibold">News and filings</h2>
+  <div id="company-news" data-news-from="/chart/{{ ticker | urlencode }}/news" aria-live="polite"><p class="px-4 lg:px-6 py-3 text-xs text-ink-soft">Asking NSE and Google News… <a class="underline" href="/chart/{{ ticker | urlencode }}/news">open it alone</a></p></div>
+  <form id="revalue" action="/chart/{{ ticker | urlencode }}/revalue" method="get" class="px-4 lg:px-6 py-3 border-t border-line text-xs text-ink-soft" data-revalue-form>
+    <div class="font-semibold text-ink mb-1">Re-value with your own change</div>
+    <div class="flex flex-wrap items-end gap-3">
+      <label>Sales change, %<input name="sales_pct" type="number" step="any" min="-90" max="300" inputmode="decimal" class="block w-24 border-b border-line py-1 tabular-nums bg-transparent"></label>
+      <label>Margin change, points<input name="margin_pp" type="number" step="any" min="-50" max="50" inputmode="decimal" class="block w-24 border-b border-line py-1 tabular-nums bg-transparent"></label>
+      <button type="submit" class="min-h-11 px-3 border border-ink text-ink font-semibold">Re-value</button>
+    </div>
+    <div id="revalue-answer" class="mt-2" aria-live="polite"></div>
+  </form>
+  <script>
+    (function () {
+      function put(box, url, sorry) {
+        return fetch(url, {credentials: 'same-origin', cache: 'no-store'}).then(function (r) {
+          if (!r.ok || r.redirected) { throw new Error(r.status); }
+          return r.text();
+        }).then(function (t) { box.innerHTML = t; }).catch(function () { box.textContent = sorry; });
+      }
+      var news = document.getElementById('company-news'), form = document.getElementById('revalue'), answer = document.getElementById('revalue-answer');
+      put(news, news.dataset.newsFrom, 'The app did not answer. Reload the page to ask again.');
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var button = form.querySelector('button');
+        button.disabled = true; answer.textContent = 'Valuing…';
+        put(answer, form.action + '?' + new URLSearchParams(new FormData(form)), 'The app did not answer. Try again.').then(function () { button.disabled = false; });
+      });
+    })();
+  </script>
+</section>
+
 {% if svg %}
 <div class="bg-white border border-line mb-6">
   {% if levels %}

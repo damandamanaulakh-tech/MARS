@@ -301,6 +301,28 @@
   </div>
 </div>
 
+{% if filings %}
+<div class="bg-white border border-line mb-6" data-scan-filings>
+  <div class="px-4 lg:px-6 py-3 border-b border-line"><h2 class="text-sm font-semibold">Told to the exchange since {{ filings.since }}</h2>
+    <p class="text-xs text-ink-faint">{{ filings.n }} notices from {{ filings.companies }} companies on the scan list, read {{ filings.at }}. For reading only: nothing is bought, sold or scored on them.</p></div>
+  {% if filings.orders %}
+  <div class="overflow-x-auto"><table class="w-full text-sm" data-scan-orders>
+    <thead class="text-xs text-ink-faint"><tr class="border-b border-line"><th class="text-left px-4 lg:px-6 py-2">New order</th><th class="text-right px-2 py-2">Value</th><th class="text-right px-2 py-2">Of last year's sales</th><th class="text-left px-4 py-2">Told</th></tr></thead>
+    <tbody>{% for r in filings.orders %}<tr class="border-b border-line/60 last:border-0 align-top">
+      <td class="px-4 lg:px-6 py-2"><a class="font-semibold hover:underline" href="/chart/{{ r.symbol | urlencode }}.NS">{{ r.symbol }}</a><div class="text-xs text-ink-soft">{{ r.text }}</div></td>
+      <td class="px-2 py-2 text-right tabular-nums whitespace-nowrap">{% if r.crore %}₹{{ r.crore | inr(2) }} Cr{% else %}<span class="text-ink-faint">not told</span>{% endif %}</td>
+      <td class="px-2 py-2 text-right tabular-nums whitespace-nowrap">{% if r.share is defined and r.share is not none %}<b>{{ r.share }}%</b>{% else %}<span class="text-ink-faint">—</span>{% endif %}</td>
+      <td class="px-4 py-2 text-xs whitespace-nowrap">{{ r.at }}{% if r.url %}<br><a class="underline" href="{{ r.url }}" target="_blank" rel="noopener noreferrer">document</a>{% endif %}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <p class="px-4 lg:px-6 py-2 text-[11px] text-ink-faint border-t border-line">The value is read by the app from NSE's own summary of the filing; the document decides. A dash = last year's sales are not stored.</p>
+  {% else %}<p class="px-4 lg:px-6 py-3 text-sm text-ink-soft">No new order told by a company on the scan list.</p>{% endif %}
+  {% if filings.rest %}
+  <details class="border-t border-line text-xs"><summary class="px-4 lg:px-6 py-3 cursor-pointer min-h-11">Everything else: {% for k, n in filings.kinds %}{{ k }} {{ n }}{% if not loop.last %} · {% endif %}{% endfor %}</summary>
+    <div class="px-4 lg:px-6 pb-3 space-y-1 text-ink-soft">{% for r in filings.rest %}<div><span class="font-mono text-[10px]">{{ r.at }}</span> <a class="font-semibold text-ink hover:underline" href="/chart/{{ r.symbol | urlencode }}.NS">{{ r.symbol }}</a> · {{ r.kind }}: {{ r.text }}{% if r.url %} <a class="underline" href="{{ r.url }}" target="_blank" rel="noopener noreferrer">document</a>{% endif %}</div>{% endfor %}</div>
+  </details>{% endif %}
+</div>
+{% endif %}
+
 {% if universe_batch %}
 <div class="bg-white border border-line mb-6"><!-- universe_batch_marker -->
   <div class="px-4 lg:px-6 py-3 border-b border-line flex flex-wrap items-center justify-between gap-2">

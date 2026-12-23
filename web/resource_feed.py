@@ -161,7 +161,7 @@ def resource_view(now: datetime | None = None) -> dict:
                     "as_of": nse_asof, "reason": f"{len(fresh_nse & expected_nse)} of {len(expected_nse)} expected sector/index P/E readings within {NSE_STALE_DAYS} days; P/B availability varies by sector.",
                     "remedy": "Official NSE allIndices refresh; a failed or missing sector stays unavailable."})
     ist = now.astimezone(timezone(timedelta(hours=5, minutes=30)))
-    sources += [intraday_store.source_row(ist), _fpi_sector_row(ist)]
+    sources += [intraday_store.source_row(ist), _fpi_sector_row(ist), *_news_job_rows(ist)]
     for item in sources:
         if item["kind"] != "Market data":
             continue
@@ -277,6 +277,28 @@ def _fpi_sector_row(ist: datetime) -> dict:
             "remedy": "Asked for on weekday evenings at 19:55 IST until the newest table is there."}
 
 
+def _news_job_rows(ist: datetime) -> list:
+    """Rows D40, D41: the filings and market headlines the app reads on weekdays (web/news_jobs.py)."""
+    from trading import company_filings, world_news
+    from . import news_jobs
+    out, day = [], ist.date() if (ist.hour, ist.minute) >= (9, 0) else ist.date() - timedelta(days=1)
+    while day.weekday() > 4:
+        day -= timedelta(days=1)
+    for key, name, url, what in (
+            (news_jobs.FILINGS, "Company filings of the scan list", company_filings.URL, lambda d: f"{len(d['rows'])} notices since {d.get('since') or d['day']}."),
+            (news_jobs.WORLD, "World and market headlines", "https://news.google.com/", lambda d: f"{sum(map(len, d['rows'].values()))} headlines on {len(d['rows'])} of {len(world_news.TOPICS)} subjects.")):
+        try:
+            doc = (db.load_nse_days(key, 1, strict=True) or [{}])[0]
+        except Exception:                                   # noqa: BLE001
+            doc = None
+        out.append({"key": key, "name": name, "url": url, "kind": "News",
+                    "status": "UNKNOWN" if doc is None else "DATA_NEEDED" if not doc else "STALE" if doc["day"] < day.isoformat() else "STORED",
+                    "as_of": (doc or {}).get("day") or "", "last_attempt": "", "last_success": (doc or {}).get("at") or "", "error": "",
+                    "reason": "The database could not be read just now." if doc is None else what(doc) if doc else "Nothing stored yet.",
+                    "remedy": "Read on weekdays at 08:24, 12:14, 17:34 and 21:34 IST."})
+    return out
+
+
 def _daily_price_rows(now: datetime) -> list:
     """Row D27: who has yesterday's price and who has not - the morning top-up
     of the traded names, and NSE's evening file for the other listed stocks.
@@ -370,6 +392,7 @@ USED_BY = {
     "nse_cash": "Score: the money-flow part of every segment except Momentum; the Den and the Engine page",
     "nse_oi": "Register, two triggers and the stock card; the score only if you switch it on",
     "intraday_bars": "Nothing yet: kept for a later Intraday test", "fpi_sector": "Scan, sector moves: display only",
+    "filings": "Scan, new orders; the stock card when NSE does not answer: display only", "world_news": "The Den, valuation context: display only",
     "nse_shorts": "Stock card: display only", "nse_trades": "The Register: display only",
 }
 

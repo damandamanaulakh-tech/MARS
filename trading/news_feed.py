@@ -62,7 +62,8 @@ NOISE_PATTERNS = (
     r"\bmoving averages?\b", r"technical (?:analysis|levels) today",
     r"^\w+ share price$", r"stock price nse/bse", r"\bwhich (?:stock|share)\b",
 )
-MAX_HEADLINES = 12         # kept per stock, newest first
+MAX_HEADLINES = 12         # judged and kept with the book per stock, newest first
+CARD_HEADLINES = 30        # shown on the stock card (row D6), never kept with the book
 FETCH_TIMEOUT = 20
 
 # --------------------------------------------------------------------------
@@ -128,6 +129,16 @@ EVENT_RULES: list[tuple[str, str, float, tuple[str, ...]]] = [
     ("expansion", OPP, 1.5,
      (r"\bcapacity expansion", r"\bnew plant", r"\bacquires?\b", r"\bacquisition\b",
       r"\bjoint venture", r"\bfundrais", r"\bqip\b", r"\bboard approves")),
+    # Rows D6, D41 (owner 2 Dec 2026): bids, launches, and visits or meetings of the
+    # people who run the company. A meeting is named and counts nothing.
+    ("lowest_bidder", OPP, 1.5,
+     (r"\bl-?1 (?:bidder|position|status)", r"\blowest bidder", r"\bemerge[sd]? (?:as )?(?:the )?(?:l-?1\b|lowest)")),
+    ("launch", OPP, 0.5,
+     (r"\blaunch(?:es|ed|ing)?\b[^.;]{0,45}\b(?:products?|models?|range|variants?|platform|services?|brand|drug|suv|car|scooter|motorcycle|"
+      r"smartphone|app|store|hotel|resort|project|solution|offering|plan)\b", r"\bproduct launch", r"\bunveils?\b", r"\brolls? out\b")),
+    ("management_meeting", OPP, 0.0,
+     (r"\b(?:investors?|analysts?)(?:[ /&]+(?:and )?(?:investors?|analysts?))? (?:meet|day|visit)", r"\b(?:plant|site|factory) visit",
+      r"\b(?:chairman|promoter|md|ceo|management|founder)\b[^.;]{0,30}\b(?:meets?|visits?)\b")),
     ("block_deal", OPP, 1.0,
      (r"\bblock deal", r"\bbulk deal", r"\bstake (?:buy|purchase)")),
 ]
@@ -179,12 +190,13 @@ class NewsReading:
             "opp_score": round(self.opp_score, 2),
             "tags": list(self.tags), "sentiment": round(self.sentiment, 3),
             "why": self.why, "fetch_failed": self.fetch_failed,
-            "headlines": [
-                {"title": h.title, "published": h.published,
-                 "source": h.source, "tags": list(h.tags), "side": h.side,
-                 "sentiment": h.sentiment, "url": safe_url(h.url)}
-                for h in self.headlines],
+            "headlines": [headline_row(h) for h in self.headlines],
         }
+
+
+def headline_row(h: Headline) -> dict:
+    return {"title": h.title, "published": h.published, "source": h.source, "tags": list(h.tags), "side": h.side,
+            "sentiment": h.sentiment, "url": safe_url(h.url)}
 
 
 # --------------------------------------------------------------------------
@@ -375,7 +387,8 @@ def _parse_rss(xml: str) -> list[Headline]:
     return out
 
 
-def fetch_headlines(ticker: str, days: int = LOOKBACK_DAYS) -> Optional[list[Headline]]:
+def fetch_headlines(ticker: str, days: int = LOOKBACK_DAYS, limit: int = MAX_HEADLINES,
+                    attempts: int = 3, timeout: float = FETCH_TIMEOUT) -> Optional[list[Headline]]:
     """Google News RSS for one stock. None = the fetch itself failed.
 
     None and [] mean different things and must not be conflated: None is "we
@@ -385,21 +398,30 @@ def fetch_headlines(ticker: str, days: int = LOOKBACK_DAYS) -> Optional[list[Hea
     url = (f"https://news.google.com/rss/search?q={q}"
            "&hl=en-IN&gl=IN&ceid=IN:en")
     xml = None
-    for attempt in range(3):            # Google News 503s intermittently
+    for attempt in range(attempts):     # Google News 503s intermittently
         try:
             req = urllib.request.Request(url, headers={"User-Agent": UA})
-            with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 xml = resp.read().decode("utf-8", "replace")
             break
         except Exception as e:                              # noqa: BLE001
             last = e
-            time.sleep(1.0 * (attempt + 1))
+            if attempt + 1 < attempts:
+                time.sleep(1.0 * (attempt + 1))
     if xml is None:
         log.warning("news: fetch failed for %s: %s", ticker, last)
         return None
-    items = [h for h in _parse_rss(xml) if mentions_company(h.title, ticker)]
-    # newest first, bounded
-    return items[:MAX_HEADLINES]
+    # Google answers by its own relevance: newest first is made here (row D6).
+    items = sorted((h for h in _parse_rss(xml) if mentions_company(h.title, ticker)), key=_published_at, reverse=True)
+    return items[:limit]
+
+
+def _published_at(h: Headline) -> datetime:
+    """The headline's own time (GMT); an unreadable one sorts last."""
+    try:
+        return datetime.strptime(h.published, "%a, %d %b %Y %H:%M:%S")
+    except ValueError:
+        return datetime.min
 
 
 def read_stock(ticker: str, asof: str = "") -> NewsReading:

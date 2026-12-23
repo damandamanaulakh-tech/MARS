@@ -1429,7 +1429,8 @@ _ALL = _AllNames()
 def row_for(ticker: str, cfg, p, *, show_terms: bool = False,
             overrides: Optional[dict] = None,
             closes: Any = _UNSET, price_source: str = "",
-            owner_inputs: Any = _UNSET, tested_rule: bool = False) -> dict:
+            owner_inputs: Any = _UNSET, tested_rule: bool = False,
+            typed_change: Optional[dict] = None) -> dict:
     """One chain record. `closes` handed in (a series, or None = the store
     and the repo zip both lack the name) is used as is; not handed in, it
     is read here. `price_source` ("store" / "repo copy") is printed beside
@@ -1444,7 +1445,8 @@ def row_for(ticker: str, cfg, p, *, show_terms: bool = False,
     date typed in the inputs table or pushed to §11 cannot move it) and the
     rupee row E101 is live for IT-services routes (pipeline e101_it_rupee).
     The row carries `tested_rule: True`. False (default) = the §12 display
-    row with every batch-3 definition, unchanged."""
+    row with every batch-3 definition, unchanged. `typed_change` (row D41) =
+    the stock card's {sales_pct, margin_pp}: this one answer only."""
     from trading.valuation import pipeline
     if closes is _UNSET:
         closes = _closes(ticker)
@@ -1488,6 +1490,8 @@ def row_for(ticker: str, cfg, p, *, show_terms: bool = False,
             raise RuntimeError("pipeline.evaluate does not accept e101_it_rupee — the "
                                "exit record cannot be valued by the tested rule")
         extra["e101_it_rupee"] = True
+    elif typed_change:
+        extra["typed_change"] = typed_change
     kwargs.update({k: v for k, v in extra.items() if k in accepted})
     rec = pipeline.evaluate(ticker, **kwargs)
     if tested_rule:

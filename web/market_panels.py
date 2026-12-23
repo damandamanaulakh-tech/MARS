@@ -407,6 +407,23 @@ def fpi_sector_panel() -> dict:
                            key=lambda r: -r["net"])}
 
 
+def filings_panel() -> dict:
+    """Row D41: what scan-list companies told the exchange since yesterday; new orders first, the biggest share of sales on top. {} without any."""
+    from collections import Counter
+
+    from trading.company_filings import ORDER
+
+    from . import clock, news_jobs
+    doc = news_jobs.latest(news_jobs.FILINGS)
+    rows = (doc or {}).get("rows") or []
+    if not rows:
+        return {}
+    orders = sorted((r for r in rows if r["kind"] == ORDER), key=lambda r: (r.get("share") or 0, r.get("crore") or 0), reverse=True)
+    rest = [r for r in rows if r["kind"] != ORDER]
+    return {"since": doc.get("since") or doc["day"], "at": clock.to_ist(doc.get("at"), "%d %b %H:%M"), "n": len(rows),
+            "companies": len({r["symbol"] for r in rows}), "orders": orders, "rest": rest, "kinds": Counter(r["kind"] for r in rest).most_common(6)}
+
+
 def coverage_panel() -> dict:
     """Sector-by-sector: how much of the tradeable universe the app actually
     READ today. Owner ask 2026-09-10, their words: "what i felt system is not
