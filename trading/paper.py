@@ -251,6 +251,14 @@ class ClosedTrade:
         return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
 
 
+def net_return_pct(t) -> float:
+    """Profit after charges as a percent of the money paid for the shares (row A17: the
+    figure called 'Net %' was the price change, so a trade that lost money after charges
+    could show a plus)."""
+    paid = t.qty * t.entry_price
+    return t.net_pnl / paid * 100 if paid else 0.0
+
+
 @dataclass
 class Portfolio:
     cfg: Config

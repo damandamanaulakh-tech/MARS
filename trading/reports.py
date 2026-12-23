@@ -63,7 +63,9 @@ def write_trades_csv(portfolio: Portfolio, archived=()) -> str:
     """All closed trades, oldest first. `archived` = trades already moved
     out of the book to the Mongo `trades` archive (audit M-10), as
     ClosedTrade.to_dict() rows; they come first, then the book's own."""
-    from .paper import ClosedTrade
+    from .category_budget import LABELS
+    from .measured_kelly import trade_category
+    from .paper import ClosedTrade, net_return_pct
     older = []
     for d in archived or ():
         try:
@@ -81,21 +83,26 @@ def write_trades_csv(portfolio: Portfolio, archived=()) -> str:
             # row S6: the reason a trade was sold under, when it was later
             # restated for a split/bonus (reason = CORPORATE_ACTION_RESTATED)
             "reason_before",
+            # rows A17 / B1: net_pct is the profit after charges; the price
+            # change it used to be; which segment bought it ('' = not on record)
+            "price_change_pct", "segment",
         ])
         for t in older + list(portfolio.trades):
-            net_pct = (t.exit_price / t.entry_price - 1) * 100 if t.entry_price else 0
+            moved = (t.exit_price / t.entry_price - 1) * 100 if t.entry_price else 0
             hold = (t.exit_date.date() - t.entry_date.date()).days
+            segment = trade_category(t)
             w.writerow([
                 t.ticker, t.qty,
                 t.entry_date.isoformat(), t.exit_date.isoformat(),
                 f"{t.entry_price:.2f}", f"{t.exit_price:.2f}",
                 f"{t.gross_pnl:.2f}", f"{t.costs:.2f}",
-                f"{t.net_pnl:.2f}", f"{net_pct:.2f}",
+                f"{t.net_pnl:.2f}", f"{net_return_pct(t):.2f}",
                 hold, t.reason, t.sector,
                 f"{t.entry_score:.2f}", t.reasoning,
                 getattr(t, "entry_notes", "") or "",
                 ",".join(getattr(t, "tags", []) or []),
                 getattr(t, "reason_before", "") or "",
+                f"{moved:.2f}", segment if segment in LABELS else "",
             ])
     return path
 

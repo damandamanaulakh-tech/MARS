@@ -501,6 +501,7 @@ def losing_intraday(trades: Iterable, removed: dict | None = None) -> dict:
     removal of that half has run (`removed`, stored with the removal policy),
     what remains is listed without a new "worst half" mark, so the page never
     points at a second half to remove."""
+    from trading.paper import net_return_pct
     all_intraday, losers = _intraday_split(trades)
     half = 0 if removed else (len(losers) + 1) // 2   # the worst half, rounded up
     rows = []
@@ -515,7 +516,7 @@ def losing_intraday(trades: Iterable, removed: dict | None = None) -> dict:
             "exit_time": t_ist.strftime("%Y-%m-%d %H:%M") if t_ist else "",
             "entry_price": entry, "exit_price": exit_,
             "net_pnl": float(t.net_pnl),
-            "net_pct": ((exit_ / entry - 1) * 100) if entry and exit_ is not None else None,
+            "net_pct": net_return_pct(t) if entry and t.qty else None,          # after charges (row A17)
             "reason": t.reason, "verdict": chk["verdict"], "why": chk["why"],
         })
     total_loss = sum(r["net_pnl"] for r in rows)

@@ -631,6 +631,7 @@ def trades_view(request: Request):
     # live book's own (the owner asked for the old record out of the way,
     # not out of existence).
     from .. import db
+    from trading.paper import net_return_pct
     show_archive = request.query_params.get("archive") == "1"
     pre_mars_count = max(0, db.count_pre_mars("trades"))
     archived_rows: list = []
@@ -646,7 +647,7 @@ def trades_view(request: Request):
                 continue
     rows = []
     for t in archived_rows + retained_trades:
-        net_pct = (t.exit_price / t.entry_price - 1) * 100 if t.entry_price else 0
+        moved = (t.exit_price / t.entry_price - 1) * 100 if t.entry_price else 0
         hold = (t.exit_date.date() - t.entry_date.date()).days
         capital_used = t.qty * t.entry_price            # F9: rupees deployed
         pct_of_capital = capital_used / starting_capital * 100
@@ -661,7 +662,7 @@ def trades_view(request: Request):
             "capital_used": capital_used,
             "pct_of_capital": pct_of_capital,
             "net_pnl": t.net_pnl,
-            "net_pct": net_pct,
+            "net_pct": net_return_pct(t), "moved": moved,
             "reason": t.reason,
             "reason_before": getattr(t, "reason_before", "") or "",
             "sector": t.sector,
@@ -1586,6 +1587,18 @@ def add_manual_position(
     except ModeBusy:
         return RedirectResponse("/positions?error=add_busy", status_code=303)
     return RedirectResponse("/positions", status_code=303)
+
+
+@router.get("/trades/report", response_class=HTMLResponse)
+def trade_report_view(request: Request):
+    """Shipment set 2, part 1: the trade report card. Owner only; reads, never writes."""
+    from .. import trade_report
+    user = auth.current_user(request)
+    if not user or user.get("role") != "owner":
+        return RedirectResponse("/login", status_code=303)
+    return templates.TemplateResponse(request, "trade_report.html", {
+        "user": user, "active": "trades", "r": trade_report.view(), "few": trade_report.FEW, "few_days": trade_report.FEW_DAYS,
+        "intraday_removed": _intraday_removed(state.portfolio())})
 
 
 @router.get("/trades/cost-comparison")

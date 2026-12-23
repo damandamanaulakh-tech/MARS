@@ -6914,5 +6914,33 @@
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": "A20, A21"
+  },
+  {
+    "id": "NEW-45",
+    "priority": "P3",
+    "area": "Reports",
+    "finding": "No screen compared the segments on their real trades after charges, their falls, or what prices did after a buy and a sale; 'Net %' was the price change before charges; the Trades file did not name the segment.",
+    "impact": "The owner could not see which segment earns, how deep it falls, or whether stops and targets sit where prices go.",
+    "source_severity": "LOW",
+    "source_status": "Owner request 24 Dec 2026 (rows B1 P1 P2 P3 P6 A2 A3 A6 A17 U16)",
+    "updated_state": "LOCAL_TESTED",
+    "review_note": "",
+    "draft_state": "BUILT",
+    "proposed_fix": "A trade report card under Closed Trades; Net % after charges everywhere; a segment column in the Trades file.",
+    "effort": "M",
+    "source_evidence": "docs/repairs/releases/2026-12-24-trade-report-card.md",
+    "source_origin": "MARS Upgrade Table, Shipment set 2, part 1",
+    "owner_decision": "24 Dec 2026: make a fresh set of shipment with all formula addition where the table says not in MARS.",
+    "owner_note": "",
+    "current_evidence": "docs/repairs/releases/2026-12-24-trade-report-card.md",
+    "related_id": "",
+    "acceptance": "The owner opens Closed Trades > Trade report card and sees each segment's line; the downloaded Trades file has a segment column.",
+    "workflow": "IN_PROGRESS",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "web/tests/test_trade_report_2026_12_24.py (32), trading/tests/test_formula_batch_2026_12_24.py (10). Full suite pending.",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": "B1, P1, P2, P3, P6, A2, A3, A6, A17, U16"
   }
 ]

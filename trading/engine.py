@@ -5345,7 +5345,8 @@ class TradingEngine:
             "entry_price": round(pos.entry_price, 2),
             "exit_price": round(exit_price, 2),
             "net_pnl": round(net_pnl, 2),
-            "net_pct": round((exit_price / pos.entry_price - 1) * 100, 2) if pos.entry_price else 0,
+            "net_pct": round(net_pnl / (pos.entry_price * pos.qty) * 100, 2) if pos.entry_price and pos.qty else 0,    # after charges (row A17)
+            "price_change_pct": round((exit_price / pos.entry_price - 1) * 100, 2) if pos.entry_price else 0,
             "hold_days": hold_days,
             "exit_reason": reason,
             "intraday_close": close_evidence,
