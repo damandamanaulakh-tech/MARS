@@ -6774,5 +6774,33 @@
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""
+  },
+  {
+    "id": "NEW-41",
+    "priority": "P2",
+    "area": "Data",
+    "finding": "Company figures are stored without currency, source or fetch day and a changed value overwrites the old one; ownership covers 193 companies to June 2026 and is read in file order; ratings, free float and results dates were fetched once in August; every company's results are assumed told 45 days after the period.",
+    "impact": "None on buys, sells, stops, scores or targets: the tested valuation rule reads neither the new holdings nor a publication date.",
+    "source_severity": "MEDIUM",
+    "source_status": "Upgrade table rows D17, D21, D30, D33 (approved)",
+    "updated_state": "LOCAL_TESTED",
+    "review_note": "",
+    "draft_state": "BUILT",
+    "proposed_fix": "Keep currency, source, fetch day and earlier values with each figure; read new shareholding filings, pledges, results days and ratings every evening; use the day NSE first got the results on the Den.",
+    "effort": "M",
+    "source_evidence": "docs/repairs/releases/2026-12-23-company-facts.md",
+    "source_origin": "MARS Upgrade Table rows D17, D21, D30, D33",
+    "owner_decision": "Rows D17, D21, D30, D33 approved; 23 Dec 2026: Keep shipping the pending approved.",
+    "owner_note": "",
+    "current_evidence": "docs/repairs/releases/2026-12-23-company-facts.md",
+    "related_id": "",
+    "acceptance": "After the first evening run /resources shows companies with the quarter to 30 Sep 2026; a stock's page shows its owners, the pledge and where its figures come from; valuation records are unchanged by it.",
+    "workflow": "IN_PROGRESS",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "web/tests/test_company_facts_2026_12_23.py (29). Mutation check, independent review and full suite pending.",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": ""
   }
 ]

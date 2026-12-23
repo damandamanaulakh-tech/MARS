@@ -1534,7 +1534,7 @@ def save_fundamentals_rows(rows: list) -> int:
     each = ~55,700 separate round trips to the cluster, with the weekly
     universe rebuild and the OHLCV pull queued behind it. It now mirrors
     save_macro_rows in this same file — unordered bulk_write of
-    ReplaceOne(upsert) in chunks of 500, 112 round trips for the same rows —
+    UpdateOne(upsert) in chunks of 500, 112 round trips for the same rows —
     and, like that helper, returns only what the store ACKNOWLEDGED, so the
     journal can no longer report refused writes as stored.
     """
