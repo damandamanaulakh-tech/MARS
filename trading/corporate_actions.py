@@ -241,7 +241,7 @@ def dividends_for_many(symbols) -> dict:
     for r in store_rows(syms):
         if isinstance(r, dict):
             stored.setdefault(str(r.get("symbol") or "").strip().upper(), []).append(r)
-    return {sym: [d for d in parse_dividends(window_rows(sym) + stored.get(sym, []) + remembered_rows(sym))
+    return {sym: [d for d in parse_dividends(rows_in_force(sym, stored.get(sym, []) + remembered_rows(sym)))
                   if d["symbol"] == sym] for sym in syms}
 
 
@@ -434,11 +434,10 @@ def fetch_nse_actions(symbol: str, get: Optional[Callable] = None,
         return None
     if not isinstance(data, list):
         return None
-    out = []
-    for row in data:
-        if isinstance(row, dict):
-            out.append({**row, "source": "nse_api"})
-    return out
+    # one stamp for the whole answer: rows_in_force reads it to know which
+    # answer is the newest (it is stored with the row)
+    at = datetime.now(timezone.utc).isoformat()
+    return [{**row, "source": "nse_api", "read_at": at} for row in data if isinstance(row, dict)]
 
 
 # ---------------------------------------------------------------------------
@@ -496,23 +495,55 @@ def clear_window() -> None:
     _WINDOW = {}
 
 
+def window_in_use(today: Optional[date] = None) -> bool:
+    """Is a list held that is not over a week old?"""
+    if not _WINDOW:
+        return False
+    today = today or _ist_date(datetime.now(timezone.utc))
+    try:
+        return (today - date.fromisoformat(str(_WINDOW["day"]))).days <= WINDOW_MAX_AGE_DAYS
+    except (KeyError, ValueError):
+        return False
+
+
 def window_info() -> dict:
     """What is held, without the rows (the health page prints it)."""
-    return {k: _WINDOW.get(k) for k in ("day", "at", "from", "to")} | {"rows": len(_WINDOW.get("rows") or [])}
+    return {k: _WINDOW.get(k) for k in ("day", "at", "from", "to")} | {
+        "rows": len(_WINDOW.get("rows") or []), "in_use": window_in_use()}
 
 
 def window_rows(symbol: str, today: Optional[date] = None) -> list:
     """The held list's rows for one symbol; [] when it is over a week old."""
-    if not _WINDOW:
-        return []
-    today = today or _ist_date(datetime.now(timezone.utc))
-    try:
-        age = (today - date.fromisoformat(str(_WINDOW["day"]))).days
-    except (KeyError, ValueError):
-        return []
-    if age > WINDOW_MAX_AGE_DAYS:
-        return []
-    return list(_WINDOW["by_symbol"].get(bare(symbol), []))
+    return list(_WINDOW["by_symbol"].get(bare(symbol), [])) if window_in_use(today) else []
+
+
+def rows_in_force(symbol: str, rows) -> list:
+    """Row S7 review: of everything NSE has said about one stock, what it says
+    NOW. `rows` are the stock's own answers (store and this process); the held
+    market list is added here.
+
+    The NEWEST answer that names the stock speaks alone for the ex-dates it
+    covers - the list for its from-to range, the stock's own answer from its
+    oldest row on (NSE gives the last 20) - so a date it has moved, a ratio it
+    has corrected or a row it has worded differently is not read a second time
+    from an older answer. An answer that does not name the stock at all (an
+    empty one, or a list without it) overrules nothing. Rows stored before the
+    stamp existed count as the oldest."""
+    sym = bare(symbol)
+    day = lambda r: iso_date(r.get("exDate") or r.get("ex_date")) or ""     # noqa: E731
+    rows = [r for r in rows or [] if isinstance(r, dict)]
+    win, speaks = window_rows(sym), []                                    # [(read at, first, last)]
+    win_at = str(_WINDOW.get("at") or "") if win else ""
+    if win:
+        speaks.append((win_at, str(_WINDOW.get("from")), str(_WINDOW.get("to"))))
+    newest = max((str(r.get("read_at") or "") for r in rows), default="")
+    covered = [day(r) for r in rows if newest and str(r.get("read_at") or "") == newest and day(r)]
+    if covered:
+        speaks.append((newest, min(covered), "9999"))
+
+    def kept(r, at):
+        return not any(a > at and first <= day(r) <= last for a, first, last in speaks)
+    return [r for r in win if kept(r, win_at)] + [r for r in rows if kept(r, str(r.get("read_at") or ""))]
 
 
 def bare(ticker: str) -> str:
@@ -544,12 +575,12 @@ def clear_remembered() -> None:
 
 
 def actions_for(symbol: str, extra_rows=None) -> list:
-    """Every parsed split/consolidation/bonus/rights row known for the
-    symbol: the store (daily NSE fetch) + this process's own fetch + the
-    committed file (+ rows the caller fetched itself), merged and deduped."""
+    """Every parsed split/consolidation/bonus/rights row in force for the
+    symbol: NSE's newest answer (the market list, the store, this process's
+    own fetch, rows the caller fetched itself) + the committed file."""
     sym = bare(symbol)
-    raw = (window_rows(sym) + list(store_rows([sym])) + remembered_rows(sym)
-           + committed_rows(sym) + list(extra_rows or []))
+    raw = rows_in_force(sym, list(store_rows([sym])) + remembered_rows(sym)
+                        + list(extra_rows or [])) + committed_rows(sym)
     return [c for c in parse_rows(raw) if c["symbol"] == sym]
 
 
@@ -566,10 +597,7 @@ def actions_for_many(symbols) -> dict:
             stored.setdefault(str(r.get("symbol") or "").strip().upper(), []).append(r)
     out = {}
     for sym in syms:
-        # the day's market list first: of two rows of one kind on one ex-date
-        # the first is used, and a ratio NSE has corrected stays in the store
-        # beside its old row
-        raw = window_rows(sym) + stored.get(sym, []) + remembered_rows(sym) + committed_rows(sym)
+        raw = rows_in_force(sym, stored.get(sym, []) + remembered_rows(sym)) + committed_rows(sym)
         out[sym] = [c for c in parse_rows(raw) if c["symbol"] == sym]
     return out
 

@@ -1323,8 +1323,10 @@ def ca_rows_for(symbol: str) -> list:
     from trading import corporate_actions as tca
     sym = tca.bare(symbol)
     live = _nse_rows(sym)
-    return (list(tca.store_rows([sym])) + tca.remembered_rows(sym)
-            + tca.committed_rows(sym) + list(live or []))
+    # row S7: the same reader as the adjuster (NSE's newest answer), so the two
+    # cannot propose different ratios for one split
+    return tca.rows_in_force(sym, list(tca.store_rows([sym])) + tca.remembered_rows(sym)
+                             + list(live or [])) + tca.committed_rows(sym)
 
 
 # NSE's own API is a courtesy from a cloud box: after this many failures in a

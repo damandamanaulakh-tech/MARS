@@ -3,9 +3,12 @@ while NSE is silent, and that a split it announces reaches a holding whose own
 ask failed - before the stop is checked."""
 from __future__ import annotations
 
+import threading
+import time
 from datetime import date, datetime, timedelta
 
 import pytest
+from freezegun import freeze_time
 
 from trading import corporate_actions as tca
 from web import db, health_stats, scheduler, state
@@ -105,7 +108,7 @@ def test_yesterdays_list_is_used_and_named_while_nse_is_silent(held, nse):
 def test_nothing_is_said_when_every_holding_answered_on_its_own(held, nse):
     p, _ = held
     n0 = len(p.decision_journal)
-    nse["window"], nse["name"] = None, []
+    nse["window"], nse["name"] = None, [_row(subject="Dividend - Rs 5 Per Share")]
     scheduler.apply_corporate_actions_job("09:20", today=TODAY)
     assert not _mine(p, n0, "CORPORATE_ACTIONS_NOT_READ_TODAY")
     p.positions["NEW.NS"] = _pos(ticker="NEW.NS")                   # bought since: nobody asked about it
@@ -118,7 +121,9 @@ def test_nothing_is_said_when_every_holding_answered_on_its_own(held, nse):
 def test_an_ask_under_way_is_not_waited_for(nse):
     assert scheduler._CA_WINDOW_LOCK.acquire(blocking=False)
     try:
-        assert scheduler._ca_window_ask("session") is False and nse["asked"] == []
+        t0 = time.monotonic()
+        assert scheduler._ca_window_ask("resume") is False and nse["asked"] == []
+        assert time.monotonic() - t0 < 0.5
     finally:
         scheduler._CA_WINDOW_LOCK.release()
     assert scheduler._ca_window_ask("session") is True
@@ -214,9 +219,110 @@ def test_the_health_page_says_when_the_list_was_read_and_names_no_stock(nse, mon
     from web.main import app
     monkeypatch.setattr(health_stats, "snapshot", lambda: {})
     body = TestClient(app).get("/healthz").json()["corporate_actions"]
-    assert body == {"day": None, "at": None, "from": None, "to": None, "rows": 0, "read_today": False, "failed_since": None}
+    assert body == {"day": None, "at": None, "from": None, "to": None, "rows": 0, "in_use": False, "read_today": False, "failed_since": None}
     scheduler._ca_window_ask("08:50")
     resp = TestClient(app).get("/healthz")
     body = resp.json()["corporate_actions"]
     assert body["day"] == TODAY.isoformat() and body["rows"] == 1 and body["read_today"] is True
     assert "BLSE" not in str(body)
+
+
+# ---- review of 23 Dec
+
+def test_an_exit_check_waits_for_an_ask_already_under_way(held, nse, monkeypatch):
+    """Two jobs start in one second: the second must not check the stop while
+    the first is a second away from the answer."""
+    go, inside = threading.Event(), threading.Event()
+    real = tca._nse_get
+
+    def slow(url, timeout=None):
+        if "from_date=" in url:
+            inside.set(); go.wait(5)
+        return real(url, timeout)
+    monkeypatch.setattr(tca, "_nse_get", slow)
+    scheduler._CA_FETCH_DAY = scheduler._ist_today_iso()
+    first = threading.Thread(target=scheduler._ca_window_ask, args=("resume",)); first.start()
+    assert inside.wait(5)
+    threading.Timer(0.3, go.set).start()
+    p, _ = held; n0 = len(p.decision_journal)
+    scheduler.apply_corporate_actions_job("session", today=TODAY)
+    first.join(5)
+    assert nse["asked"] == ["window"] and not _mine(p, n0, "CORPORATE_ACTIONS_NOT_READ_TODAY")
+
+
+def test_a_slowly_sent_answer_cannot_hold_the_exit_check(nse, monkeypatch):
+    monkeypatch.setattr(scheduler, "CA_WINDOW_TIMEOUT_S", 0.2)
+    go = threading.Event()
+    t0 = time.monotonic()
+    assert scheduler._ca_window_ask("session", fetch=lambda day: go.wait(5) and _snap()) is False
+    assert time.monotonic() - t0 < 2
+    go.set()                                        # the answer lands later: it is still kept
+    next(t for t in threading.enumerate() if t.name == "ca-window").join(5)
+    assert scheduler.ca_window_today() is True and scheduler.ca_window_status()["failed_since"] is None
+
+
+def test_a_list_read_at_night_is_asked_again_before_the_open(nse):
+    """A restart at 02:20 used up the whole morning's asks."""
+    with freeze_time("2026-12-22 20:50:00"):                      # 02:20 IST, 23 Dec
+        assert tca.set_window(_snap(day=date(2026, 12, 23)))
+        assert scheduler._ca_window_ask("catchup") and nse["asked"] == []
+    with freeze_time("2026-12-23 02:29:00"):                      # 07:59
+        assert scheduler.ca_window_today()
+    with freeze_time("2026-12-23 03:20:00"):                      # 08:50
+        assert not scheduler.ca_window_today()
+        assert scheduler._ca_window_ask("08:50") and nse["asked"] == ["window"]
+        assert scheduler._ca_window_ask("pre-open") and nse["asked"] == ["window"]
+
+
+def test_the_rotations_own_exit_check_asks_first(held, nse, monkeypatch):
+    from types import SimpleNamespace
+    p, _ = held; order, eng, cfg = [], state.engine(), state.cfg()
+    monkeypatch.setattr("trading.calendars.is_market_open", lambda *a, **k: True)
+    monkeypatch.setattr("web.rotation_progress.checkpoint", lambda *a, **k: True)
+    monkeypatch.setattr(p, "rotation_report", {})
+    monkeypatch.setattr(scheduler, "_exit_pass_due", lambda cfg: True)
+    monkeypatch.setattr(scheduler, "_ca_window_ask", lambda where, **k: order.append(("ask", k.get("wait"))) or True)
+    monkeypatch.setattr(eng, "refresh", lambda *a, **k: order.append("exit check"))
+    monkeypatch.setattr(eng, "scan", lambda *a, **k: order.append("scan") or SimpleNamespace(opened=[], skipped=[]))
+    original = cfg.mode
+    try:
+        scheduler._run_category_rotation(eng, cfg, "09:20")
+    finally:
+        cfg.mode = original
+        cfg.apply_mode_preset()
+    assert order == [("ask", True), "exit check", "scan"] * len(scheduler._DAILY_MODE_ORDER)
+
+
+def test_a_list_that_is_too_old_is_not_called_used(held, nse):
+    p, _ = held; n0 = len(p.decision_journal)
+    assert tca.set_window(_snap(day=TODAY - timedelta(days=9)))
+    nse["window"] = nse["name"] = None
+    scheduler.apply_corporate_actions_job("09:20", today=TODAY)
+    why = _mine(p, n0, "CORPORATE_ACTIONS_NOT_READ_TODAY")[0]["why"]
+    assert "over a week old and is not used" in why and "is used." not in why
+    assert scheduler.ca_window_status()["in_use"] is False
+
+
+def test_one_refused_holding_is_enough_to_say_it(held, nse, monkeypatch):
+    p, _ = held; n0 = len(p.decision_journal)
+    p.positions["NEW.NS"] = _pos(ticker="NEW.NS")
+    real = tca._nse_get
+    nse["window"], nse["name"] = None, [_row(subject="Dividend - Rs 5 Per Share")]
+    monkeypatch.setattr(tca, "_nse_get", lambda url, timeout=None: None if "symbol=NEW" in url else real(url, timeout))
+    scheduler.apply_corporate_actions_job("09:20", today=TODAY)
+    assert len(_mine(p, n0, "CORPORATE_ACTIONS_NOT_READ_TODAY")) == 1
+
+
+def test_empty_answers_to_every_question_are_not_called_answered(held, nse):
+    p, _ = held; n0 = len(p.decision_journal)
+    nse["window"], nse["name"] = [], []
+    scheduler.apply_corporate_actions_job("09:20", today=TODAY)
+    assert len(_mine(p, n0, "CORPORATE_ACTIONS_NOT_READ_TODAY")) == 1
+
+
+def test_the_stored_list_is_picked_up_after_a_start_without_the_database(nse, monkeypatch):
+    stored = _snap(day=TODAY - timedelta(days=1))
+    monkeypatch.setattr(db, "load_ca_window", lambda: stored)
+    nse["window"] = None
+    assert scheduler._ca_window_ask("session") is False
+    assert tca.window_info()["day"] == (TODAY - timedelta(days=1)).isoformat() and tca.window_rows("BLSE")

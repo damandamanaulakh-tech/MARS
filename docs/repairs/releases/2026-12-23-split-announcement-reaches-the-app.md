@@ -22,16 +22,23 @@ a crash and sells: BLSE, 6 Oct 2026, was booked at about -49% on a real move of 
 - `corporate_actions.fetch_nse_actions` encodes the symbol.
 - **One list for the whole market.** NSE serves every equity's corporate actions between two dates in one call (5 KB,
   0.7 s on 23 Dec). The app asks for ex-dates from 14 days back to 30 days ahead: with the 08:50 job, again
-  every 5 minutes from 08:55 to 09:10 until it has been answered, then before each exit check until it has (one
-  call of at most 10 seconds, at most every 4 minutes), and once at 18:40 to refresh it for the night.
+  every 5 minutes from 08:55 to 09:10 until it has been answered, then before each exit check until it has -
+  the checks a rotation runs itself included - and once at 18:40 to refresh it for the night. An ask never takes
+  more than 10 seconds however slowly NSE sends, and is made at most every 4 minutes; an exit check that finds one
+  under way waits for its answer. A list read before 08:00 (a restart at night) does not count as that day's.
 - The list is kept as **one snapshot, replaced whole**, in memory and as one document in the database, so a restart
   before NSE answers still knows what it announced. It is never merged into the per-stock store: a date NSE
   moves must not stay behind and split a stock bought later. A copy older than 7 days is not read.
-- The adjuster, the dividend credit, the history repair and the trade check read it first. NSE's current wording
-  therefore wins over an older one kept in the store: a ratio corrected from 1:1 to 4:1 is now read as 4:1.
+- **NSE's newest answer decides.** The adjuster, the dividend credit, the history repair and the owner's trade check
+  now read one function, `rows_in_force`. The newest answer that names the stock - the market list for its date
+  range, or the stock's own answer from its oldest row on - speaks alone for the dates it covers. A date NSE has
+  moved, a ratio it has corrected (1:1 to 4:1) or a row it has worded differently is not read a second time from
+  an older answer, and an older list never overrules the answer a stock got today. An answer that does not
+  name the stock overrules nothing.
 - An empty answer counts as no answer: the whole market is never without one action in six weeks.
 - When an exit check starts and NSE has given neither the list nor an answer for every holding, the journal says so
-  once that day (`CORPORATE_ACTIONS_NOT_READ_TODAY`), with the date of the list in use. The stop still works.
+  once that day (`CORPORATE_ACTIONS_NOT_READ_TODAY`), with the date of the list in use, or that the last one is over a
+  week old and not used. An empty answer to every question is not an answer. The stop still works.
 - `/healthz` `corporate_actions`: the day the list was read, its range, the number of rows, and since when the ask has
   been failing. No stock names.
 
@@ -55,6 +62,23 @@ of rows S20 and S21 (did the price really move by the ratio) apply to these rows
   old, and the holding is restated with too small a ratio. The market-wide list makes this rarer: it carries both
   rows in one answer (BOSCHLTD, 23 Dec: split and 3:1 bonus, ratio 20).
 
+- A list the database refused to take is used at once but saved again only at 18:40; a restart before that asks NSE
+  again.
+- **Found while checking a review point, not changed here (NEW-32):** a holding NSE renames (ICICIPRULI is now
+  ICICILIFE, HEG is now HEGAM) loses its price altogether, so no stop, target or split can act on it.
+
+## Independent review, 23 Dec
+
+Two readers and a skeptic: 14 points, two of them found by both readers. Two were serious and new with this change:
+a list up to a week old overruled the answer NSE gave today for the same stock, and an exit check that found an ask
+under way did not wait for it. Both are fixed, and so are: moved or re-worded rows counted twice, a dividend worded
+differently credited twice, night restarts using up the morning's asks, the rotation's own exit checks, a slowly sent
+answer holding the stop check, the stored list after a start without the database, empty answers, the trade check,
+and a sentence that called an unused list used. Recorded and not fixed: the rename (NEW-32) and the refused save.
+
+Checked against NSE on 23 Dec: for the eight stocks compared, six of them with a split, bonus or rights row, the
+stock's own answer and the market list carried the same rows.
+
 ## Part 2, not in this change
 
 The owner's second step - the ratio from Upstox's adjusted history when no announcement is on record - was mapped and
@@ -65,9 +89,9 @@ inside an exit check. Until then the behaviour for that case is unchanged: the s
 
 ## Tests
 
-- `trading/tests/test_ca_window_2026_12_23.py` (27): the one call and its range, what is not an answer, the encoded
+- `trading/tests/test_ca_window_2026_12_23.py` (35): the one call and its range, what is not an answer, the encoded
   symbol, every reader, the same rows from two sources count once, a corrected ratio, replaced whole, age limit.
-- `web/tests/test_ca_window_jobs_2026_12_23.py` (16): a holding whose own ask is refused is restated 100 to 200 shares
+- `web/tests/test_ca_window_jobs_2026_12_23.py` (24): a holding whose own ask is refused is restated 100 to 200 shares
   before the exit check and not sold; asked once, asked again while silent, never the per-stock loop again;
   yesterday's list named; nothing said when every holding answered; the jobs, the store, the health page.
-- Mutation check: 32 of 32 guards caught.
+- Mutation check: 46 of 46 guards caught.

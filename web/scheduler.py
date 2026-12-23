@@ -545,6 +545,7 @@ _CA_FETCH_DAY: str = ""
 # most once in CA_WINDOW_RETRY_S and one call of CA_WINDOW_TIMEOUT_S each.
 CA_WINDOW_RETRY_S = 240.0
 CA_WINDOW_TIMEOUT_S = 10.0
+CA_WINDOW_FRESH_FROM = "08:00:00"          # IST; a list read before it is last night's
 _CA_WINDOW_LOCK = threading.Lock()
 # {"at": monotonic, "failed_since": iso, "unknown_day": day, "names_ok": (day, names)}
 _CA_WINDOW_LAST: dict = {}
@@ -667,24 +668,62 @@ def _warn_isin_change_without_record(p, changed: list) -> list:
 
 
 def ca_window_today() -> bool:
-    """Has NSE's market-wide list been read today (IST)?"""
+    """Has NSE's market-wide list been read today (IST)? A copy a night restart
+    read before 08:00 stops counting at 08:00: NSE adds and moves rows until
+    the morning, and the pre-open asks must not be used up at 02:20."""
+    from datetime import datetime as _dt, timedelta as _td
     from trading import corporate_actions as tca
-    return tca.window_info().get("day") == _ist_today_iso()
+    held, today = tca.window_info(), _ist_today_iso()
+    if held.get("day") != today:
+        return False
+    try:
+        read = (_dt.fromisoformat(str(held.get("at"))).replace(tzinfo=None) + _td(hours=5, minutes=30))
+    except ValueError:
+        return False
+    fresh = f"{today}T{CA_WINDOW_FRESH_FROM}"
+    now = (_dt.utcnow() + _td(hours=5, minutes=30)).isoformat()
+    return now < fresh or read.isoformat() >= fresh
 
 
-def _ca_window_ask(where: str, fetch=None, force: bool = False) -> bool:
+def _ca_window_read(where: str, fetch, today) -> None:
+    """The ask itself, on its own thread: read, hold, save. A slow answer may
+    land after the asker has stopped waiting and is still kept."""
+    from datetime import datetime as _dt
+    from trading import corporate_actions as tca
+    from . import db
+    try:
+        snap = fetch(today)
+        if snap and tca.set_window(snap):
+            _CA_WINDOW_LAST.pop("failed_since", None)
+            log.info("[%s] NSE corporate-action list: %d rows, %s to %s", where, len(snap["rows"]),
+                     snap["from"], snap["to"])
+            if not db.save_ca_window(snap):
+                log.warning("[%s] NSE's corporate-action list is held but not saved", where)
+            return
+    except Exception:                               # noqa: BLE001
+        log.exception("[%s] NSE corporate-action list", where)
+    _CA_WINDOW_LAST.setdefault("failed_since", _dt.utcnow().isoformat())
+    log.warning("[%s] NSE's corporate-action list was not read", where)
+    if not tca.window_in_use():
+        # a start with the database down never loaded the stored copy
+        tca.set_window(db.load_ca_window())
+
+
+def _ca_window_ask(where: str, fetch=None, force: bool = False, wait: bool = False) -> bool:
     """Row S7 part 1: ask NSE for every equity's corporate actions of the next
     month in ONE call and hold the answer. True when today's list is held.
     A split missing from the app's records on its ex-date is a fall to the
     stop rule (BLSE, 6 Oct); the per-name asks gave each name one chance a day.
-    Never raises; a caller that finds an ask under way does not wait for it."""
-    from datetime import date as _date, datetime as _dt
+    Never raises, and never takes longer than CA_WINDOW_TIMEOUT_S however slowly
+    NSE sends (a request's own timeout limits each read, not the whole call).
+    `wait` (an exit check): when an ask is already under way, wait for its answer."""
+    from datetime import date as _date
     import time as _time
     from trading import corporate_actions as tca
-    from . import db
     if ca_window_today() and not force:
         return True
-    if not _CA_WINDOW_LOCK.acquire(blocking=False):
+    if not (_CA_WINDOW_LOCK.acquire(timeout=CA_WINDOW_TIMEOUT_S + 2) if wait
+            else _CA_WINDOW_LOCK.acquire(blocking=False)):
         return ca_window_today()
     try:
         last = _CA_WINDOW_LAST.get("at")
@@ -692,17 +731,11 @@ def _ca_window_ask(where: str, fetch=None, force: bool = False) -> bool:
             return ca_window_today()
         _CA_WINDOW_LAST["at"] = _time.monotonic()
         today = _date.fromisoformat(_ist_today_iso())
-        snap = (fetch or (lambda d: tca.fetch_nse_window(d, timeout=CA_WINDOW_TIMEOUT_S)))(today)
-        if not snap or not tca.set_window(snap):
-            _CA_WINDOW_LAST.setdefault("failed_since", _dt.utcnow().isoformat())
-            log.warning("[%s] NSE's corporate-action list was not read", where)
-            return ca_window_today()
-        _CA_WINDOW_LAST.pop("failed_since", None)
-        if not db.save_ca_window(snap):
-            log.warning("[%s] NSE's corporate-action list is held but not saved", where)
-        log.info("[%s] NSE corporate-action list: %d rows, %s to %s", where, len(snap["rows"]),
-                 snap["from"], snap["to"])
-        return True
+        reader = threading.Thread(target=_ca_window_read, daemon=True, name="ca-window", args=(
+            where, fetch or (lambda d: tca.fetch_nse_window(d, timeout=CA_WINDOW_TIMEOUT_S)), today))
+        reader.start()
+        reader.join(CA_WINDOW_TIMEOUT_S)
+        return ca_window_today()
     except Exception:                               # noqa: BLE001
         log.exception("[%s] NSE corporate-action list", where)
         return ca_window_today()
@@ -744,12 +777,15 @@ def _note_ca_unknown_today(p, where: str) -> None:
     if _CA_WINDOW_LAST.get("unknown_day") == today or not p.positions or asked_all:
         return
     _CA_WINDOW_LAST["unknown_day"] = today
-    held = tca.window_info().get("day")
+    info = tca.window_info()
+    held = info.get("day")
     p.decision_journal.append({
         "ts": _dt.utcnow().isoformat(), "action": "CORPORATE_ACTIONS_NOT_READ_TODAY", "where": where,
         "last_read": held,
         "why": ("NSE has not given today's corporate-action list yet"
-                + (f"; the list of {held} is used" if held else "; no earlier list is held")
+                + ("; no earlier list is held" if not held else
+                   f"; the list of {held} is over a week old and is not used" if not info["in_use"] else
+                   f"; the list of {held} is used")
                 + ". It is asked again before every exit check. A split or bonus announced since then is not "
                 "known, and on its ex-date the fall would read as a real one."),
     })
@@ -778,7 +814,7 @@ def _corporate_actions_fetch_job(where: str = "manual", force=None,
     live = fetch is tca.fetch_nse_actions        # pace the real NSE calls only
     pace = _ca_pace_s()
     new_rows, failed, skipped, fetched, n_new = [], [], [], 0, 0
-    fails_in_row = 0
+    fails_in_row = with_rows = 0
     for i, t in enumerate(held):
         sym = tca.bare(t)
         if fails_in_row >= CA_FETCH_MAX_FAILS:
@@ -791,6 +827,7 @@ def _corporate_actions_fetch_job(where: str = "manual", force=None,
         else:
             fails_in_row = 0
             fetched += 1
+            with_rows += bool(rows)
             # kept in process too: a Mongo outage must not hide the split
             tca.remember_rows(sym, rows)
             n = db.save_corporate_actions(rows) if db.is_connected() else 0
@@ -820,7 +857,8 @@ def _corporate_actions_fetch_job(where: str = "manual", force=None,
         # change still ask again)
         global _CA_FETCH_DAY
         _CA_FETCH_DAY = _ist_today_iso()
-        if not failed and not skipped:
+        # an empty answer to every question is a refusal, not an answer
+        if not failed and not skipped and with_rows:
             _CA_WINDOW_LAST["names_ok"] = (_CA_FETCH_DAY, frozenset(held))
     if new_rows or failed or skipped:
         p.decision_journal.append({
@@ -1208,7 +1246,7 @@ def apply_corporate_actions_job(where: str = "manual", today=None) -> list:
             # row S7: the day is not "done" until NSE's list has been read. One
             # call, at most every 4 minutes; never the per-name loop again.
             else:
-                _ca_window_ask(where)
+                _ca_window_ask(where, wait=True)
             if not ca_window_today():
                 _note_ca_unknown_today(state.portfolio(), where)
     except Exception:                           # noqa: BLE001
@@ -4676,6 +4714,11 @@ def _run_category_rotation(eng, cfg, where: str, lock_wait=None) -> list:
                 continue
             if is_market_open() and _exit_pass_due(cfg):
                 try:
+                    # row S7 review: the 30-minute checks stand down while a
+                    # rotation runs, so it asks NSE itself (one bounded call,
+                    # nothing once today's list is held); refresh() applies it
+                    if eng.portfolio.positions:
+                        _ca_window_ask(where, wait=True)
                     eng.refresh()
                     _mark_exit_pass()
                 except Exception:

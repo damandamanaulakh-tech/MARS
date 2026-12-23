@@ -3,7 +3,7 @@ equity, one call a day, held as one snapshot that is replaced whole - and the
 per-name ask that never worked for a symbol with an "&"."""
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -126,5 +126,93 @@ def test_a_shape_this_module_did_not_write_is_refused(junk):
 
 
 def test_with_nothing_held_every_reader_answers_as_before():
-    assert ca.window_info() == {"day": None, "at": None, "from": None, "to": None, "rows": 0}
+    assert ca.window_info() == {"day": None, "at": None, "from": None, "to": None, "rows": 0, "in_use": False}
     assert ca.window_rows("TCS") == [] and ca.actions_for_many(["TCS.NS"]) == {"TCS": []}
+
+
+# ---- review of 23 Dec: NSE's newest answer speaks alone for the dates it covers
+
+def _own(rows, minutes=0, remember=True):
+    """The stock's own answer, read `minutes` after now (negative = before)."""
+    at = (datetime.now(timezone.utc) + timedelta(minutes=minutes)).isoformat()
+    out = [{**r, "read_at": at} for r in ca.fetch_nse_actions("BOSCHLTD", get=lambda url: rows)]
+    if remember:
+        ca.remember_rows("BOSCHLTD", out)
+    return out
+
+
+def _got():
+    return [(r["ex_date"], r["ratio"]) for r in ca.actions_for_many(["BOSCHLTD.NS"])["BOSCHLTD"]]
+
+
+DAY = TODAY.isoformat()
+
+
+def test_a_newer_own_answer_beats_an_older_list_on_the_date_and_on_the_ratio():
+    _hold([_row(subject="Bonus 1:3")], day=TODAY - timedelta(days=1))
+    later = TODAY + timedelta(days=9)
+    _own([_row(subject="Dividend - Rs 5 Per Share", ex=TODAY - timedelta(days=200)), _row(subject="Bonus 1:3", ex=later)], minutes=5)
+    assert _got() == [(later.isoformat(), pytest.approx(4 / 3))]            # moved: nothing is due today
+    _own([_row(subject="Bonus 1:2")], minutes=5)
+    assert _got() == [(DAY, 1.5)]                                          # corrected
+
+
+def test_a_newer_list_beats_an_older_own_answer_in_its_range_and_only_there():
+    old = TODAY - timedelta(days=60)
+    _own([_row(subject="Bonus 1:1", ex=old), _row(subject="Bonus 1:3")], minutes=-60)
+    _hold([_row(subject="Bonus 1:3", ex=TODAY + timedelta(days=9))])
+    assert _got() == [(old.isoformat(), 2.0), ((TODAY + timedelta(days=9)).isoformat(), pytest.approx(4 / 3))]
+
+
+def test_one_action_named_differently_in_two_answers_counts_once():
+    ca.set_store_reader(lambda syms: [_row(subject="Bonus 1:1")])           # stored before the stamp existed
+    _hold([_row(subject="Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 5/- Per Share")])
+    assert _got() == [(DAY, 2.0)]                                          # not 4
+    ca.set_store_reader(lambda syms: [_row(subject="Dividend - Rs 5 Per Share")])
+    _hold([_row(subject="Interim Dividend - Rs 5 Per Share")])
+    assert [d["amount"] for d in ca.dividends_for_many(["BOSCHLTD"])["BOSCHLTD"]] == [5.0]     # not 10
+    ca.set_store_reader(lambda syms: [_row(subject="Dividend - Rs 50 Per Share")])
+    assert [d["amount"] for d in ca.dividends_for_many(["BOSCHLTD"])["BOSCHLTD"]] == [5.0]     # not the older 50
+
+
+def test_an_answer_that_does_not_name_the_stock_overrules_nothing():
+    """A renamed stock is missing from the list and gets an empty own answer;
+    a record the app already has must not disappear for that."""
+    _own([_row(subject="Bonus 1:1")], minutes=-60)
+    _hold([_row(symbol="OTHER")])
+    assert _got() == [(DAY, 2.0)]
+    stored = _own([_row(subject="Bonus 1:1")], minutes=-60)
+    ca.set_store_reader(lambda syms: stored)
+    ca.remember_rows("BOSCHLTD", ca.fetch_nse_actions("BOSCHLTD", get=lambda url: []))
+    assert _got() == [(DAY, 2.0)]
+
+
+def test_a_row_dropped_from_the_stocks_own_newer_answer_is_dropped():
+    older = _own([_row(subject="Bonus 1:1")], minutes=-1440, remember=False)
+    newer = _own([_row(subject="Dividend - Rs 5 Per Share", ex=TODAY - timedelta(days=100))], remember=False)
+    ca.set_store_reader(lambda syms: older + newer)
+    assert _got() == []
+
+
+def test_a_list_over_a_week_old_overrules_nothing():
+    _hold([_row(subject="Bonus 4:1")], day=TODAY - timedelta(days=8))
+    assert ca.window_info()["in_use"] is False
+    _own([_row(subject="Bonus 1:1")], minutes=-60)
+    assert _got() == [(DAY, 2.0)]
+
+
+def test_the_trade_check_reads_the_same_rows_as_the_adjuster(monkeypatch):
+    from web import trade_audit
+    ca.set_store_reader(lambda syms: [_row(subject="Bonus 1:1")])
+    _hold([_row(subject="Bonus 4:1")])
+    monkeypatch.setattr(trade_audit, "_nse_rows", lambda sym: None)
+    assert [r["ratio"] for r in ca.parse_rows(trade_audit.ca_rows_for("BOSCHLTD.NS"))] == [5.0] == [r for _, r in _got()]
+    monkeypatch.setattr(trade_audit, "_nse_rows", lambda sym: _own([_row(subject="Bonus 9:1")], minutes=5, remember=False))
+    assert [r["ratio"] for r in ca.parse_rows(trade_audit.ca_rows_for("BOSCHLTD.NS"))] == [10.0]
+
+
+def test_one_answer_carries_one_read_stamp():
+    before = datetime.now(timezone.utc).isoformat()
+    rows = ca.fetch_nse_actions("BOSCHLTD", get=lambda url: [_row(), _row(subject=SPLIT)])
+    stamps = {r["read_at"] for r in rows}
+    assert len(stamps) == 1 and before <= stamps.pop() <= datetime.now(timezone.utc).isoformat()
