@@ -345,6 +345,8 @@ USED_BY = {
     "bse_filings": "List on the Dashboard: display only",
     "fii_cash": "Score: the money-flow part of every segment except Momentum; the Register, the Den and the Engine page", "dii_cash": "The Register: display only",
     "nse_tags": "Scan, Positions and the stock card: display only", "nse_deals": "Stock card, two triggers and the Register: display only",
+    "nse_cash": "Score: the money-flow part of every segment except Momentum; the Register",
+    "nse_oi": "Register, two triggers and the stock card; the score only if you switch it on",
     "nse_shorts": "Stock card: display only", "nse_trades": "The Register: display only",
 }
 

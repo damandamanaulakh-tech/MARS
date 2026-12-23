@@ -18,6 +18,13 @@ ratio) does not exist for NSE cash equities at ₹0. What futures OI gives:
 Classic F&O read, computed over a 5-session window, scaled by the size of
 the OI move (10% OI change = full tilt, capped).
 
+ROW D2 (23 Dec 2026): the days since the committed file ended are stored every
+evening from NSE's own F&O file. Tested before it could move a score again
+(research/futures_oi_2026-12-23): over 76,807 readings the rank correlation with
+the next 5, 20 and 60 sessions is between -0.015 and +0.014. So the score stays
+at the neutral 50 it has had since the file went stale, unless the owner turns
+on `futures_oi_score_enabled`; the reading itself is shown on the stock card.
+
 HONESTY RULES:
   * STALENESS: the panel is a committed file that refreshes only when the
     owner's Colab run lands (or a future live chain job). A reading older
@@ -48,12 +55,38 @@ FULL_TILT_OI_PCT = 0.10
 #: A panel older than this returns neutral — stale OI is not today's shorts.
 MAX_AGE_DAYS = 10
 
+_READER = None                     # fn() -> {day: {symbol: [futures, calls, puts]}}
+_SWITCH = None                     # fn() -> bool: may the reading enter the score
 _cache: Optional[dict] = None      # {symbol: [(iso_date, fut_oi), ...] tail}
 _cache_last: str = ""
 
 
+def set_reader(fn) -> None:
+    global _READER
+    _READER = fn
+
+
+def set_switch(fn) -> None:
+    global _SWITCH
+    _SWITCH = fn
+
+
+def in_score() -> bool:
+    """Off unless switched on; never in a backtest, which would see today's
+    positions on every past day."""
+    from ..data import is_backtest_mode
+    return bool(_SWITCH and _SWITCH()) and not is_backtest_mode()
+
+
+def forget() -> None:
+    """New days were stored: the next reading loads them."""
+    global _cache
+    _cache = None
+
+
 def _load() -> dict:
-    """One pass over the committed panel; keep only each symbol's tail."""
+    """One pass over the committed panel and the stored days since; keep only
+    each symbol's tail. The store wins a day both hold."""
     global _cache, _cache_last
     if _cache is not None:
         return _cache
@@ -75,10 +108,17 @@ def _load() -> dict:
                     last = d
     except OSError as e:
         log.warning("futures OI panel unreadable: %s", e)
-        _cache, _cache_last = {}, ""
-        return _cache
+        tails, last = {}, ""
+    try:
+        for d, day in (_READER() if _READER else {}).items():
+            for s, v in day.items():
+                if v[0] > 0:
+                    tails.setdefault(s, []).append((d, float(v[0])))
+            last = max(last, d)
+    except Exception as e:                                   # noqa: BLE001
+        log.warning("stored open interest unread: %s", e)
     for s in tails:
-        tails[s] = sorted(tails[s])[-(WINDOW + 5):]
+        tails[s] = sorted(dict(tails[s]).items())[-(WINDOW + 5):]
     _cache, _cache_last = tails, last
     return _cache
 
@@ -89,40 +129,43 @@ def panel_asof() -> str:
     return _cache_last
 
 
+def reading(ticker: str, close, today: Optional[date] = None) -> Optional[dict]:
+    """{score, day, since, oi_pct, price_pct, what}, or None: no futures, too
+    short or stale a record, or no price on the two days compared.
+
+    `close` is the price series the caller already holds. Both legs are read on
+    the same two dates (row D2: they were each series' own last bars, so a price
+    history a day longer compared other days)."""
+    rows = _load().get(ticker.split(".")[0].upper()) or []
+    now = today or date.today()
+    rows = [r for r in rows if r[0] <= now.isoformat()]      # a day ahead is no reading
+    if len(rows) < WINDOW + 1:
+        return None
+    (d0, then), (d1, oi) = rows[-1 - WINDOW], rows[-1]
+    if now - date.fromisoformat(d1) > timedelta(days=MAX_AGE_DAYS) or date.fromisoformat(d1) - date.fromisoformat(d0) > timedelta(days=MAX_AGE_DAYS):
+        return None                                          # stale, or days missing in between
+    by_day = {str(k)[:10]: float(v) for k, v in close.dropna().tail(40).items()}
+    if not by_day.get(d0) or not by_day.get(d1):
+        return None
+    oi_chg, px_chg = oi / then - 1.0, by_day[d1] / by_day[d0] - 1.0
+    # Strength: 10% OI move = full tilt (25 points); capped.
+    tilt = abs(max(-1.0, min(1.0, oi_chg / FULL_TILT_OI_PCT))) * 25.0
+    # falling price: rising OI = short build-up (bad), falling OI = long
+    # unwinding (mildly bad). Rising price: falling OI = short covering
+    # (good), rising OI = long build-up (mildly good).
+    if px_chg < 0:
+        score, what = (50.0 - tilt, "shorts building") if oi_chg > 0 else (50.0 - tilt / 3, "longs leaving")
+    else:
+        score, what = (50.0 + tilt, "shorts covering") if oi_chg < 0 else (50.0 + tilt / 3, "longs building")
+    return {"score": round(score, 1), "day": d1, "since": d0, "oi_pct": round(100 * oi_chg, 1), "price_pct": round(100 * px_chg, 1), "what": what}
+
+
 def score_short_interest(ticker: str, close, today: Optional[date] = None) -> float:
     """0-100 component score. 50 = neutral (non-F&O name, stale panel, or
-    any failure — the exact value the old stub always returned).
-
-    `close` is the price series the scorer already holds; its own last
-    WINDOW sessions give the price direction so the two legs of the read
-    come from the same era.
-    """
+    any failure — the exact value the old stub always returned)."""
     try:
-        sym = ticker.split(".")[0].upper()
-        tails = _load()
-        rows = tails.get(sym)
-        if not rows or len(rows) < WINDOW + 1:
-            return 50.0
-        newest = date.fromisoformat(rows[-1][0])
-        if (today or date.today()) - newest > timedelta(days=MAX_AGE_DAYS):
-            return 50.0                      # stale OI ≠ today's shorts
-        oi_now, oi_then = rows[-1][1], rows[-1 - WINDOW][1]
-        if oi_then <= 0:
-            return 50.0
-        oi_chg = oi_now / oi_then - 1.0
-        c = close.dropna()
-        if len(c) < WINDOW + 1:
-            return 50.0
-        px_chg = float(c.iloc[-1]) / float(c.iloc[-1 - WINDOW]) - 1.0
-        # Strength: 10% OI move = full tilt (25 points); capped.
-        tilt = max(-1.0, min(1.0, oi_chg / FULL_TILT_OI_PCT)) * 25.0
-        if px_chg < 0:
-            # falling price: rising OI = short build-up (bad), falling OI =
-            # long unwinding (mildly bad — sellers, not shorts)
-            return round(50.0 - abs(tilt) if oi_chg > 0 else 50.0 - abs(tilt) / 3, 1)
-        # rising price: falling OI = short covering (good), rising OI =
-        # long build-up (mildly good)
-        return round(50.0 + abs(tilt) if oi_chg < 0 else 50.0 + abs(tilt) / 3, 1)
+        got = reading(ticker, close, today)
+        return got["score"] if got else 50.0
     except Exception as e:                                   # noqa: BLE001
         log.warning("short-interest proxy failed for %s: %s", ticker, e)
         return 50.0

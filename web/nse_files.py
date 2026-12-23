@@ -19,7 +19,9 @@ TAGS_MAX_AGE = 5                        # calendar days: older watch lists are n
 TTL_S = 600
 LAST_CHANCE = "12:40"                   # after it NSE serves the next day's deals only
 FEEDS = {"tags": "Watch lists, price bands, F&O ban and position limits", "deals": "Bulk and block deals",
-         "shorts": "Short-selling quantities", "trades": "Futures and options bought and sold by investor group"}
+         "shorts": "Short-selling quantities", "trades": "Futures and options bought and sold by investor group",
+         "cash": "FII and DII buying and selling of the day, provisional", "oi": "Open futures and options of each stock"}
+OI_SESSIONS, OI_PER_RUN = 25, 9         # the file is 1.4 MB: a gap fills over a few runs, newest day first
 _CACHE: dict = {}
 
 
@@ -42,7 +44,7 @@ def _run(where, today, source) -> dict:
     src = source or nse_daily
     today = today or ist_now().date()
     sessions = [date.fromisoformat(d) for d in recent_sessions(today, SESSIONS + 1)]     # newest first
-    stored = {f: {d["day"]: d for d in db.load_nse_days(f, SESSIONS + 3, strict=True)} for f in FEEDS}
+    stored = {f: {d["day"]: d for d in db.load_nse_days(f, OI_SESSIONS + 5 if f == "oi" else SESSIONS + 3, strict=True)} for f in FEEDS}
     last = (db.load_settings(doc_id="data_refresh") or {}).get(REPORT_KEY) or {}
     rep = {"at": datetime.utcnow().isoformat(), "saved": [], "refused": [], "failed": []}
 
@@ -81,7 +83,18 @@ def _run(where, today, source) -> dict:
             if got:
                 keep("trades", got)
 
-    for feed, step in (("deals", deals), ("tags", tags), ("shorts", shorts), ("trades", trades)):
+    def cash():                                             # the newest day; NSE revises it during the evening
+        got = src.cash_flows()
+        if got and {**got, "feed": "cash"} != {k: v for k, v in (stored["cash"].get(got["day"]) or {}).items() if k != "_id"}:
+            keep("cash", got)
+
+    def oi():
+        for iso in [d for d in recent_sessions(today, OI_SESSIONS) if d not in stored["oi"]][:OI_PER_RUN]:
+            got = src.open_interest(date.fromisoformat(iso))
+            if got:
+                keep("oi", got)
+
+    for feed, step in (("deals", deals), ("tags", tags), ("shorts", shorts), ("trades", trades), ("cash", cash), ("oi", oi)):
         try:
             step()
         except Exception:                                   # noqa: BLE001
@@ -102,6 +115,11 @@ def _run(where, today, source) -> dict:
     if any(x.startswith("deals") for x in rep["saved"]) or rep["no_session"] != (last.get("no_session") or []):
         from trading import external_panels
         external_panels.forget_deals()
+    if any(x.startswith("oi") for x in rep["saved"]):
+        from trading import external_panels
+        from trading.signals import futures_oi
+        external_panels.forget_fo_oi()
+        futures_oi.forget()
     # the midday run is the last chance for a day of deals; a day with no file at all was no session
     owed = sessions[1].isoformat()
     if where == LAST_CHANCE and rep["days"]["deals"] < owed and owed in seen:
@@ -215,6 +233,17 @@ def stored_deals() -> list:
     return [days[d] for d in sorted(days)]
 
 
+def stored_oi() -> dict:
+    """{day: {symbol: [futures, calls, puts]}} for the open-interest readers. Raises on a failed read."""
+    return {d["day"]: d.get("oi") or {} for d in _docs("oi", 60)}
+
+
+def stored_cash(since: str = "") -> list:
+    """For the flow window: one row per stored day, in the flow store's own names."""
+    return [{"date": d["day"], **{f"{who}_{k}": v for who in ("fii", "dii") for k, v in zip(("buy", "sell", "net"), d[who])}}
+            for d in reversed(_docs("cash", 60)) if d["day"] >= since]
+
+
 def source_rows(led: dict | None, now_ist: datetime) -> list:
     """One line per file on the data-sources page."""
     from trading.corporate_actions import recent_sessions
@@ -223,10 +252,16 @@ def source_rows(led: dict | None, now_ist: datetime) -> list:
     # tonight's files are owed once the 21:20 run is over
     at = 0 if sessions[0] != now_ist.date().isoformat() or (now_ist.hour, now_ist.minute) >= (21, 30) else 1
     urls = {"tags": "https://www.nseindia.com/reports/asm", "deals": "https://www.nseindia.com/report-detail/display-bulk-and-block-deals",
-            "shorts": "https://www.nseindia.com/all-reports", "trades": "https://www.nseindia.com/all-reports-derivatives"}
+            "shorts": "https://www.nseindia.com/all-reports", "trades": "https://www.nseindia.com/all-reports-derivatives",
+            "cash": "https://www.nseindia.com/reports/fii-dii", "oi": "https://www.nseindia.com/all-reports-derivatives"}
+    from trading.signals import futures_oi
     notes = {"tags": "Shown beside a stock on Scan, Positions and its card.",
              "deals": "Every deal of the day. NSE does not publish a past day again.",
-             "shorts": "NSE reports these one session later.", "trades": "Contracts, not rupees. Shown on the register."}
+             "shorts": "NSE reports these one session later.", "trades": "Contracts, not rupees. Shown on the register.",
+             "cash": "NSE's first figure of the day. It is the one used for that day; NSDL's settled figure fills the days it is missing.",
+             "oi": "Read by the register, two triggers and the stock card. " + (
+                 "Its reading counts in the Swing and Positional score (you switched it on)." if futures_oi.in_score() else
+                 "The score does not use it (tested, no information in it).")}
     out = []
     for feed, name in FEEDS.items():
         day = (rep.get("days") or {}).get(feed) or ""

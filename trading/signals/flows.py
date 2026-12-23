@@ -190,6 +190,21 @@ def flows_age_days(flows: Optional[list[FlowReading]]) -> Optional[int]:
 _STORE_READER = None
 
 
+_DAILY_READER = None
+
+
+def set_daily_reader(fn) -> None:
+    """Row D45: fn(since_iso) -> the figures NSE published each evening, stored by
+    the app, in the store's own field names."""
+    global _DAILY_READER
+    _DAILY_READER = fn
+
+
+def fetch_flows_from_daily() -> Optional[list[FlowReading]]:
+    """NSE's first figure of each day, provisional; None when none is stored."""
+    return _stored_flows(_DAILY_READER)
+
+
 def set_store_reader(fn) -> None:
     """fn(since_iso) -> [{date, fii_buy, fii_sell, fii_net}, ...] ascending."""
     global _STORE_READER
@@ -200,10 +215,14 @@ def fetch_flows_from_store() -> Optional[list[FlowReading]]:
     """FII rows from the Mongo store (NSDL settlement basis, trading-dated).
     None when no reader is attached or the store is empty — an absent store
     must never read as zero flow."""
-    if _STORE_READER is None:
+    return _stored_flows(_STORE_READER)
+
+
+def _stored_flows(reader) -> Optional[list[FlowReading]]:
+    if reader is None:
         return None
     try:
-        rows = _STORE_READER("") or []
+        rows = reader("") or []
     except Exception as e:                                   # noqa: BLE001
         log.warning("FII store read failed: %s", e)
         return None
@@ -240,6 +259,7 @@ def get_flows(max_age_days: int = MAX_FLOW_AGE_DAYS) -> Optional[list[FlowReadin
     """All three sources MERGED by date (Node 3, 2026-08-23):
 
       committed CSV (history base)  <  Mongo store (NSDL weekly tail)
+                                    <  NSE's figure of each evening, stored (row D45)
                                     <  live NSE API (today, provisional)
 
     Later sources overwrite earlier ones per date — the live provisional
@@ -256,7 +276,7 @@ def get_flows(max_age_days: int = MAX_FLOW_AGE_DAYS) -> Optional[list[FlowReadin
     max_age_days=0 to disable (research/backtests)."""
     by_date: dict = {}
     for source in (fetch_flows_from_csv(), fetch_flows_from_store(),
-                   fetch_latest_flows()):
+                   fetch_flows_from_daily(), fetch_latest_flows()):
         for f in (source or []):
             by_date[f.trade_date] = f
     flows = sorted(by_date.values(), key=lambda r: r.trade_date,

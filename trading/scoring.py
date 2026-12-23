@@ -144,8 +144,8 @@ def _short_interest_score(ticker: str, close) -> float:
     """Node 7: futures-OI short-interest proxy; 50.0 on any failure — the
     exact value the retired stub always returned."""
     try:
-        from .signals.futures_oi import score_short_interest
-        return score_short_interest(ticker, close)
+        from .signals.futures_oi import in_score, score_short_interest
+        return score_short_interest(ticker, close) if in_score() else 50.0
     except Exception:
         return 50.0
 

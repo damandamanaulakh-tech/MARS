@@ -6634,5 +6634,33 @@
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""
+  },
+  {
+    "id": "NEW-37",
+    "priority": "P2",
+    "area": "Data",
+    "finding": "Open interest stops on 11 Aug 2026, is compared with prices of other days, and passes when dated ahead; NSE's daily FII and DII cash figures are read for the score and never stored, so the five-session window lags in mid-week.",
+    "impact": "SCORE, small: up to 1.25 points on Swing and Positional if switched on (off by default, tested, no information); the money-flow part of four segments reads the true last five sessions.",
+    "source_severity": "MEDIUM",
+    "source_status": "Upgrade table rows D2, D45 (approved)",
+    "updated_state": "LOCAL_TESTED",
+    "review_note": "",
+    "draft_state": "BUILT",
+    "proposed_fix": "Store NSE's F&O file and cash figures every evening; compare the same dates; refuse future dates; keep the reading out of the score behind a switch that is off.",
+    "effort": "M",
+    "source_evidence": "docs/repairs/releases/2026-12-23-open-interest-and-cash-flows.md",
+    "source_origin": "MARS Upgrade Table rows D2, D45",
+    "owner_decision": "Rows D2, D45 approved; 23 Dec 2026: Keep shipping the pending approved.",
+    "owner_note": "",
+    "current_evidence": "docs/repairs/releases/2026-12-23-open-interest-and-cash-flows.md",
+    "related_id": "NEW-36",
+    "acceptance": "The evening after it ships the register's open interest carries that day's date; the stock card shows the reading and that it is not scored; the FII window holds the last five sessions on a day NSE does not answer.",
+    "workflow": "IN_PROGRESS",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "web/tests/test_open_interest_2026_12_23.py (25); mutation check 40 of 40. Full suite pending.",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": ""
   }
 ]

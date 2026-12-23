@@ -136,7 +136,8 @@ def world(monkeypatch, nse):
     monkeypatch.setattr(nse_files, "_today", lambda: TODAY)
     get = lambda url: (w.asked.append(url.rsplit("/", 1)[-1]), nse.get(url))[1]                                    # noqa: E731
     w.src = SimpleNamespace(surveillance=lambda d, have=(): ND.surveillance(d, get, have), deals=lambda: ND.deals(get),
-                            short_selling=lambda d: ND.short_selling(d, get), participant_trades=lambda d: ND.participant_trades(d, get))
+                            short_selling=lambda d: ND.short_selling(d, get), participant_trades=lambda d: ND.participant_trades(d, get),
+                            cash_flows=lambda: None, open_interest=lambda d: None)            # rows D2 and D45 part 1: test_open_interest_2026_12_23.py
     w.run = lambda where="21:20", today=DAY: nse_files.run(where, today, w.src)
     XP.set_deals_reader(None)
     yield w
@@ -147,7 +148,7 @@ def world(monkeypatch, nse):
 def test_one_evening_is_stored_once(world):
     rep = world.run()
     assert sorted(world.store) == [("deals", "2026-12-22"), ("shorts", "2026-12-21"), ("tags", "2026-12-22"), ("trades", "2026-12-22")]
-    assert rep["days"] == {"tags": "2026-12-22", "deals": "2026-12-22", "shorts": "2026-12-21", "trades": "2026-12-22"} == world.settings[nse_files.REPORT_KEY]["days"]
+    assert rep["days"] == {"tags": "2026-12-22", "deals": "2026-12-22", "shorts": "2026-12-21", "trades": "2026-12-22", "cash": "", "oi": ""} == world.settings[nse_files.REPORT_KEY]["days"]
     world.asked.clear()
     assert world.run()["saved"] == [] and not any("REG1" in x or "_22122026" in x or x in ("sec_list.csv", "fo_secban.csv") for x in world.asked)
     assert world.run("08:40", TODAY)["saved"] == world.run("12:40", TODAY)["saved"] == [] and world.p.decision_journal == []
@@ -356,6 +357,7 @@ def test_four_looks_a_day_are_booked():
 def test_the_sources_page_names_status_and_reader(world):
     world.run()
     led = world.settings
+    led[nse_files.REPORT_KEY]["days"].update(cash="2026-12-22", oi="2026-12-22")
     at = lambda h, m=0, d=22: {r["key"]: r for r in nse_files.source_rows(led, datetime(2026, 12, d, h, m))}                         # noqa: E731
     assert {r["status"] for r in at(22).values()} == {"STORED"} and at(22)["nse_shorts"]["as_of"] == "2026-12-21"
     assert {r["status"] for r in at(20, 0, 23).values()} == {"STORED"} and {r["status"] for r in at(21, 30, 23).values()} == {"STALE"}

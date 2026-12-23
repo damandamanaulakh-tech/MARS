@@ -46,7 +46,7 @@ AM07_WEIGHTS = {
     "catalyst":          0.10,   # stubbed at 50 until news API wired
     "relative_strength": 0.10,
     "vol_adj_upside":    0.10,
-    "short_interest":    0.05,   # LIVE 2026-08-23 (Node 7): futures-OI proxy; 50 for non-F&O/stale
+    "short_interest":    0.05,   # futures-OI proxy; neutral 50 unless futures_oi_score_enabled (row D2)
     "analyst_revision":  0.05,   # LIVE 2026-07-16: yfinance consensus (50 when unfetchable)
     "breakout_quality":  0.05,
     "sector_alignment":  0.10,
@@ -217,6 +217,12 @@ class Config:
     # worst six months of the record came with VIX at 12.8-15.6. The owner
     # owns the switch; the measurement owns the default.
     vix_sizing_enabled: bool = False
+    # ROW D2 (23 Dec 2026): the futures open-interest reading in the Swing and
+    # Positional score (5% weight, so at most 1.25 points either way). NSE's
+    # file is stored daily again; DEFAULT OFF because the test
+    # (research/futures_oi_2026-12-23/) found no information in it. Off = the
+    # neutral 50 the score has had since the old file went stale in August.
+    futures_oi_score_enabled: bool = False
     # Measured Kelly from the book's OWN closed trades (AshStocks design,
     # adopted on the owner's order 2026-09-10). It never RAISES a size — it
     # is a ceiling that can only cut, so a bad estimate shrinks the book and

@@ -306,6 +306,35 @@ _bulk_capped_months: set[str] = set()
 _NSE_DEAL_ROW_CAP = 70
 
 
+_FO_READER = None
+
+
+def set_fo_oi_reader(fn) -> None:
+    """Row D2: fn() -> {day: {symbol: [futures, calls, puts]}} for the days stored
+    since the committed file ended; the store wins a day both hold."""
+    global _FO_READER
+    _FO_READER = fn
+
+
+def forget_fo_oi() -> None:
+    global _fo_cache
+    _fo_cache = None
+    _panelset_cache.clear()
+
+
+def _with_stored_oi(df: pd.DataFrame) -> pd.DataFrame:
+    try:
+        got = _FO_READER() if _FO_READER else {}
+        new = pd.DataFrame([(d, s, *v) for d, day in got.items() for s, v in day.items()], columns=["date", "symbol", "fut_oi", "ce_oi", "pe_oi"])
+    except Exception as e:                                     # noqa: BLE001
+        log.warning("stored open interest unread: %s", e)
+        return df
+    if new.empty:
+        return df
+    new["date"] = pd.to_datetime(new["date"])
+    return pd.concat([df[~df["date"].isin(new["date"].unique())], new], ignore_index=True)
+
+
 def _load_fo_oi() -> dict[str, pd.DataFrame]:
     """{symbol: DataFrame(fut_oi, ce_oi, pe_oi)} indexed by date."""
     global _fo_cache
@@ -320,6 +349,7 @@ def _load_fo_oi() -> dict[str, pd.DataFrame]:
         log.warning("external_panels: F&O OI unreadable: %s", e)
         _fo_cache = {}
         return _fo_cache
+    df = _with_stored_oi(df)
     out: dict[str, pd.DataFrame] = {}
     for sym, g in df.groupby("symbol", sort=False):
         g = g.sort_values("date")

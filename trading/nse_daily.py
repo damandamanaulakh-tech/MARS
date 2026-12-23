@@ -196,6 +196,40 @@ def short_selling(day: date, get: Callable = _get) -> Optional[dict]:
     return {"day": days.pop(), "qty": qty}
 
 
+def open_interest(day: date, get: Callable = _get) -> Optional[dict]:
+    """Row D2: open futures, calls and puts of every stock that day, summed over
+    the expiries. Equal to the committed history on 844 of 844 stock-days."""
+    raw = get(f"{ARCHIVE}/content/fo/BhavCopy_NSE_FO_0_0_0_{day:%Y%m%d}_F_0000.csv.zip")
+    out: dict = {}
+    try:
+        z = zipfile.ZipFile(io.BytesIO(raw)) if raw else None
+        if z is None:
+            return None
+        with z.open(next(n for n in z.namelist() if n.lower().endswith(".csv"))) as fh:
+            for r in csv.DictReader(io.TextIOWrapper(fh, encoding="latin-1")):
+                if r["TradDt"] != day.isoformat():
+                    return None                                 # a file of another day
+                at = {"STF": 0, "STO": 1 if r["OptnTp"] == "CE" else 2}.get(r["FinInstrmTp"])
+                n = _num(r["OpnIntrst"])
+                if at is not None and n is not None:
+                    out.setdefault(r["TckrSymb"], [0, 0, 0])[at] += int(n)
+    except (zipfile.BadZipFile, KeyError, StopIteration) as e:
+        log.warning("NSE's F&O file of %s: %r", day, e)
+        return None
+    return {"day": day.isoformat(), "oi": out} if len(out) >= 100 else None
+
+
+def cash_flows(fetch: Optional[Callable] = None) -> Optional[dict]:
+    """Row D45: what foreign and domestic institutions bought and sold in shares
+    that day, in crore, as NSE first publishes it. Both of one day, or nothing."""
+    from .signals.flows import fetch_latest_flows
+    got = (fetch or fetch_latest_flows)()
+    if not got or not (got[0].fii_buy and got[0].dii_buy):
+        return None
+    f = got[0]
+    return {"day": f.trade_date.isoformat(), "fii": [f.fii_buy, f.fii_sell, round(f.fii_net, 2)], "dii": [f.dii_buy, f.dii_sell, round(f.dii_net, 2)]}
+
+
 def participant_trades(day: date, get: Callable = _get) -> Optional[dict]:
     """Row D45: contracts each group bought and sold that day in futures and options."""
     raw = get(f"{ARCHIVE}/content/nsccl/fao_participant_vol_{day:%d%m%Y}.csv")

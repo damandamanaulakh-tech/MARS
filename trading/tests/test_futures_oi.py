@@ -37,7 +37,8 @@ def _fake_panel(monkeypatch):
 def _px(direction: float) -> pd.Series:
     n = 30
     base = 100.0
-    return pd.Series([base * (1 + direction * i / n) for i in range(n)])
+    return pd.Series([base * (1 + direction * i / n) for i in range(n)],
+                     index=pd.date_range(end="2026-08-21", periods=n))      # row D2: both legs are read by date
 
 
 TODAY = date(2026, 8, 22)

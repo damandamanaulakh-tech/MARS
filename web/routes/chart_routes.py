@@ -78,6 +78,13 @@ def chart_page(request: Request, ticker: str):
     # Rows D1, D31, D32: what NSE's evening files say about this stock.
     from .. import nse_files
     facts = nse_files.stock_facts(ticker)
+    if facts is not None and full is not None and not full.empty:       # row D2
+        try:
+            from trading.signals import futures_oi
+            facts["oi"] = futures_oi.reading(ticker, full["Close"])
+            facts["oi_scored"] = futures_oi.in_score()
+        except Exception:
+            log.exception("open-interest reading of %s", ticker)
 
     # Row D27: bars after `upstox_end` came from NSE's evening file.
     nse_after = None
