@@ -22,7 +22,9 @@ DOC = "universe_file"           # settings doc
 MAX_AGE_DAYS = 45               # an older stored copy is not put back over the shipped one
 FIELDS = ("ticker", "trading_symbol", "name", "isin", "instrument_key", "mis_allowed")
 #: what this process is using; read by /healthz without touching the database
-STATUS: dict = {"day": "", "source": "shipped with the app", "kept": None}
+STATUS: dict = {"day": "", "source": "shipped with the app", "kept": None, "partial": False}
+RECENT_DAYS = 7                 # an older list does not say who is still listed today
+SHRINK_LIMIT = 0.10             # more of the last list gone in one fetch: a partial answer, not a market
 
 
 def _today() -> str:
@@ -43,12 +45,18 @@ def _rows(text: str) -> int:
     return n if n >= MIN_ROWS else 0
 
 
-def keep(path: str | None = None) -> bool:
+def keep(path: str | None = None, summary: dict | None = None) -> bool:
     """After a good fetch: store the file. False = the next restart goes back
-    to the previous copy (the caller says so)."""
+    to the previous copy (the caller says so). `summary` is what the refresh
+    returned: a list that lost over a tenth of the last one is not stored."""
     from . import db
     from trading.universe_refresh import default_universe_path
-    STATUS.update(day=_today(), source="fetched", kept=False)
+    gone = (summary or {}).get("removed") or 0
+    before = ((summary or {}).get("total") or 0) - ((summary or {}).get("added") or 0) + gone
+    STATUS.update(day=_today(), source="fetched", kept=False, partial=gone > SHRINK_LIMIT * before)
+    if STATUS["partial"]:
+        log.warning("stock list not kept: %d of %d names gone in one fetch", gone, before)
+        return False
     try:
         with open(path or default_universe_path(), encoding="utf-8", newline="") as fh:
             text = fh.read()
@@ -93,6 +101,15 @@ def restore(path: str | None = None) -> bool:
     except Exception:                                       # noqa: BLE001
         log.exception("stored stock list could not be put back")
         return False
+
+
+def tells_who_is_listed() -> bool:
+    """Whether the list in use is recent and whole enough to drop a stock by."""
+    try:
+        age = (datetime.fromisoformat(_today()) - datetime.fromisoformat(STATUS["day"])).days
+    except ValueError:                                      # the copy shipped with the app: weeks old
+        return False
+    return 0 <= age <= RECENT_DAYS and not STATUS["partial"]
 
 
 def fetched_today() -> bool:

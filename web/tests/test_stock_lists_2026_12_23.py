@@ -32,7 +32,7 @@ def box(monkeypatch, tmp_path):
     docs: dict = {}
     monkeypatch.setattr(db, "load_settings", lambda doc_id="default": dict(docs.get(doc_id) or {}))
     monkeypatch.setattr(db, "save_settings", lambda d, doc_id="default": docs.setdefault(doc_id, {}).update(d) or True)
-    monkeypatch.setattr(store, "STATUS", {"day": "", "source": "shipped with the app", "kept": None})
+    monkeypatch.setattr(store, "STATUS", {"day": "", "source": "shipped with the app", "kept": None, "partial": False})
     monkeypatch.setattr(store, "_today", lambda: "2026-12-23")
     return SimpleNamespace(docs=docs, path=_file(tmp_path / "list.csv", extra=["NEWCO"]), shipped=_file(tmp_path / "shipped.csv"), tmp=tmp_path)
 
@@ -84,13 +84,65 @@ def test_the_morning_job_keeps_a_copy_and_says_when_it_could_not(box, monkeypatc
     monkeypatch.setattr("trading.universe_refresh.default_universe_path", lambda: box.path)
     for name in ("_held_instrument_keys", "_note_isin_changes", "_corporate_actions_fetch_job", "_warn_isin_change_without_record", "_push_phone_alerts"):
         monkeypatch.setattr(scheduler, name, lambda *a, **k: {})
-    monkeypatch.setattr(db, "is_connected", lambda: True)
+    monkeypatch.setattr(db, "mongo_expected", lambda: True)
+    monkeypatch.setattr(db, "is_connected", lambda: False)                          # the link down at 08:50 is a copy not taken too
     scheduler._universe_refresh_job()
     assert store.fetched_today() and "z" in box.docs[store.DOC] and "did not take a copy" not in p.decision_journal[0]["why"]
     monkeypatch.setattr(db, "save_settings", lambda d, doc_id="default": False)
     p.decision_journal.clear()
     scheduler._universe_refresh_job()
     assert "did not take a copy" in p.decision_journal[0]["why"] and store.fetched_today()
+    monkeypatch.setattr(db, "mongo_expected", lambda: False)                        # a run without a database, on purpose
+    p.decision_journal.clear()
+    scheduler._universe_refresh_job()
+    assert "did not take a copy" not in p.decision_journal[0]["why"]
+
+
+def test_a_partial_list_is_not_kept_and_drops_nothing(box):
+    store.keep(box.path)
+    before = dict(box.docs[store.DOC])
+    assert store.keep(box.shipped, {"total": 1600, "added": 0, "removed": 200}) is False                # 200 of 1,800 gone
+    assert box.docs[store.DOC] == before and store.STATUS["partial"] and not store.tells_who_is_listed()
+    assert store.keep(box.path, {"total": 1621, "added": 1, "removed": 180}) is True                    # exactly a tenth is a market
+    assert not store.STATUS["partial"] and store.tells_who_is_listed()
+
+
+@pytest.mark.parametrize("day,ok", [("2026-12-23", True), ("2026-12-16", True), ("2026-12-15", False), ("", False), ("2026-12-24", False)])
+def test_only_a_recent_list_says_who_is_listed(box, day, ok):
+    store.STATUS["day"] = day
+    assert store.tells_who_is_listed() is ok
+
+
+def test_an_isin_change_is_noted_before_the_copy_and_survives_a_restart(box, monkeypatch):
+    """The stored list carries the new key: after a restart nothing differs any more."""
+    p = SimpleNamespace(positions={"HELD.NS": 1, "DONE.NS": 1, "PAST.NS": 1}, decision_journal=[], save=lambda: True)
+    now = datetime.utcnow().isoformat()
+    line = lambda a, t, **k: {"ts": now, "action": a, "ticker": t, **k}                                            # noqa: E731
+    p.decision_journal += [line("INSTRUMENT_ISIN_CHANGED", "HELD.NS", new_key="K2"), line("HISTORY_REFETCHED", "HELD.NS", key="K1"),
+                           line("INSTRUMENT_ISIN_CHANGED", "DONE.NS", new_key="K2"), line("HISTORY_REFETCHED", "DONE.NS", key="K2"),
+                           line("INSTRUMENT_ISIN_CHANGED", "SOLD.NS", new_key="K2"),
+                           {**line("INSTRUMENT_ISIN_CHANGED", "PAST.NS", new_key="K9"), "ts": "2020-01-01T00:00:00"}]
+    assert scheduler._refetch_owed_from_journal(p) == {"HELD.NS"}
+    order = []
+    monkeypatch.setattr("trading.calendars.is_trading_day", lambda *a: True)
+    monkeypatch.setattr("trading.universe_refresh.refresh_universe", lambda: {"total": 2678, "added": 0, "removed": 0, "added_names": [], "removed_names": []})
+    monkeypatch.setattr(scheduler, "_held_instrument_keys", lambda p: {"HELD.NS": "K1"})
+    monkeypatch.setattr(scheduler, "_note_isin_changes", lambda p, b: order.append(("noted", b)) or ["HELD.NS"])
+    monkeypatch.setattr(store, "keep", lambda **k: order.append(("kept", k["summary"]["total"])) or True)
+    monkeypatch.setattr(scheduler, "_corporate_actions_fetch_job", lambda w, force: order.append(("fetch", force)))
+    monkeypatch.setattr(scheduler, "_warn_isin_change_without_record", lambda *a: None)
+    monkeypatch.setattr(scheduler, "_push_phone_alerts", lambda *a: None)
+    monkeypatch.setattr("trading.universe_refresh.refresh_series_watch", lambda: {"total": 1, "scored": 1})
+    monkeypatch.setattr(state, "portfolio", lambda: p)
+    scheduler._universe_refresh_job()
+    assert order == [("noted", {"HELD.NS": "K1"}), ("kept", 2678), ("fetch", ["HELD.NS"])]
+
+
+def test_the_owners_purge_button_keeps_the_list_it_fetched(monkeypatch):
+    import inspect
+    from web.routes import positions
+    src = inspect.getsource(positions)
+    assert "universe_store.keep(summary=refreshed)" in src[src.index("refreshed = refresh_universe() or {}"):][:300]
 
 
 @pytest.mark.parametrize("day,runs", [("2026-12-23", 0), ("2026-12-22", 1), ("", 1)])
@@ -182,6 +234,9 @@ def test_a_late_store_a_wrong_date_or_a_broken_list_purges_nothing():
 
 def test_the_rebuild_passes_the_list_in_use(monkeypatch):
     monkeypatch.setattr(universes, "load_full_universe", lambda *a, **k: ["A.NS"])
+    monkeypatch.setattr(store, "tells_who_is_listed", lambda: False)
+    assert scheduler._listed_now() == set()                                         # the shipped copy lacks two months of listings
+    monkeypatch.setattr(store, "tells_who_is_listed", lambda: True)
     assert scheduler._listed_now() == {"A.NS"}
     monkeypatch.setattr(universes, "load_full_universe", lambda *a, **k: 1 / 0)
     assert scheduler._listed_now() == set()
@@ -192,6 +247,24 @@ def test_the_rebuild_passes_the_list_in_use(monkeypatch):
     monkeypatch.setattr(state.portfolio(), "save", lambda *a, **k: True); monkeypatch.setattr(state.portfolio(), "decision_journal", [])
     scheduler.refresh_liquid_universe("test")
     assert got["listed"] == {"A.NS"}
+
+
+@pytest.mark.parametrize("listed", [set(LISTED) | {"OLD.NS", "POOR.NS"}, set()])
+def test_a_dropped_stock_carries_its_real_reason(monkeypatch, listed):
+    p, cfg = state.portfolio(), state.cfg()
+    docs = [*(_doc(f"L{i}.NS") for i in range(4)), _doc("OLD.NS", "2026-12-01", 9e9), _doc("GONE.NS", vol=9e9), _doc("POOR.NS", vol=1.0)]
+    monkeypatch.setattr(scheduler, "_listed_now", lambda: listed)
+    monkeypatch.setattr(scheduler, "_watchlist_names", lambda p: set())
+    monkeypatch.setattr(db, "is_connected", lambda: True); monkeypatch.setattr(db, "history_tails", lambda n: iter(docs))
+    monkeypatch.setattr(db, "save_settings", lambda d, doc_id="default": True)
+    monkeypatch.setattr(cfg, "custom_universe", ("OLD.NS", "GONE.NS", "POOR.NS", "L1.NS"))
+    monkeypatch.setattr(p, "save", lambda *a, **k: True); monkeypatch.setattr(p, "decision_journal", []); monkeypatch.setattr(p, "universe_ledger", [])
+    scheduler.refresh_liquid_universe("test")
+    out = {r["ticker"]: r["reason"] for r in p.universe_ledger if r["move"] == "out"}
+    why = next(r["why"] for r in p.decision_journal if r["action"] == "UNIVERSE_BATCH")
+    assert "over 15 days older" in out["OLD.NS"] and out["POOR.NS"].startswith("below the turnover cut")
+    assert (out.get("GONE.NS") == "no longer on NSE's tradeable list") is bool(listed) and p.universe_batch["listed_checked"] is bool(listed)
+    assert f"{1 if listed else 0} no longer listed, 1 not trading" in why and ("was not checked" in why) is not bool(listed) and "cleared the checks above" in why
 
 
 # ---- D16: holdings first when the option list is cut
@@ -220,7 +293,43 @@ def test_holdings_are_read_first_and_the_cut_is_said(monkeypatch):
     monkeypatch.setattr(options_chain, "OPTION_CHAIN_MAX_TICKERS", 1)
     p.option_chain = {"asof": "2026-12-22", "history": {"ZHELD.NS": [1]}, "skipped_no_fo": []}
     scheduler.run_option_chain_snapshot("test")
-    assert "holdings among them: XHELD, YNONE" in p.decision_journal[-1]["why"]
+    assert "holdings among them: XHELD" in p.decision_journal[-1]["why"]
+
+
+def test_no_options_is_remembered_by_stock(monkeypatch):
+    """201 holdings, 90 with options: every one of them is read, and the picks too."""
+    p = state.portfolio()
+    held = [f"H{i:03d}.NS" for i in range(201)]
+    has = {t for i, t in enumerate(held) if i % 9 in (0, 2, 4, 6)} | {"PICK.NS"}
+    monkeypatch.setattr(p, "positions", {t: _pos(ticker=t) for t in held})
+    monkeypatch.setattr(p, "last_scan_picks", [{"ticker": "PICK.NS"}]); monkeypatch.setattr(p, "option_chain", {})
+    monkeypatch.setattr(p, "decision_journal", []); monkeypatch.setattr(p, "save", lambda *a, **k: True)
+    monkeypatch.setattr(scheduler, "_watchlist_names", lambda p: set()); monkeypatch.setattr(universes, "OWNER_UNIVERSE_2026_08_20", ())
+    monkeypatch.setattr(state, "engine", lambda: SimpleNamespace(broker=SimpleNamespace(is_connected=lambda: True)))
+    monkeypatch.setattr(ui, "to_instrument_keys", lambda names: {t: t for t in names})
+    box = SimpleNamespace(asked=[], down=set())
+
+    def snap(broker, tickers, key_of, today, pace_s=0):
+        box.asked.append(tickers)
+        ok = [t for t in tickers if t in has and t not in box.down]
+        return {"asof": f"2026-12-{len(box.asked):02d}", "ts": "", "rows": {t: {} for t in ok}, "skipped_no_fo": [t for t in tickers if t not in ok], "failed": []}
+    monkeypatch.setattr(options_chain, "snapshot_universe", snap)
+    for _ in range(3):
+        scheduler.run_option_chain_snapshot("test")
+    assert has <= set(box.asked[2]) and has <= set(p.option_chain["history"])
+    box.down = {"H000.NS"}                                                          # one empty answer is a failed request
+    scheduler.run_option_chain_snapshot("test")
+    assert "H000.NS" not in p.option_chain["no_fo"]
+    box.down = set()
+    scheduler.run_option_chain_snapshot("test")
+    assert "H000.NS" not in p.option_chain["no_fo"] and "H000.NS" in box.asked[4]
+    waiting = sorted(set(held) - has)                                               # the free places ask the longest-waiting first
+    p.option_chain["no_fo"] = {t: "2026-12-01" if t == waiting[-1] else "2026-12-20" for t in waiting}
+    scheduler.run_option_chain_snapshot("test")
+    assert set(box.asked[5][:91]) == has and box.asked[5][91] == waiting[-1] and len(box.asked[5]) == 120
+    p.option_chain = {"asof": "2020-01-01", "history": {}, "no_fo": {"H001.NS": date.today().isoformat()}}
+    monkeypatch.setattr(options_chain, "snapshot_universe", lambda *a, **k: {"asof": "x", "ts": "", "rows": {"H000.NS": {}}, "skipped_no_fo": [], "failed": []})
+    assert scheduler.read_option_chain_now("H000")["status"] == "ok" and "H001.NS" in p.option_chain["no_fo"]
 
 
 def test_the_scan_page_says_who_was_left_out(monkeypatch):

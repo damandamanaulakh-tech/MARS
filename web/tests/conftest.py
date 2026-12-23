@@ -113,7 +113,7 @@ def _no_stock_list_download(monkeypatch):
     def refused(*a, **k):
         raise RuntimeError("no stock-list download in tests")
     monkeypatch.setattr(ur, "fetch_master_text", refused)
-    monkeypatch.setattr(universe_store, "STATUS", {"day": universe_store._today(), "source": "test", "kept": None})
+    monkeypatch.setattr(universe_store, "STATUS", {"day": universe_store._today(), "source": "test", "kept": None, "partial": False})
 
 
 @pytest.fixture(autouse=True)

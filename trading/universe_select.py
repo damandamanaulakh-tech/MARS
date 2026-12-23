@@ -132,7 +132,8 @@ def select_liquid_universe(docs: Iterable[dict],
     known = {t.upper() for t in listed} if listed and len(listed) >= MIN_LISTED else None
     scored: list[tuple[float, str]] = []
     ends: dict = {}
-    thin = illiquid = fund = unlisted = 0
+    thin = illiquid = fund = 0
+    unlisted: list = []
     for doc in docs or []:
         ticker = (doc or {}).get("ticker") or ""
         if not ticker or ticker.upper() in banned:
@@ -141,7 +142,7 @@ def select_liquid_universe(docs: Iterable[dict],
             fund += 1
             continue
         if known is not None and ticker.upper() not in known:
-            unlisted += 1
+            unlisted.append(ticker)
             continue
         turnover = median_turnover(doc.get("candles"), lookback)
         if turnover is None:
@@ -162,7 +163,7 @@ def select_liquid_universe(docs: Iterable[dict],
     except ValueError:
         cutoff = ""
     fresh = [(v, t) for v, t in scored if ends[t] >= cutoff]
-    old, scored = len(scored) - len(fresh), fresh
+    old, scored = sorted(t for _v, t in scored if ends[t] < cutoff), fresh
     scored.sort(key=lambda kv: (-kv[0], kv[1]))
     picked = [t for _v, t in scored[:int(target)]]
 
@@ -174,13 +175,14 @@ def select_liquid_universe(docs: Iterable[dict],
         "tickers": tickers,
         "ranked": [{"ticker": t, "turnover": round(v, 2)}
                    for v, t in scored[:int(target)]],
-        "sample": len(scored) + thin + illiquid + old,
+        "sample": len(scored) + thin + illiquid + len(old),
         "judged": len(scored),
         "skipped_thin": thin,
         "skipped_illiquid": illiquid,
         "skipped_fund": fund,
-        "skipped_unlisted": unlisted,
-        "skipped_old": old,
+        "skipped_unlisted": len(unlisted),
+        "skipped_old": len(old),
+        "unlisted": sorted(unlisted), "old": old,
         "held_added": sorted(held),
         "short_by": max(0, int(target) - len(picked)),
     }

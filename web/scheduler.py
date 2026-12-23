@@ -475,16 +475,24 @@ def _universe_refresh_job() -> None:
     # Owner order 2026-10-21 (the BLSE split): the keys the held names had
     # BEFORE today's master lands, so a changed ISIN is seen and journaled.
     before_keys = _held_instrument_keys(p)
+    changed: list = []
     try:
         from trading.universe_refresh import refresh_universe
         s = refresh_universe()
+        # before the copy is stored: after a restart the stored list carries the
+        # new key, and the change could no longer be seen (row D28, review)
+        try:
+            changed = _note_isin_changes(p, before_keys)
+        except Exception:
+            log.exception("[08:50] ISIN check failed")
         from . import db, universe_store
-        kept = universe_store.keep()
+        kept = universe_store.keep(summary=s)
         entry = {
             "ts": _dt.utcnow().isoformat(), "action": "UNIVERSE_REFRESH",
             "why": (f"Fresh NSE list from Upstox: {s['total']} stocks "
                     f"(+{s['added']} new, -{s['removed']} delisted/moved)."
-                    + ("" if kept or not db.is_connected() else
+                    + (" Over a tenth of the last list is missing: taken for a partial answer, not stored, and no stock is dropped by it."
+                       if universe_store.STATUS["partial"] else "" if kept or not db.mongo_expected() else
                        " The database did not take a copy: after a restart today the older list is back until it is fetched again.")),
             "total": s["total"], "added": s["added_names"],
             "removed": s["removed_names"],
@@ -510,7 +518,6 @@ def _universe_refresh_job() -> None:
     # corporate-action rows for every held name land in Mongo for the
     # ex-date adjuster. Isolated: a failure here never costs the universe.
     try:
-        changed = _note_isin_changes(p, before_keys)
         _corporate_actions_fetch_job("08:50", force=changed)
         _warn_isin_change_without_record(p, changed)
     except Exception:
@@ -1285,11 +1292,15 @@ def _refetch_owed_from_journal(p) -> set:
     queues die with a restart; the journal does not, so an adjustment made
     just before a restart still gets its history replaced (a stored series
     with old raw bars under new adjusted ones reads as a -50% crash to the
-    momentum score and the danger tripwires)."""
+    momentum score and the danger tripwires). A held name re-listed under a new
+    ISIN is owed one too, until a re-fetch landed on that key (row D28 review:
+    the stored stock list already carries the new key after a restart, so the
+    08:50 comparison no longer sees the change)."""
     from datetime import datetime as _dt, timedelta as _td
     cutoff = (_dt.utcnow() - _td(days=REFETCH_OWED_DAYS)).isoformat()
     last_applied: dict = {}
     last_refetch: dict = {}
+    relisted: dict = {}
     for e in (p.decision_journal or [])[-3000:]:
         act = e.get("action")
         ts = str(e.get("ts") or "")
@@ -1299,7 +1310,12 @@ def _refetch_owed_from_journal(p) -> set:
             last_applied[e.get("ticker")] = max(ts, last_applied.get(e.get("ticker"), ""))
         elif act == "HISTORY_REFETCHED":
             last_refetch[e.get("ticker")] = max(ts, last_refetch.get(e.get("ticker"), ""))
-    return {t for t, ts in last_applied.items() if t and last_refetch.get(t, "") < ts}
+            if relisted.get(e.get("ticker")) == e.get("key"):
+                relisted.pop(e.get("ticker"), None)
+        elif act == "INSTRUMENT_ISIN_CHANGED" and ts >= cutoff:
+            relisted[e.get("ticker")] = e.get("new_key")
+    return ({t for t, ts in last_applied.items() if t and last_refetch.get(t, "") < ts}
+            | {t for t in relisted if t in (getattr(p, "positions", None) or {})})
 
 
 def apply_corporate_actions_job(where: str = "manual", today=None) -> list:
@@ -2365,16 +2381,19 @@ def run_option_chain_snapshot(where: str = "manual") -> dict:
         # Row D16: this was sorted(all of them)[:120], so a holding late in the
         # alphabet was never read. Holdings first, then today's picks, the
         # watch list and the owner's list; within each, a stock whose options
-        # were read before leads, and one the last run found without options
-        # goes to the very end (it costs a call and has nothing to read).
+        # were read before leads. One found without options waits behind them all,
+        # longest-waiting first, so only free places ask it again. Remembered by
+        # stock, not by run (review): each run asks other stocks.
         before = p.option_chain or {}
-        seen, none = set(before.get("history") or {}), set(before.get("skipped_no_fo") or [])
+        seen = set(before.get("history") or {})
+        no_fo = {t: d for t, d in (before.get("no_fo") or dict.fromkeys(before.get("skipped_no_fo") or [], today)).items()
+                 if t not in seen}
         groups = (sorted(p.positions), [pk.get("ticker") for pk in (p.last_scan_picks or []) if pk.get("ticker")],
                   sorted(_watchlist_names(p)), sorted(_OWNER))
         ordered = list(dict.fromkeys(t for g in groups for t in sorted(g, key=lambda t: t not in seen)))
-        ordered.sort(key=lambda t: t in none)
+        ordered.sort(key=lambda t: no_fo.get(t, ""))
         tickers, cut = ordered[:OPTION_CHAIN_MAX_TICKERS], ordered[OPTION_CHAIN_MAX_TICKERS:]
-        cut_held = [t for t in cut if t in p.positions and t not in none]
+        cut_held = [t for t in cut if t in p.positions and t not in no_fo]
         keys = to_instrument_keys(tickers)
         snap = snapshot_universe(broker, tickers, keys.get,
                                  _date.today(), pace_s=OPTION_CHAIN_PACE_S)
@@ -2393,7 +2412,10 @@ def run_option_chain_snapshot(where: str = "manual") -> dict:
             rows = [x for x in rows if x[0] != snap["asof"]]
             rows.append((snap["asof"], r.get("pcr_oi"), r.get("iv_skew")))
             hist[t] = rows[-HISTORY_KEEP:]
-        p.option_chain = {"asof": snap["asof"], "ts": snap["ts"],
+        # an empty answer for a stock whose options were read before is a failed
+        # request, not a stock without options
+        no_fo.update({t: today for t in snap["skipped_no_fo"] if t not in seen})
+        p.option_chain = {"asof": snap["asof"], "ts": snap["ts"], "no_fo": no_fo,
                           "rows": snap["rows"], "history": hist,
                           "skipped_no_fo": snap["skipped_no_fo"],
                           "failed": snap["failed"], "scope": "universe"}
@@ -2492,6 +2514,7 @@ def read_option_chain_now(ticker: str, where: str = "owner-button") -> dict:
     else:
         cur = {"asof": asof, "ts": snap["ts"], "rows": {t: row},
                "history": dict(cur.get("history") or {}),
+               "no_fo": dict(cur.get("no_fo") or {}),
                "skipped_no_fo": [], "failed": [], "scope": "single"}
     hist = dict(cur.get("history") or {})
     kept = [x for x in (hist.get(t) or []) if x[0] != asof]
@@ -3892,8 +3915,12 @@ def _watchlist_names(p) -> set:
 
 
 def _listed_now() -> set:
-    """The tradeable list in use; empty (= no check) when it cannot be read."""
+    """The tradeable list in use; empty (= no check) when it cannot be read, is
+    the weeks-old copy shipped with the app, or came in partial."""
     from trading.universes import load_full_universe
+    from . import universe_store
+    if not universe_store.tells_who_is_listed():
+        return set()
     try:
         return set(load_full_universe(strict=True))
     except Exception:                                      # noqa: BLE001
@@ -3985,7 +4012,7 @@ def refresh_liquid_universe(where: str = "weekly") -> dict:
             db.history_tails(40), target=target,
             blocklist=getattr(cfg, "ticker_blocklist", ()) or (),
             always_include=sorted(carry),
-            exclude=funds, listed=_listed_now())
+            exclude=funds, listed=(listed := _listed_now()))
         if weekly_step_abandoned():
             return res              # row D10: a late list never replaces a newer one
         picked = res["tickers"]
@@ -4031,6 +4058,7 @@ def refresh_liquid_universe(where: str = "weekly") -> dict:
             "skipped_illiquid": res["skipped_illiquid"],
             "skipped_fund": res.get("skipped_fund", 0),
             "skipped_unlisted": res.get("skipped_unlisted", 0), "skipped_old": res.get("skipped_old", 0),
+            "listed_checked": bool(listed),
             "added": added, "dropped": dropped,
             "held_added": res.get("held_added", []),
             # Owner order 2026-09-10 item 8: which watched names were carried
@@ -4079,6 +4107,10 @@ def refresh_liquid_universe(where: str = "weekly") -> dict:
                     reason = ("a fund unit (ETF / liquid fund, ISIN INF...), "
                               "not a company share — fund units are never "
                               "scanned (2026-10-16)")
+                elif t in (res.get("unlisted") or ()):
+                    reason = "no longer on NSE's tradeable list"
+                elif t in (res.get("old") or ()):
+                    reason = "its last price is over 15 days older than the other stocks': not trading"
                 elif t not in always_set:
                     reason = ("below the turnover cut (not in the top "
                               f"{target}) and not held / watched / "
@@ -4098,7 +4130,7 @@ def refresh_liquid_universe(where: str = "weekly") -> dict:
                      f"cut so their accumulated reasoning survives.")
         note = ("" if not res["short_by"] else
                 f" SHORT BY {res['short_by']}: only {res['judged']} of the "
-                f"{res['sample']} stored names cleared the liquidity floor, "
+                f"{res['sample']} stored names cleared the checks above, "
                 f"so this is the top of what is stored, not a full {target}.")
         _journal("UNIVERSE_BATCH",
                  f"[{where}] Tradeable universe rebuilt by median rupee "
@@ -4109,7 +4141,9 @@ def refresh_liquid_universe(where: str = "weekly") -> dict:
                  f"{res['skipped_illiquid']} below the Rs "
                  f"{_us.MIN_TURNOVER / 1e7:.0f} crore entry-gate floor, "
                  f"{res.get('skipped_fund', 0)} fund unit(s) (ETF / liquid "
-                 f"fund) left out — not company shares."
+                 f"fund) left out — not company shares. "
+                 f"{res.get('skipped_unlisted', 0)} no longer listed, {res.get('skipped_old', 0)} not trading (last price over 15 days behind)."
+                 + ("" if listed else " Who is still listed was not checked: the stock list in use is old or partial.")
                  + note,
                  added=added[:25], dropped=dropped[:25],
                  sample=res["sample"], short_by=res["short_by"])

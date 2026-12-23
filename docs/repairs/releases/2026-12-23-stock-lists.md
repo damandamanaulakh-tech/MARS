@@ -18,14 +18,18 @@ MARS Upgrade Table rows D12, D13, D16 and D28: approved. 23 Dec 2026: "Keep ship
 
 - **D28** (`web/universe_store.py`): after each good fetch the list goes to the database with its day; at start-up it is put back
   before anything reads the list. A copy that is short, malformed, over 45 days old or dated ahead is not used. The catch-up
-  goes by the list's day. If the database does not take the copy, the 08:50 journal line says so.
+  goes by the list's day. If the database does not take the copy, the 08:50 journal line says so. A list that lost over a tenth
+  of the last one in one fetch is taken for a partial answer and not stored. A holding re-listed under a new ISIN is noted
+  before the copy is stored, and its history re-fetch stays owed across a restart until it has landed.
 - **D12**: the label is now "stale copy from <date>" and `/healthz` shows, under `universe`, the day and source of the stock list
   and of the key list.
 - **D13** (`trading/universe_select.py`): a stock that is not on the tradeable list, or whose last bar is more than 15 days behind the day
   most of the store reaches, is not ranked. Holdings, watched names and your own list ride along as before. A tradeable list
-  under 1,000 names is treated as a fault: no check, no purge. The Scan page's batch line counts both groups.
+  under 1,000 names, over a week old, partial, or the copy shipped with the app decides nothing: no check, no purge, and the
+  journal and the Scan page say so. Each dropped stock carries its real reason in the move list.
 - **D16**: holdings first, then today's picks, the watch list, your list. A stock whose options were read before leads its group;
-  one the last run found to have no options goes last. The journal says how many were cut and names any holding among them.
+  one found without options waits behind everyone, longest-waiting first, so only free places ask it again. One empty answer for
+  a stock whose options were read before is a failed request. The journal says how many were cut and names any holding among them.
 
 ## Money impact
 
@@ -35,12 +39,15 @@ are display (trigger T12W_0102, two register rows).
 
 ## Known limits
 
-- 15 days and 1,000 names are ASSUMED.
+- 15 days, 1,000 names, one week and one tenth are ASSUMED.
 - With more than 120 holdings that have options, the last ones alphabetically among those never read before are still cut; the
   journal names them.
 - An old key list is still used for prices when nothing newer can be had: a wrong label was the fault, not the fallback.
 
 ## Tests
 
-- `web/tests/test_stock_lists_2026_12_23.py` (15). Mutation check: 33 of 33 guards caught.
+- `web/tests/test_stock_lists_2026_12_23.py` (26). Mutation check: 54 of 54 guards caught.
+- Independent review (one reader on this batch, then a skeptic): eight points, each reproduced, all fixed: the shipped list could
+  drop recent listings; the restored list hid a re-listed holding's owed history; "no options" was remembered for one run only;
+  one failed answer skipped a holding; three wrong reasons; a partial list; a silent lost copy; the purge button's list.
 - Full suite pending.
