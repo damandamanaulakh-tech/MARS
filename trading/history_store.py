@@ -28,14 +28,19 @@ log = logging.getLogger(__name__)
 
 
 def download_ticker_history(broker, instrument_key: str, years: int,
-                            today: date, top_up: bool = False) -> Optional[pd.DataFrame]:
+                            today: date, top_up: bool = False,
+                            enough: int = 0) -> Optional[pd.DataFrame]:
     """Pull `years` of daily candles for one instrument, paginating 365d at a
     time (Upstox caps the range per call). Returns a deduped ascending frame.
 
     `top_up` (row D27): the daily / weekly top-up. No request is repeated on the
     spot (its failed names get their own second try), a refused NEWEST year
     raises, and a refused OLDER year is left for the next top-up: the newer one
-    is returned with attrs["complete"] = False."""
+    is returned with attrs["complete"] = False.
+
+    `enough` (the re-download of a held stock after a split): once this many
+    years have answered, an older one refused twice ends the download instead of
+    failing it - the days a rule reads are then on the new price at once."""
     if broker is None or not instrument_key:
         return None
     # a refusal must raise to be told from "no candles"; a client without that
@@ -54,11 +59,13 @@ def download_ticker_history(broker, instrument_key: str, years: int,
         try:
             df = ask(instrument_key, start.isoformat(), end.isoformat())
         except Exception as e:
-            if not top_up:
+            try:
+                if top_up:
+                    raise
                 df = ask(instrument_key, start.isoformat(), end.isoformat())
-            elif not frames:
-                raise
-            else:
+            except Exception:
+                if len(frames) < (1 if top_up else enough or years):
+                    raise
                 log.warning("older year of %s not answered: %s", instrument_key, e)
                 complete = False
                 break
@@ -164,6 +171,7 @@ def top_up_history(broker, ticker_to_key: dict[str, str],
     ok = skipped = failed = 0
     failed_names: list = []
     remaining = 0
+    reach: dict = {}            # last day Upstox gave -> stocks (row D27)
     fresh_cutoff = (today - timedelta(days=fresh_within_days)).isoformat()
     started = time.monotonic()
     stopped = ""
@@ -196,6 +204,7 @@ def top_up_history(broker, ticker_to_key: dict[str, str],
             asked = bool((doc or {}).get("asked_2y"))
             if end and end >= fresh_cutoff and (asked or len(doc.get("candles") or []) >= SHORT_DOC_BARS):
                 skipped += 1
+                reach[end] = reach.get(end, 0) + 1
                 continue
             # AUDIT S-10 (2026-10-02): a NEW name used to get one 366-day
             # window (~248 bars) while the momentum score needs 252, so it
@@ -241,6 +250,8 @@ def top_up_history(broker, ticker_to_key: dict[str, str],
                 failed_names.append(ticker)
                 continue
             ok += 1
+            last = new.index[-1].strftime("%Y-%m-%d")
+            reach[last] = reach.get(last, 0) + 1
         except Exception as e:
             log.warning("weekly top-up failed for %s: %s", ticker, e)
             failed += 1
@@ -248,6 +259,7 @@ def top_up_history(broker, ticker_to_key: dict[str, str],
     return {"ok": ok, "skipped_fresh": skipped, "failed": failed,
             "total": len(ticker_to_key), "remaining": remaining,
             "stopped": stopped, "failed_tickers": failed_names,
+            "prices_to": max(reach, key=lambda d: (reach[d], d), default=""),
             # row S30: WHICH names a bounded run did not reach, in order, so
             # the daily top-up can start with them next time and name them
             "remaining_tickers": ([t for t, _ in items[len(items) - remaining:]]

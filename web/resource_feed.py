@@ -277,12 +277,15 @@ def _daily_price_rows(now: datetime) -> list:
     due = sessions[0] if (ist.hour, ist.minute) >= (9, 0) or sessions[0] != ist.date().isoformat() else sessions[1]
     status = ("UNKNOWN" if led is None else "DATA_NEEDED" if not rep else "STALE" if str(rep.get("day")) < due else
               "FAILED" if failed and not (rep.get("refreshed") or rep.get("fresh")) else
-              "PARTIAL" if failed or no_key or rep.get("not_reached") else "STORED")
+              "PARTIAL" if failed or no_key or rep.get("not_reached") or
+              (rep.get("prices_to") and str(rep["prices_to"]) < str(rep.get("prices_due") or "")) else "STORED")
     bad = []
     if failed:
         bad.append(f"Not refreshed or not saved: {scheduler._topup_names(failed, held)}")
     if no_key:
         bad.append(f"No Upstox key (renamed, delisted or moved to another series): {scheduler._topup_names(no_key, held)}")
+    if rep.get("prices_to") and str(rep["prices_to"]) < str(rep.get("prices_due") or ""):
+        bad.append(f"Upstox's prices stop at {rep['prices_to']}: the day {rep['prices_due']} is not there yet")
     if rep.get("not_reached"):
         bad.append(f"{rep['not_reached']} name(s) not reached inside the time limit")
     out.append({"key": "daily_prices", "name": "Daily prices of the stocks the app scans and holds",
@@ -313,7 +316,8 @@ def _daily_price_rows(now: datetime) -> list:
                            "No evening file has been stored yet." if not rep.get("day") else
                            f"{rep.get('added', 0)} bar(s) added at the last run"
                            + (f", first bar for {rep['new']} new listing(s)" if rep.get("new") else "")
-                           + (f"; {rep['behind']} stock(s) wait for the weekly Upstox pull (a split or bonus, or a gap)"
+                           + (f"; {rep['behind']} stock(s) wait for the "
+                              + ("missing file" if rep.get("missing") else "weekly Upstox pull (a split or bonus, or a gap)")
                               if rep.get("behind") else "") + "."),
                 "remedy": "Automatic at 19:40 and 21:10 IST on trading days; a missed evening is made up for a week. "
                           "For screens only: no buy or sell rule reads these bars."})

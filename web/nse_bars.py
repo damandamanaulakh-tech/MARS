@@ -24,6 +24,7 @@ from datetime import date, datetime
 log = logging.getLogger(__name__)
 SESSIONS = 5                    # a missed evening is made up for a week
 MAX_MOVE = 0.30                 # beyond this only a split (or a rarity) explains it
+SAME_CLOSES = (200, 0.90)       # this many stocks, this share: a day without a file was no session
 REPORT_KEY = "nse_bars_report"  # settings doc "data_refresh"
 
 
@@ -41,6 +42,19 @@ def _share_action_between(symbol: str, after: str, upto: str) -> bool:
     words = ("demerger", "spin off", "spin-off", "scheme of arrangement", "capital reduction")
     return any(after < (tca.iso_date(r.get("exDate")) or "") <= upto
                and any(w in str(r.get("subject") or "").lower() for w in words) for r in rows)
+
+
+def _was_no_session(gap: str, first: str, held: dict, leave, rows: dict) -> bool:
+    """A day whose file never comes may be a holiday the app's list lacks. The
+    next file tells: if its previous closes are the closes already stored for
+    nearly every stock, nothing traded in between."""
+    before = [(end, last, rows[t[:-3]][5]) for t, (end, last, _) in held.items()
+              if t not in leave and first <= end < gap and t[:-3] in rows]
+    if not before:
+        return False
+    usual = max(e for e, _, _ in before)
+    same = [_same_price(prev, last) for end, last, prev in before if end == usual]
+    return len(same) >= SAME_CLOSES[0] and sum(same) >= SAME_CLOSES[1] * len(same)
 
 
 def run(where: str, today: date | None = None, fetch=None) -> dict:
@@ -75,18 +89,20 @@ def _run(where, today, fetch) -> dict:
         return {}
     listed = {t for t in load_full_universe()} - leave
     rep = {"at": datetime.utcnow().isoformat(), "day": "", "added": 0, "new": 0, "refused": 0,
-           "action": set(), "other": set(), "missing": []}
+           "action": set(), "other": set(), "missing": [], "no_session": [], "read": ""}
     shown: set = set()
     for iso in days:
         # a day whose file is missing is never stepped over: a stock that closed
         # unchanged would pass the previous-close test with that day left out
-        gap = max(rep["missing"], default="")
-        want = [t for t, (end, *_) in held.items() if t not in leave and max(first, gap) <= end < iso]
         got = fetch(date.fromisoformat(iso))
         if not got:
             rep["missing"].append(iso)
             continue
         rows, add, new = got["rows"], [], []
+        gap = max(rep["missing"], default="")
+        if gap and _was_no_session(gap, first, held, leave, rows):
+            rep["no_session"], rep["missing"], gap = rep["no_session"] + rep["missing"], [], ""
+        want = [t for t, (end, *_) in held.items() if t not in leave and max(first, gap) <= end < iso]
         for t in want:
             sym = t[:-3] if t.endswith(".NS") else t
             row = rows.get(sym)
@@ -113,13 +129,16 @@ def _run(where, today, fetch) -> dict:
             held[t] = [iso, bar[4], up]
         for t, bar in new:
             held[t] = [iso, bar[4], ""]
-        rep["day"], shown = iso, set(rows)
+        rep["read"], shown = iso, set(rows)
+    # the day most of these stocks really reach, whatever was read tonight
+    ends = sorted(held[t][0] for t in listed if t in held)
+    rep["day"] = ends[len(ends) // 2] if ends else ""
     # listed stocks that traded on the last day read and still lack it
-    rep["behind"] = sum(1 for t in listed if t in held and held[t][0] < rep["day"] and t[:-3] in shown)
-    rep["last_ok"] = rep["at"] if rep["day"] else ""
-    if not rep["day"]:                                      # NSE answered nothing: what was stored before still stands
-        old = (db.load_settings(doc_id="data_refresh") or {}).get(REPORT_KEY) or {}
-        rep.update({k: old.get(k) or rep[k] for k in ("day", "last_ok", "behind")})
+    rep["behind"] = sum(1 for t in listed if t in held and held[t][0] < rep["read"] and t[:-3] in shown)
+    rep["last_ok"] = rep["at"] if rep["read"] else ""
+    old = (db.load_settings(doc_id="data_refresh") or {}).get(REPORT_KEY) or {}
+    if rep["read"] < str(old.get("read") or ""):            # less was read than before: the earlier count still stands
+        rep.update({k: old.get(k) or rep[k] for k in ("last_ok", "behind", "read")})
     rep["action"], rep["other"] = sorted(rep["action"]), sorted(rep["other"])
     db.save_settings({REPORT_KEY: {**rep, "action": rep["action"][:60], "other": rep["other"][:60]}},
                      doc_id="data_refresh")
@@ -136,7 +155,7 @@ def _run(where, today, fetch) -> dict:
 def _line(rep: dict) -> str:
     names = lambda xs: ", ".join(xs[:10]) + (f" and {len(xs) - 10} more" if len(xs) > 10 else "")     # noqa: E731
     return (f"NSE's end-of-day file: {rep['added']} daily bar(s) added for listed stocks outside the scan list, up to "
-            f"{rep['day']}"
+            f"{rep['read']}"
             + (f"; first bar for {rep['new']} new listing(s)" if rep["new"] else "")
             + (f"; {rep['refused']} not confirmed by the database" if rep["refused"] else "")
             + (f"; left for the weekly Upstox pull because of a split, bonus or rights issue: {names(rep['action'])}"
@@ -144,4 +163,5 @@ def _line(rep: dict) -> str:
             + (f"; left because NSE's previous close is not the stored one or the move is too large: {names(rep['other'])}"
                if rep["other"] else "")
             + (f"; no file for {', '.join(rep['missing'])}" if rep["missing"] else "")
+            + (f"; {', '.join(rep['no_session'])} was no session (every previous close is the stored one)" if rep["no_session"] else "")
             + ". Screens only: no buy or sell rule reads these bars.")

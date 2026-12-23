@@ -1221,9 +1221,10 @@ def _refetch_history(ticker: str, where: str, broker=None, today=None) -> bool:
             # save_history_doc is silent when Mongo is down — never journal a
             # replacement that did not land
             raise RuntimeError("Mongo offline — the stored history cannot be replaced")
-        df = download_ticker_history(broker, key, HISTORY_REFETCH_YEARS, today or date.today())
+        df = download_ticker_history(broker, key, HISTORY_REFETCH_YEARS, today or date.today(), enough=3)
         if df is None or df.empty:
             raise RuntimeError("Upstox returned no candles")
+        whole = df.attrs.get("complete", True)
         # row S22: the replacement is put on one share basis first (the old
         # doc's stamp and the holding's own evidence), like every other write
         # A replacement whose basis could not be checked (the old doc could
@@ -1246,7 +1247,9 @@ def _refetch_history(ticker: str, where: str, broker=None, today=None) -> bool:
             "why": ("Stored history REPLACED by a fresh full fetch on the current key "
                     "(Upstox back-adjusts the series for the split/bonus; merging new "
                     "adjusted bars onto old raw ones would leave a step). The one "
-                    "documented exception to merge-never-replace."),
+                    "documented exception to merge-never-replace."
+                    + ("" if whole else f" Upstox refused an older year twice, so the history now starts {doc['start']}; "
+                       "the years the scan and the exit check read are complete.")),
         })
         _HISTORY_REFETCH_DUE.discard(ticker)
         return True
@@ -3730,7 +3733,8 @@ def refresh_breadth_store(where: str = "manual") -> dict:
         # 2026-10-16: ONE pass over the store gives the reading the gate
         # reads — the study panel the 40-65% band was measured on — with the
         # whole-store number (fund units left out) beside it as context.
-        reading = gate_breadth(db.history_tails(dma + 5), dma=dma,
+        # + 15: up to a week of NSE's evening bars is left out of the gate's view
+        reading = gate_breadth(db.history_tails(dma + 15), dma=dma,
                                exclude=fund_unit_tickers())
         if reading is None:
             log.info("[breadth:%s] no usable full-store reading "
@@ -5372,24 +5376,29 @@ def _daily_universe_topup(only=None, second_try_follows: bool = False) -> bool:
         failed = list(summ.get("failed_tickers") or [])
         _save_topup_carry(left if only is None else list(dict.fromkeys(carry + left)))
         from trading.corporate_actions import recent_sessions
-        done = recent_sessions(date.today(), 2)
+        due = next((d for d in recent_sessions(date.today(), 2) if d < date.today().isoformat()), "")
+        got_to = str(summ.get("prices_to") or "")
         _save_topup_report({
             "day": date.today().isoformat(), "at": _dt.utcnow().isoformat(), "retry": only is not None,
-            # the last session that was over when this ran: the day its bars go up to
-            "prices_to": next((d for d in done if d < date.today().isoformat()), ""),
+            # the day most of the stocks' Upstox prices really reach, and the
+            # last session that was over when this ran
+            "prices_to": got_to, "prices_due": due,
             "asked": len(names), "refreshed": summ.get("ok", 0), "fresh": summ.get("skipped_fresh", 0),
             "failed": failed + (left if only is not None else []), "no_key": no_key,
             "not_reached": len(left) if only is None else 0})
         stopped = summ.get("stopped") == "time_budget" and left
-        if summ.get("failed") or stopped or no_key or only is not None:
+        late = bool(got_to and due and got_to < due)
+        if summ.get("failed") or stopped or no_key or late or only is not None:
             what = "Daily top-up for the custom universe" if only is None else "Daily top-up, second try of the names that failed"
             why = (f"{what}: {summ.get('ok', 0)} "
                    f"refreshed, {summ.get('skipped_fresh', 0)} already fresh, "
                    f"{summ.get('failed', 0)} FAILED of {summ.get('total', 0)}.")
             if failed:
                 why += (f" Not refreshed or not saved: {_topup_names(failed, held_set)}."
-                        + (" They are asked once more before the 09:20 scan, for at most five minutes."
+                        + (" They are asked once more before the 09:20 scan, for about five minutes at most."
                            if second_try_follows else ""))
+            if late:
+                why += f" Upstox's prices stop at {got_to}: the day {due} is not there yet."
             if no_key:
                 why += (f" {len(no_key)} name(s) have no Upstox key today (renamed, delisted or moved to another "
                         f"series) and get no price from it: {_topup_names(no_key, held_set)}.")
