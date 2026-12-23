@@ -6578,5 +6578,33 @@
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""
+  },
+  {
+    "id": "NEW-35",
+    "priority": "P2",
+    "area": "Data",
+    "finding": "The price store writes impossible bars (future date, zero price, high below low); a sector index keeps a missed day for ever; the first FII row of each window is stored under a guessed day and sessions without a report are not named; prices a scan downloads are dropped after one use.",
+    "impact": "PLUMBING: a bad bar could reach a score or a range; a sector card with a hole; one FII flow on two days (outside the five days scored); repeated downloads in the scan window.",
+    "source_severity": "MEDIUM",
+    "source_status": "Upgrade table rows D14, D15, D18, D29 (approved)",
+    "updated_state": "LOCAL_TESTED",
+    "review_note": "",
+    "draft_state": "BUILT",
+    "proposed_fix": "Check bars before storing and merging; ask again for a day most sector indices have; do not store the guessed first FII row and name the gaps; keep a scan's Upstox downloads, merged like a top-up.",
+    "effort": "M",
+    "source_evidence": "docs/repairs/releases/2026-12-23-price-bars.md",
+    "source_origin": "MARS Upgrade Table rows D14, D15, D18, D29",
+    "owner_decision": "Rows D14, D15, D18, D29 approved; 23 Dec 2026: Keep shipping the pending approved.",
+    "owner_note": "",
+    "current_evidence": "docs/repairs/releases/2026-12-23-price-bars.md",
+    "related_id": "NEW-34",
+    "acceptance": "No stored bar is dated ahead, has a price of zero or a high below its low; a day one sector index missed is filled or named the next day; each NSDL flow stands on one day; a stock downloaded in the first category pass is read from the store in the second.",
+    "workflow": "IN_PROGRESS",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "web/tests/test_price_bars_2026_12_23.py (26); mutation check 40 of 40. Full suite pending.",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": ""
   }
 ]

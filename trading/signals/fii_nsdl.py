@@ -124,7 +124,12 @@ def shift_to_trading_dates(rows: list) -> list:
 
     Each value belongs to the report date immediately BEFORE its own in the
     series; the first falls back to the previous weekday. Same rule as the
-    backfill script — the two must never disagree."""
+    backfill script — the two must never disagree.
+
+    Measured for row D18 (23 Dec 2026) against NSE's own figures: of the 17
+    reports of 2018-2022 that followed a session without one (a bank holiday
+    the exchange traded on), 11 carry both days together and 6 the earlier day
+    alone; none carries the later day alone. So the earlier day stays right."""
     rows = sorted(rows)
     if not rows:
         return []
@@ -136,6 +141,19 @@ def shift_to_trading_dates(rows: list) -> list:
     for i in range(1, len(rows)):
         shifted.append((rows[i - 1][0], *rows[i][1:]))
     return shifted
+
+
+def missing_sessions(rows: list, is_session) -> list:
+    """Sessions inside the period without a flow of their own (row D18)."""
+    have = {r[0] for r in rows}
+    if not have:
+        return []
+    d, last, out = date.fromisoformat(min(have)), date.fromisoformat(max(have)), []
+    while d < last:
+        if is_session(d) and d.isoformat() not in have:
+            out.append(d.isoformat())
+        d += timedelta(days=1)
+    return out
 
 
 def recent_rows(months: int = 2) -> Optional[list]:
@@ -163,4 +181,7 @@ def recent_rows(months: int = 2) -> Optional[list]:
     if not raw:
         return None
     rows = [(d.isoformat(), b, s, n) for d, (b, s, n) in sorted(raw.items())]
-    return shift_to_trading_dates(rows)
+    # Row D18: the first row's day is a guess (its previous report is outside
+    # the window). An earlier run stored that flow under its real day; a guess
+    # beside it would count the flow twice.
+    return shift_to_trading_dates(rows)[1:]
