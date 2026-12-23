@@ -20,7 +20,7 @@ import numpy as np
 from trading import category_budget as cb
 from trading import stock_profile as SP
 
-from . import score_record
+from . import option_card, score_record
 
 log = logging.getLogger("sourceborn.web")
 FOLDER = Path(__file__).resolve().parents[1] / "research" / "formula_batch_2026_12_24"
@@ -187,6 +187,7 @@ def view(ticker: str) -> dict:
     part("standing", lambda: scan_standing(p, ticker))
     part("signals", lambda: score_record.signals(p, ticker))
     part("parts", lambda: parts(p, ticker))
+    part("options", lambda: option_card.view(symbol, day, df["Close"] if out["stored"] else None))
     part("peers", lambda: SP.among_peers(symbol, *company_table(today)))
     if out["stored"]:
         from .sector_labels import nse_index

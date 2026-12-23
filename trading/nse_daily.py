@@ -16,6 +16,8 @@ from typing import Callable, Optional
 log = logging.getLogger(__name__)
 ARCHIVE = "https://nsearchives.nseindia.com"
 _HEADERS = {"User-Agent": "Mozilla/5.0"}
+FO_URL = "https://nsearchives.nseindia.com/content/fo/BhavCopy_NSE_FO_0_0_0_{:%Y%m%d}_F_0000.csv.zip"
+OPTION_COLUMNS = ("XpryDt", "OptnTp", "StrkPric", "OpnIntrst", "ClsPric", "TtlTradgVol", "UndrlygPric")
 ROMAN = {"1": "I", "2": "II", "3": "III", "4": "IV"}
 #: column of NSE's surveillance file (as it starts) -> (tag, has stages). 100
 #: there means "does not apply"; stages count up from 1 (GSM from 0).
@@ -198,9 +200,12 @@ def short_selling(day: date, get: Callable = _get) -> Optional[dict]:
 
 def open_interest(day: date, get: Callable = _get) -> Optional[dict]:
     """Row D2: open futures, calls and puts of every stock that day, summed over
-    the expiries. Equal to the committed history on 844 of 844 stock-days."""
-    raw = get(f"{ARCHIVE}/content/fo/BhavCopy_NSE_FO_0_0_0_{day:%Y%m%d}_F_0000.csv.zip")
+    the expiries. Equal to the committed history on 844 of 844 stock-days. Rows P9, P10:
+    `options` = each stock's largest strikes, max pain and implied volatility."""
+    from .option_levels import one_stock
+    raw = get(FO_URL.format(day))
     out: dict = {}
+    chain: dict = {}
     try:
         z = zipfile.ZipFile(io.BytesIO(raw)) if raw else None
         if z is None:
@@ -213,10 +218,25 @@ def open_interest(day: date, get: Callable = _get) -> Optional[dict]:
                 n = _num(r["OpnIntrst"])
                 if at is not None and n is not None:
                     out.setdefault(r["TckrSymb"], [0, 0, 0])[at] += int(n)
+                    if at:
+                        chain.setdefault(r["TckrSymb"], []).append(tuple(r.get(k) for k in OPTION_COLUMNS))
     except (zipfile.BadZipFile, KeyError, StopIteration) as e:
         log.warning("NSE's F&O file of %s: %r", day, e)
         return None
-    return {"day": day.isoformat(), "oi": out} if len(out) >= 100 else None
+    if len(out) < 100:
+        return None
+    options, bad = {}, []
+    for symbol, rows in chain.items():
+        try:
+            got = one_stock([(date.fromisoformat(x), kind, float(k), _num(oi) or 0.0, _num(close) or 0.0, _num(traded) or 0.0, _num(price) or 0.0) for x, kind, k, oi, close, traded, price in rows], day)
+        except (TypeError, ValueError):                         # a damaged row costs its own stock, never the open interest above
+            bad.append(symbol)
+            continue
+        if got:
+            options[symbol] = got
+    if bad:
+        log.warning("option rows of %d stocks not readable on %s: %s", len(bad), day, ", ".join(bad[:5]))
+    return {"day": day.isoformat(), "oi": out, "options": options}
 
 
 def cash_flows(fetch: Optional[Callable] = None) -> Optional[dict]:

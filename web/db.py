@@ -1344,6 +1344,24 @@ def load_nse_days(feed: str, limit: int, strict: bool = False) -> list:
         return []
 
 
+def option_day_tries(limit: int) -> dict:
+    """Rows P9, P10: {day: 0 when that day's option levels are whole, else how often its poor file was
+    read}, the newest days, without their contents. Raises on a fault."""
+    if not _CONNECTED or _DB is None:
+        raise RuntimeError("database_unavailable")
+    find = _DB.nse_daily.find({"_id": {"$gte": "options|", "$lt": "options}"}}, {"day": 1, "tries": 1}, max_time_ms=8000)
+    return {d["day"]: int(d.get("tries") or 0) for d in find.sort("_id", -1).limit(int(limit))}
+
+
+def option_rows(symbol: str, limit: int) -> list:
+    """Rows P9, P10: [(day, the stock's option levels or None, is that day whole?)], newest first,
+    without the other stocks' part of each day. Raises on a fault."""
+    if not _CONNECTED or _DB is None:
+        raise RuntimeError("database_unavailable")
+    find = _DB.nse_daily.find({"_id": {"$gte": "options|", "$lt": "options}"}}, {"day": 1, "tries": 1, f"options.{symbol}": 1}, max_time_ms=8000)
+    return [(d["day"], (d.get("options") or {}).get(symbol), not d.get("tries")) for d in find.sort("_id", -1).limit(int(limit))]
+
+
 def save_intraday_day(head: dict, docs: list) -> int:
     """Row D39: one session's 5-minute bars, a document a stock, then the day's own
     (the list, what is missing). -1 when the database did not confirm all of it:

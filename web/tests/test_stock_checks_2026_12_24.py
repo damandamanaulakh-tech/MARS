@@ -319,7 +319,8 @@ def test_the_formulas_start_after_a_split():
 
 # ---------------------------------------------------------------- the pages --
 def store(monkeypatch, f, p):
-    from web import candle_chart, state
+    from web import candle_chart, option_card, state
+    monkeypatch.setattr(option_card, "view", lambda symbol, day, closes=None: {"why": "nothing under this name"})
     monkeypatch.setattr(candle_chart, "load_ohlcv", lambda ticker, tail=0: f)
     monkeypatch.setattr(state, "portfolio", lambda: p)
 
