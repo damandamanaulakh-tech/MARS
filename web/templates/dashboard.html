@@ -325,20 +325,20 @@
     <tbody>
       {% for r in market_gap.rows %}
       <tr class="border-b border-line/60 last:border-0" data-market-gap-window="{{ r.sessions }}">
-        <td class="px-4 lg:px-6 py-2 whitespace-nowrap">{{ r.sessions }} sessions</td>
+        <td class="px-4 lg:px-6 py-2 whitespace-nowrap">{{ r.sessions }} sessions{% if r.from %}<div class="text-[10px] text-ink-faint" data-market-gap-days>{{ r.from }} to {{ r.to }}</div>{% endif %}</td>
         <td class="px-2 py-2 text-right tabular-nums whitespace-nowrap {% if r.index_pct >= 0 %}text-emerald-700{% else %}text-red-700{% endif %}">{{ '%+.1f' % r.index_pct }}%</td>
         <td class="px-2 py-2 text-right tabular-nums whitespace-nowrap {% if r.median_pct >= 0 %}text-emerald-700{% else %}text-red-700{% endif %}">{{ '%+.1f' % r.median_pct }}%</td>
         <td class="px-2 py-2 text-right tabular-nums whitespace-nowrap font-semibold">{{ '%+.1f' % r.gap_points }} pts</td>
         <td class="px-2 py-2 text-right tabular-nums whitespace-nowrap">{{ '%.0f' % r.beat_pct }}%</td>
         <td class="px-2 py-2 text-right tabular-nums whitespace-nowrap">{{ '%.0f' % r.up_pct }}%</td>
-        <td class="px-4 lg:px-6 py-2 text-right tabular-nums whitespace-nowrap">{{ r.sample }}</td>
+        <td class="px-4 lg:px-6 py-2 text-right tabular-nums whitespace-nowrap">{{ r.sample }}{% if r.left_out %}<div class="text-[10px] text-ink-faint">{{ r.left_out }} left out</div>{% endif %}</td>
       </tr>
       {% endfor %}
     </tbody>
   </table>
   </div>
   <div class="px-4 lg:px-6 py-2 border-t border-line text-[11px] text-ink-faint">
-    Typical stock = the median return of the company shares in the scan list (funds left out; a stock counts only with a full window of closes).
+    Typical stock = the median return of the company shares in the scan list (funds left out; the index and every stock are read on the same two days, and a stock without a close on one of them is left out).
     "Narrow rally" = the index up, a gap of {{ market_gap.narrow_gap | round(0) | int }} points or more and fewer than {{ market_gap.narrow_beat_pct | round(0) | int }}% of stocks ahead of it — these two cut-offs are assumptions taken from the 25 November example, not a tested signal.
     No buy, sell or size rule reads this card.
   </div>
@@ -350,7 +350,7 @@
     <span class="tracking-widest uppercase text-ink-faint">Global markets · dated observations</span>
     {% if user and user.role == 'owner' %}<a href="/resources" class="underline text-ink-soft">Source status and refresh attempts</a>{% endif %}
   </div>
-  <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+  <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
     {% for ix in global_markets or [] %}
     <div class="border border-line bg-white p-3" data-global-series="{{ ix.series }}">
       <a href="{{ ix.url }}" target="_blank" rel="noopener noreferrer" class="text-xs font-semibold underline">{{ ix.label }}</a>
@@ -365,7 +365,7 @@
     <div class="text-xs text-amber-800">Global observations unavailable; see source status for the latest checks.</div>
     {% endfor %}
   </div>
-  <p class="text-[10px] text-ink-faint mt-2">Daily index closes and dated FX observations, not live quotes. FX observations are published in the Fed’s weekly H.10 release. Missing data is never substituted with a guessed value.</p>
+  <p class="text-[10px] text-ink-faint mt-2">Dated observations, not live quotes. No buy, sell or size rule reads them. FX observations are published in the Fed’s weekly H.10 release. Missing data is never substituted with a guessed value.</p>
 </section>
 
 <!-- Quick mode switcher -->

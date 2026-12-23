@@ -794,7 +794,8 @@ def test_a_partial_write_counts_only_the_acknowledged_rows(monkeypatch):
     for series, fid in mf.FRED_SERIES.items():
         n = len(rows[fid])
         assert f"FRED {fid}: 1 of {n} row(s) NOT stored" in fail[0]
-        assert f"FRED {fid}; {n - 1} day(s))" in ok[0]          # what was acknowledged
+        unit = "month" if mf.fred_kind(series) == "monthly" else "day"
+        assert f"FRED {fid}; {n - 1} {unit}(s))" in ok[0]       # what was acknowledged
 
 
 def test_the_feeds_job_stops_on_its_time_budget_and_names_what_it_skipped(monkeypatch):
@@ -815,7 +816,7 @@ def test_the_feeds_job_stops_on_its_time_budget_and_names_what_it_skipped(monkey
     first, *rest = list(mf.FRED_SERIES.items())
     assert calls == [first[0]] and nse_calls == [1]
     ok = [x["why"] for x in _journal_since(n0) if x["action"] == "MARKET_FEEDS"]
-    skipped = ", ".join([f"FRED {fid}" for _s, fid in rest])
+    skipped = ", ".join([f"FRED {fid}" for _s, fid in rest] + ["Gold (GOLDBEES)", "India CPI"])
     assert len(ok) == 1 and f"STOPPED on the 0.01 s budget: {skipped} skipped — next slot" in ok[0]
     assert f"FRED {first[1]}; " in ok[0]                       # the one that ran landed
     assert "NSE P/E + P/B" in ok[0]  # domestic data survives slow foreign sources

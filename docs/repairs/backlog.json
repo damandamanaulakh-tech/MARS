@@ -6662,5 +6662,33 @@
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""
+  },
+  {
+    "id": "NEW-38",
+    "priority": "P2",
+    "area": "Data",
+    "finding": "No crude, gold, copper, US yield, dollar or Indian inflation is stored; FRED leaves the app's browser name waiting until it times out; the weekly rebuild drops the Dashboard's watch list; a change of market state never reaches the phone; the market-against-stocks card compares different days; the Den's 10-year yield stops on 8 Jun 2026; no reading says which job uses the memory; eight data files have no reader and no label.",
+    "impact": "ENTRY, small (D43): watched stocks below the weekly turnover cut stay scanned; every buy check still applies. The other six are display or plumbing.",
+    "source_severity": "MEDIUM",
+    "source_status": "Upgrade table rows D5, D22, D24, D34, D36, D42, D43 (approved)",
+    "updated_state": "LOCAL_TESTED",
+    "review_note": "",
+    "draft_state": "BUILT",
+    "proposed_fix": "Store and show the six series from FRED, Upstox and the statistics ministry; ask FRED without a browser name; carry the Dashboard's watch list through the rebuild; one journal line and phone message per change of state; read index and stocks on the same two days; join the stored yields to the file; keep each job's memory on /healthz; label the unused files.",
+    "effort": "M",
+    "source_evidence": "docs/repairs/releases/2026-12-23-small-data-rows.md",
+    "source_origin": "MARS Upgrade Table rows D5, D22, D24, D34, D36, D42, D43",
+    "owner_decision": "Rows D5, D22, D24, D34, D36, D42, D43 approved; 23 Dec 2026: Keep shipping the pending approved.",
+    "owner_note": "",
+    "current_evidence": "docs/repairs/releases/2026-12-23-small-data-rows.md",
+    "related_id": "OPS-01B; NEW-08",
+    "acceptance": "After the 15:35 pass the Dashboard strip shows all eleven series with their dates; /healthz memory.jobs names the last jobs; the first Friday rebuild lists the names carried from the Dashboard's watch list.",
+    "workflow": "IN_PROGRESS",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "web/tests/test_small_data_rows_2026_12_23.py (21); mutation check 42 of 42. Full suite pending.",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": ""
   }
 ]

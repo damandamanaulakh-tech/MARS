@@ -655,6 +655,10 @@ class TradingEngine:
                 "reason": regime.reasoning,
             }
             self.portfolio.regime_history.append(entry)
+            if entry["prev"]:                     # row D42: a first reading is not a change
+                self.portfolio.decision_journal.append({
+                    "ts": entry["ts"], "action": "MARKET_STATE_CHANGE", "prev": entry["prev"], "new": entry["new"],
+                    "why": f"{entry['prev'].replace('_', ' ')} -> {entry['new'].replace('_', ' ')}. {entry['reason']}"})
             try:
                 from .alerts import notify_regime_switch
                 notify_regime_switch(

@@ -24,7 +24,7 @@ def test_stored_closes_reach_cards_with_observation_and_fetch_dates():
     assert sp["fetched"] == "2026-11-04T01:00:00+05:30"
     assert sp["frequency"] == "Daily close"
     assert sp["url"] == "https://fred.stlouisfed.org/series/SP500"
-    assert len(cards) == 5
+    assert len(cards) == len(mf.FRED_SERIES) + len(mf.OTHER_SERIES)      # row D34: 11
     assert all(c["value"] is None for c in cards[1:])
 
 
@@ -72,7 +72,7 @@ def test_dashboard_renders_real_global_observation_and_missing_peers(monkeypatch
     assert "Daily close" in section and "not live quotes" in section
     assert 'href="https://fred.stlouisfed.org/series/SP500"' in section
     assert 'href="/resources"' in section
-    assert section.count("DATA_NEEDED") == 4
+    assert section.count("DATA_NEEDED") == len(mf.FRED_SERIES) + len(mf.OTHER_SERIES) - 1
     assert "no reachable free feed yet" not in section
 
 

@@ -304,8 +304,22 @@
     </div>
     <div class="text-xs text-ink-soft">
       {{ universe_batch.skipped_thin }} skipped for too little history · {{ universe_batch.skipped_illiquid }} below the floor{% if universe_batch.skipped_fund %} · <span data-batch-skipped-fund>{{ universe_batch.skipped_fund }} fund unit(s) left out (ETF / liquid fund — not company shares)</span>{% endif %}{% if universe_batch.skipped_unlisted or universe_batch.skipped_old %} · <span data-batch-skipped-gone>{{ universe_batch.skipped_unlisted or 0 }} no longer on the tradeable list, {{ universe_batch.skipped_old or 0 }} with no price for over two weeks</span>{% endif %}{% if universe_batch.listed_checked is defined and not universe_batch.listed_checked %} · who is still listed was not checked (the stock list in use is old or partial){% endif %}
-      {% if universe_batch.held_added %} · held names carried in regardless of rank: {{ universe_batch.held_added | join(', ') }}{% endif %}
     </div>
+    {% if universe_batch.held_added %}
+    {% set ns = namespace(named=[]) %}
+    <div class="text-xs text-ink-soft space-y-1" data-batch-carried><!-- row D43: each group by its own name -->
+      <div>{{ universe_batch.held_added | length }} name(s) carried in below the turnover cut. They are scanned like the others and still have to pass every buy check:</div>
+      {% for key, label in (('held_carried', 'held'), ('owner_list_carried', 'on your own list'), ('watchlist_carried', 'on the trigger or news watch list'), ('dashboard_carried', "on the Dashboard's watch list")) %}
+      {% set names = (universe_batch.get(key) or []) | reject('in', ns.named) | list %}
+      {% if names %}{% set ns.named = ns.named + names %}<div data-carried="{{ key }}"><strong>{{ label }} ({{ names | length }})</strong>: {{ names | join(', ') | replace('.NS', '') }}</div>{% endif %}
+      {% endfor %}
+      {% set rest = universe_batch.held_added | reject('in', ns.named) | list %}
+      {% if rest %}<div data-carried="other">held, or on one of these lists: {{ rest | join(', ') | replace('.NS', '') }}</div>{% endif %}
+    </div>
+    {% endif %}
+    {% if universe_batch.watchlist_kept is defined %}
+    <div class="text-xs text-ink-faint" data-batch-kept>In this batch: {{ universe_batch.owner_list_kept or 0 }} from your own list · {{ universe_batch.watchlist_kept | length }} from the trigger and news watch lists{% if universe_batch.dashboard_kept is defined %} · {{ universe_batch.dashboard_kept }} from the Dashboard's watch list{% if universe_batch.dashboard_carried %}; of the {{ universe_batch.dashboard_carried | length }} carried in from it, {{ dashboard_carried_held }} are held now{% endif %}{% endif %}.</div>
+    {% endif %}
     <div class="grid md:grid-cols-2 gap-3 pt-1">
       <div>
         <div class="text-[10px] tracking-widest text-emerald-800 uppercase font-bold mb-1">Added ({{ universe_batch.added | length }})</div>

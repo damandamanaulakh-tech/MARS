@@ -16,9 +16,12 @@ For each window (20 and 60 sessions):
   gap        = index - median, in percentage points
   beat       = share of stocks whose return is above the index's
   up         = share of stocks with a positive return
-A stock votes only with a full window of closes ending within STALE_DAYS of
-the benchmark's last bar, so a halted or newly listed name cannot dilute the
-count. Fewer than MIN_SAMPLE voters = no reading (None), never a thin one.
+Row D24 (23 Dec 2026): every stock and the index are read on the SAME two days.
+The last day is the index's newest day that at least half of the stocks have a
+close for, at most STALE_DAYS behind its newest; the first day is `window` index
+sessions before it. A stock without a close on either day is left out and
+counted. Before, each series used its own last bars, so a missing or late day
+compared different stretches. Fewer than MIN_SAMPLE voters = no reading (None).
 """
 from __future__ import annotations
 
@@ -50,13 +53,14 @@ def _closes(frame) -> Optional[pd.Series]:
     return series if len(series) else None
 
 
-def _window_return(series: pd.Series, window: int) -> Optional[float]:
-    if len(series) <= window:
-        return None
-    then, now = float(series.iloc[-1 - window]), float(series.iloc[-1])
-    if then <= 0 or now <= 0 or then != then or now != now:
-        return None
-    return now / then - 1.0
+def _by_day(series: pd.Series) -> dict:
+    """{day: close}; the close of a day carries no time of day or time zone."""
+    return {t.date(): float(v) for t, v in series.items() if hasattr(t, "date") and v > 0}
+
+
+def _move(closes: dict, first, last) -> Optional[float]:
+    then, now = closes.get(first), closes.get(last)
+    return now / then - 1.0 if then and now else None
 
 
 def state_for(gap_points: Optional[float], beat_share: Optional[float],
@@ -82,29 +86,24 @@ def reading(history: dict, benchmark, exclude: Iterable[str] = (),
     bench = _closes(benchmark)
     if bench is None:
         return None
-    last_bar = bench.index[-1]
+    index = _by_day(bench)
+    days = sorted(index)
+    if not days:
+        return None
     skip = set(exclude or ())
-    out: dict = {"asof": last_bar.strftime("%Y-%m-%d") if hasattr(last_bar, "strftime") else str(last_bar),
-                 "windows": {}}
+    stocks = [_by_day(s) for t, f in (history or {}).items() if t not in skip and (s := _closes(f)) is not None]
+    last = next((d for d in reversed(days) if (days[-1] - d).days <= STALE_DAYS
+                 and sum(d in s for s in stocks) * 2 >= len(stocks)), None)
+    if last is None:
+        return None
+    days = days[:days.index(last) + 1]
+    out: dict = {"asof": last.isoformat(), "windows": {}}
     for window in windows:
-        index_return = _window_return(bench, int(window))
-        if index_return is None:
+        if len(days) <= int(window):
             continue
-        returns = []
-        for ticker, frame in (history or {}).items():
-            if ticker in skip:
-                continue
-            series = _closes(frame)
-            if series is None:
-                continue
-            try:
-                if (last_bar - series.index[-1]).days > STALE_DAYS:
-                    continue
-            except Exception:                                  # noqa: BLE001
-                continue
-            value = _window_return(series, int(window))
-            if value is not None:
-                returns.append(value)
+        first = days[-1 - int(window)]
+        index_return = _move(index, first, last)
+        returns = [v for s in stocks if (v := _move(s, first, last)) is not None]
         if len(returns) < MIN_SAMPLE:
             continue
         ordered = pd.Series(returns)
@@ -118,6 +117,7 @@ def reading(history: dict, benchmark, exclude: Iterable[str] = (),
             "beat_share": round(beat, 4),
             "up_share": round(float((ordered > 0).mean()), 4),
             "sample": int(len(returns)),
+            "from": first.isoformat(), "to": last.isoformat(), "left_out": len(stocks) - len(returns),
             "state": state_for(gap, beat, index_return),
         }
     return out if out["windows"] else None

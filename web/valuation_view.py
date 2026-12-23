@@ -244,6 +244,29 @@ def _bond_series() -> Optional[pd.Series]:
     return _cached_series("bond", _BOND_CSV, lambda: (_read_bond_series(), True))
 
 
+def _yield_series() -> tuple[Optional[pd.Series], str]:
+    """Row D22: the committed 10-year file to its last day (8 Jun 2026), then the
+    daily Government-bond yields the app stores. (series, where it comes from)."""
+    def stored():
+        rows = db.load_macro_rows("gsec10y_yield") or []
+        got = {pd.Timestamp(str(r.get("date"))[:10]): float(r["value"]) for r in rows
+               if r.get("value") and r["value"] == r["value"]}
+        return (pd.Series(got, dtype=float).sort_index() if got else None), bool(got)
+    try:
+        tail = _cached_series("stored yields", _BOND_CSV, stored)
+    except Exception as e:                                     # noqa: BLE001
+        log.warning("valuation: stored yields unreadable: %s", e)
+        tail = None
+    base, said = _bond_series(), []
+    if base is not None and len(base):
+        said.append(f"committed file to {base.index[-1].date().isoformat()}")
+        tail = None if tail is None else tail[tail.index > base.index[-1]]
+    parts = [s for s in (base, tail) if s is not None and len(s)]
+    if tail is not None and len(tail):
+        said.append(f"stored daily yields from {tail.index[0].date().isoformat()}")
+    return (pd.concat(parts) if parts else None), ", then ".join(said)
+
+
 def _read_bond_series() -> Optional[pd.Series]:
     try:
         bond = pd.read_csv(_BOND_CSV)
@@ -810,7 +833,7 @@ def readings(cfg, p, doc: dict) -> list[dict]:
     uses — kept rows, one batched read, budget, busy box)."""
     a = assumptions_in_use(doc.get("assumptions") or {})
     sent = sentiment_inputs(cfg, p, _index_field("india_vix_close"))
-    rows, _ = _readings(cfg, p, doc, a=a, bond=_bond_series(), sent=sent)
+    rows, _ = _readings(cfg, p, doc, a=a, bond=_yield_series()[0], sent=sent)
     return rows
 
 
@@ -827,7 +850,7 @@ def empty_section(flag: Optional[str] = None, error: str = "") -> dict:
             {"name": n, "label": l, "value": a.get(n), "assumed": vc.ASSUMED.get(k) if k else None}
             for n, l, k in ASSUMPTION_FIELDS],
         "assumed": dict(vc.ASSUMED),
-        "bond_last": None, "sentiment": None,
+        "bond_last": None, "bond_src": "", "sentiment": None,
         "sensitivity_per_pp": None, "rate_now_used": None,
         "sector_index_map": dict(vc.SECTOR_INDEX_FOR),
         "overrides": dict(vc.TICKER_INDEX_OVERRIDE),
@@ -842,7 +865,7 @@ def section(cfg, p, flag: Optional[str] = None, error: str = "") -> dict:
     out = empty_section(flag, error)
     doc = load_doc()
     a = assumptions_in_use(doc.get("assumptions") or {})
-    bond = _bond_series()
+    bond, bond_src = _yield_series()
     bond_last = ((bond.index[-1].date().isoformat(), float(bond.iloc[-1]))
                  if bond is not None and len(bond) else None)
     # the fear gauges as read today (same inputs every row sees) — read ONCE
@@ -862,7 +885,7 @@ def section(cfg, p, flag: Optional[str] = None, error: str = "") -> dict:
         "assumptions": a, "assumption_fields": [
             {"name": n, "label": l, "value": a.get(n), "assumed": vc.ASSUMED.get(k) if k else None}
             for n, l, k in ASSUMPTION_FIELDS],
-        "bond_last": bond_last,
+        "bond_last": bond_last, "bond_src": bond_src,
         "sentiment": sent_sample,
         "sensitivity_per_pp": sens.get("per_pp_pct"),
         "rate_now_used": r_now,
