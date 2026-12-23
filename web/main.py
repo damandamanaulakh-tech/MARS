@@ -204,6 +204,14 @@ def healthz() -> dict:
             n = sum(1 for _ in fh) - 1
         universe = {"count": n,
                     "file_date": date.fromtimestamp(os.path.getmtime(upath)).isoformat()}
+        # rows D28 / D12: the day of the list in use and where it came from
+        # (the file's own time is the deploy's), and the age of the key list
+        # prices are asked with. Memory only.
+        from trading.brokers import upstox_instruments
+        from . import universe_store
+        universe["list_day"], universe["list_source"] = universe_store.STATUS["day"], universe_store.STATUS["source"]
+        keys = upstox_instruments.status()
+        universe["price_keys"] = {"source": keys["lookup_source"], "day": keys["lookup_day"], "count": keys["lookup_size"]}
     except Exception:
         pass
     # Readiness is booleans + the names of any unset variables, never their

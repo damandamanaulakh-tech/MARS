@@ -76,6 +76,7 @@ def test_the_weekly_rebuild_leaves_fund_units_out(monkeypatch):
             + [{"ticker": f"C{i}.NS", "candles": [["2026-10-01", 500, 500, 500,
                                                    500, 2e6]] * 40}
                for i in range(5)])
+    monkeypatch.setattr("web.scheduler._listed_now", lambda: set())       # made-up tickers: row D13 has its own tests
     monkeypatch.setattr(db, "history_tails", lambda rows: iter(docs))
     monkeypatch.setattr(db, "is_connected", lambda: True)
     monkeypatch.setattr(db, "save_settings", lambda *a, **k: True)
@@ -111,6 +112,7 @@ def test_a_held_fund_rides_along_but_never_takes_a_ranked_slot(monkeypatch):
             + [{"ticker": f"C{i}.NS", "candles": [["2026-10-01", 500, 500, 500,
                                                    500, 2e6]] * 40}
                for i in range(5)])
+    monkeypatch.setattr("web.scheduler._listed_now", lambda: set())       # made-up tickers: row D13 has its own tests
     monkeypatch.setattr(db, "history_tails", lambda rows: iter(docs))
     monkeypatch.setattr(db, "is_connected", lambda: True)
     monkeypatch.setattr(db, "save_settings", lambda *a, **k: True)
@@ -250,6 +252,7 @@ def test_the_register_market_panel_leaves_fund_units_out(monkeypatch):
              "candles": [[f"2026-{1 + i // 28:02d}-{1 + i % 28:02d}",
                           100, 101, 99, 100, 1e6] for i in range(80)]}
             for t in names + funds]
+    monkeypatch.setattr("web.scheduler._listed_now", lambda: set())       # made-up tickers: row D13 has its own tests
     monkeypatch.setattr(db, "history_tails", lambda rows: iter(docs))
     monkeypatch.setattr(db, "is_connected", lambda: True)
     seen = {}

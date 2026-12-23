@@ -391,6 +391,7 @@ def test_a_weekly_rebuild_the_database_did_not_take_marks_the_list_unstored(monk
     monkeypatch.setattr(db, "mongo_expected", lambda: True)
     monkeypatch.setattr(db, "save_settings",
                         lambda d, doc_id="default": (held.append(state.UNIVERSE_LOCK.locked()), answer["ok"])[1])
+    monkeypatch.setattr("web.scheduler._listed_now", lambda: set())       # made-up tickers: row D13 has its own tests
     monkeypatch.setattr(db, "history_tails", lambda rows: [_doc("BIG.NS", 500.0, 1_000_000),
                                                            _doc("MID.NS", 200.0, 1_000_000)])
     monkeypatch.setattr(state.portfolio(), "save", lambda *a, **k: True)

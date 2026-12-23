@@ -159,7 +159,7 @@ def test_duplicate_catchup_triggers_launch_one_worker(rotation, monkeypatch):
     assert scheduler.catchup_scan_if_missed("login") is False
     worker.assert_called_once()
     # Run the actual worker closure after replacing external preparation.
-    monkeypatch.setattr("trading.universe_refresh.refreshed_today", lambda: True)
+    monkeypatch.setattr("web.universe_store.fetched_today", lambda: True)
     monkeypatch.setattr(scheduler, "apply_corporate_actions_job", lambda where: None)
     monkeypatch.setattr(scheduler, "_daily_multi_mode_scan", lambda **k: None)
     worker.call_args.kwargs["target"]()
@@ -249,7 +249,7 @@ def test_catchup_worker_releases_lock_after_preparation_error(rotation, monkeypa
     monkeypatch.setattr(scheduler, "_CATCHUP_LOCK", threading.Lock())
     worker = Mock()
     monkeypatch.setattr("threading.Thread", worker)
-    monkeypatch.setattr("trading.universe_refresh.refreshed_today", lambda: False)
+    monkeypatch.setattr("web.universe_store.fetched_today", lambda: False)
     def fail():
         raise RuntimeError("preparation unavailable")
     monkeypatch.setattr(scheduler, "_universe_refresh_job", fail)

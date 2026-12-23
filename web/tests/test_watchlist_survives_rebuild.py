@@ -26,6 +26,7 @@ def test_a_watched_name_below_the_turnover_cut_is_carried(monkeypatch):
     A watched name is watched precisely because it is not a position yet."""
     monkeypatch.setattr("web.db.is_connected", lambda: True)
     monkeypatch.setattr("web.db.save_settings", lambda d, doc_id="default": None)
+    monkeypatch.setattr("web.scheduler._listed_now", lambda: set())       # made-up tickers: row D13 has its own tests
     monkeypatch.setattr("web.db.history_tails", lambda rows: [
         _doc("BIG.NS", 500.0, 1_000_000),
         _doc("WATCHED.NS", 2.0, 1_000),        # far below the Rs 1 Cr floor
@@ -56,6 +57,7 @@ def test_a_watched_name_below_the_turnover_cut_is_carried(monkeypatch):
 def test_a_news_triggered_name_is_carried_too(monkeypatch):
     monkeypatch.setattr("web.db.is_connected", lambda: True)
     monkeypatch.setattr("web.db.save_settings", lambda d, doc_id="default": None)
+    monkeypatch.setattr("web.scheduler._listed_now", lambda: set())       # made-up tickers: row D13 has its own tests
     monkeypatch.setattr("web.db.history_tails", lambda rows: [
         _doc("BIG.NS", 500.0, 1_000_000)])
     cfg, p = state.cfg(), state.portfolio()
@@ -73,6 +75,7 @@ def test_the_blocklist_still_wins_over_the_watchlist(monkeypatch):
     """A banned name must not re-enter the universe through the watch door."""
     monkeypatch.setattr("web.db.is_connected", lambda: True)
     monkeypatch.setattr("web.db.save_settings", lambda d, doc_id="default": None)
+    monkeypatch.setattr("web.scheduler._listed_now", lambda: set())       # made-up tickers: row D13 has its own tests
     monkeypatch.setattr("web.db.history_tails", lambda rows: [
         _doc("BIG.NS", 500.0, 1_000_000)])
     cfg, p = state.cfg(), state.portfolio()

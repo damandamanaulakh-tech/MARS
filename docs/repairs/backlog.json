@@ -6550,5 +6550,33 @@
     "deployment_revision": "45bf6cb4cd78e42cb83b8c182725012cd1b7c0fd",
     "source_sheet": "",
     "source_row": ""
+  },
+  {
+    "id": "NEW-34",
+    "priority": "P2",
+    "area": "Data",
+    "finding": "A restart brings back the shipped stock list and the catch-up takes the checkout's file time for today's fetch; an old key list is labelled as the fresh master; the weekly rebuild ranks delisted and suspended stocks on old turnover; the option-chain read is cut alphabetically so late holdings are never read.",
+    "impact": "ENTRY, small: places in the 1,200-name list go to stocks that no longer trade, and after a restart new listings are missing until next morning. DISPLAY: option readings missing for holdings late in the alphabet; an old key list looks fresh.",
+    "source_severity": "MEDIUM",
+    "source_status": "Upgrade table rows D12, D13, D16, D28 (approved)",
+    "updated_state": "LOCAL_TESTED",
+    "review_note": "",
+    "draft_state": "BUILT",
+    "proposed_fix": "Keep the fetched list in the database and put it back at start-up; name the day of a stale key list on /healthz; rank only listed stocks with recent bars; holdings first before the option cut.",
+    "effort": "M",
+    "source_evidence": "docs/repairs/releases/2026-12-23-stock-lists.md",
+    "source_origin": "MARS Upgrade Table rows D12, D13, D16, D28",
+    "owner_decision": "Rows D12, D13, D16, D28 approved; 23 Dec 2026: Keep shipping the pending approved.",
+    "owner_note": "",
+    "current_evidence": "docs/repairs/releases/2026-12-23-stock-lists.md",
+    "related_id": "NEW-33",
+    "acceptance": "After a restart later than 08:50 the list in use is the one fetched that morning, with its day on /healthz; a failed key download shows its copy's date; a delisted stock takes no place at the weekly rebuild; no holding with options is cut while a non-holding is read.",
+    "workflow": "IN_PROGRESS",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "web/tests/test_stock_lists_2026_12_23.py (15); mutation check 33 of 33. Full suite pending.",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": ""
   }
 ]

@@ -420,8 +420,9 @@ def catchup_scan_if_missed(reason: str = "catchup", lock_wait=None) -> bool:
         try:
             # A boot after 08:50 also missed the universe refresh — do it first
             # so the catch-up scan sees today's market, not a stale list.
-            from trading.universe_refresh import refreshed_today
-            if not refreshed_today():
+            # (row D28: by the day of the list in use, not the file's time)
+            from . import universe_store
+            if not universe_store.fetched_today():
                 _universe_refresh_job()
             # Owner order 2026-10-21: held names absorb today's split/bonus
             # BEFORE the scan's exit pass can read a halved quote (BLSE).
@@ -477,10 +478,14 @@ def _universe_refresh_job() -> None:
     try:
         from trading.universe_refresh import refresh_universe
         s = refresh_universe()
+        from . import db, universe_store
+        kept = universe_store.keep()
         entry = {
             "ts": _dt.utcnow().isoformat(), "action": "UNIVERSE_REFRESH",
             "why": (f"Fresh NSE list from Upstox: {s['total']} stocks "
-                    f"(+{s['added']} new, -{s['removed']} delisted/moved)."),
+                    f"(+{s['added']} new, -{s['removed']} delisted/moved)."
+                    + ("" if kept or not db.is_connected() else
+                       " The database did not take a copy: after a restart today the older list is back until it is fetched again.")),
             "total": s["total"], "added": s["added_names"],
             "removed": s["removed_names"],
         }
@@ -2357,12 +2362,19 @@ def run_option_chain_snapshot(where: str = "manual") -> dict:
         # scanned universe. Scope = held + today's picks + the trigger/news
         # watchlist + the owner's hand-ordered list, capped, paced.
         from trading.universes import OWNER_UNIVERSE_2026_08_20 as _OWNER
-        wanted = (set(p.positions.keys())
-                  | {pk.get("ticker") for pk in (p.last_scan_picks or [])
-                     if pk.get("ticker")}
-                  | _watchlist_names(p)
-                  | set(_OWNER))
-        tickers = sorted(wanted)[:OPTION_CHAIN_MAX_TICKERS]
+        # Row D16: this was sorted(all of them)[:120], so a holding late in the
+        # alphabet was never read. Holdings first, then today's picks, the
+        # watch list and the owner's list; within each, a stock whose options
+        # were read before leads, and one the last run found without options
+        # goes to the very end (it costs a call and has nothing to read).
+        before = p.option_chain or {}
+        seen, none = set(before.get("history") or {}), set(before.get("skipped_no_fo") or [])
+        groups = (sorted(p.positions), [pk.get("ticker") for pk in (p.last_scan_picks or []) if pk.get("ticker")],
+                  sorted(_watchlist_names(p)), sorted(_OWNER))
+        ordered = list(dict.fromkeys(t for g in groups for t in sorted(g, key=lambda t: t not in seen)))
+        ordered.sort(key=lambda t: t in none)
+        tickers, cut = ordered[:OPTION_CHAIN_MAX_TICKERS], ordered[OPTION_CHAIN_MAX_TICKERS:]
+        cut_held = [t for t in cut if t in p.positions and t not in none]
         keys = to_instrument_keys(tickers)
         snap = snapshot_universe(broker, tickers, keys.get,
                                  _date.today(), pace_s=OPTION_CHAIN_PACE_S)
@@ -2390,7 +2402,9 @@ def run_option_chain_snapshot(where: str = "manual") -> dict:
                  f"Option chain snapped for {len(snap['rows'])} name(s) "
                  f"incl. ^NSEI ({len(snap['skipped_no_fo'])} without "
                  f"options, {len(snap['failed'])} failed). Feeds "
-                 "T12W_0102, W-022, W-007.")
+                 "T12W_0102, W-022, W-007."
+                 + (f" {len(cut)} name(s) past the {OPTION_CHAIN_MAX_TICKERS}-name limit were not asked"
+                    + (f", holdings among them: {_topup_names(cut_held, set())}" if cut_held else "") + "." if cut else ""))
         log.info("[chain:%s] %d rows, %d no-F&O, %d failed", where,
                  len(snap["rows"]), len(snap["skipped_no_fo"]),
                  len(snap["failed"]))
@@ -3877,6 +3891,16 @@ def _watchlist_names(p) -> set:
     return out
 
 
+def _listed_now() -> set:
+    """The tradeable list in use; empty (= no check) when it cannot be read."""
+    from trading.universes import load_full_universe
+    try:
+        return set(load_full_universe(strict=True))
+    except Exception:                                      # noqa: BLE001
+        log.exception("stock list unreadable: the rebuild does not check who is still listed")
+        return set()
+
+
 def refresh_liquid_universe(where: str = "weekly") -> dict:
     """Rebuild the tradeable universe as the top-N names by rupee turnover.
 
@@ -3961,7 +3985,7 @@ def refresh_liquid_universe(where: str = "weekly") -> dict:
             db.history_tails(40), target=target,
             blocklist=getattr(cfg, "ticker_blocklist", ()) or (),
             always_include=sorted(carry),
-            exclude=funds)
+            exclude=funds, listed=_listed_now())
         if weekly_step_abandoned():
             return res              # row D10: a late list never replaces a newer one
         picked = res["tickers"]
@@ -4006,6 +4030,7 @@ def refresh_liquid_universe(where: str = "weekly") -> dict:
             "skipped_thin": res["skipped_thin"],
             "skipped_illiquid": res["skipped_illiquid"],
             "skipped_fund": res.get("skipped_fund", 0),
+            "skipped_unlisted": res.get("skipped_unlisted", 0), "skipped_old": res.get("skipped_old", 0),
             "added": added, "dropped": dropped,
             "held_added": res.get("held_added", []),
             # Owner order 2026-09-10 item 8: which watched names were carried

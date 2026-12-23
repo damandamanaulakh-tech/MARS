@@ -1368,6 +1368,10 @@ def _migrate_segment_allocation(cfg, overrides: dict) -> bool:
 def _bootstrap() -> None:
     global _CFG, _PORTFOLIO, _ENGINE
     _CFG = Config()
+    # Row D28: a restart brings back the stock list shipped with the app; put
+    # the last fetched one back before anything reads it.
+    from . import universe_store
+    universe_store.restore()
     # Apply Mongo-persisted settings overrides (mode + tunables)
     overrides = db.load_settings()
     for key, value in overrides.items():

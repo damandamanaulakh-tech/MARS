@@ -303,7 +303,7 @@
       {% endif %}
     </div>
     <div class="text-xs text-ink-soft">
-      {{ universe_batch.skipped_thin }} skipped for too little history · {{ universe_batch.skipped_illiquid }} below the floor{% if universe_batch.skipped_fund %} · <span data-batch-skipped-fund>{{ universe_batch.skipped_fund }} fund unit(s) left out (ETF / liquid fund — not company shares)</span>{% endif %}
+      {{ universe_batch.skipped_thin }} skipped for too little history · {{ universe_batch.skipped_illiquid }} below the floor{% if universe_batch.skipped_fund %} · <span data-batch-skipped-fund>{{ universe_batch.skipped_fund }} fund unit(s) left out (ETF / liquid fund — not company shares)</span>{% endif %}{% if universe_batch.skipped_unlisted or universe_batch.skipped_old %} · <span data-batch-skipped-gone>{{ universe_batch.skipped_unlisted or 0 }} no longer on the tradeable list, {{ universe_batch.skipped_old or 0 }} with no price for over two weeks</span>{% endif %}
       {% if universe_batch.held_added %} · held names carried in regardless of rank: {{ universe_batch.held_added | join(', ') }}{% endif %}
     </div>
     <div class="grid md:grid-cols-2 gap-3 pt-1">
