@@ -87,6 +87,7 @@ def _store(monkeypatch, **kw):
     monkeypatch.setattr(db, "is_connected", lambda: True)
     monkeypatch.setattr(db, "save_settings", st.save)
     monkeypatch.setattr(db, "load_settings", st.load)
+    monkeypatch.setattr(db, "load_settings_strict", st.load)
     monkeypatch.setattr(db, "unset_settings_keys", st.unset_keys)
     return st
 

@@ -130,7 +130,7 @@ def test_it_skips_instead_of_waiting_behind_other_book_work(tick):
 def test_it_does_no_work_while_the_book_cannot_be_saved(tick, monkeypatch):
     asked = []
     monkeypatch.setattr(scheduler, "_degraded_halt", lambda where: asked.append(where) or True)
-    assert scheduler._intraday_side_pass() == "skipped: portfolio save not confirmed"
+    assert scheduler._intraday_side_pass() == "skipped: new buys are paused"
     assert asked == ["intraday 5-min"] and tick.calls == []
 
 

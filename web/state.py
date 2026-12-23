@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import logging
 import threading
+from contextlib import contextmanager
+from dataclasses import fields
 from datetime import datetime
 from typing import Optional
 
@@ -190,7 +192,7 @@ def _patch_portfolio_save_to_mirror_mongo() -> None:
             # Serialize the complete snapshot + acknowledgement, not only the
             # local JSON write. Entry booking uses this same reentrant lock.
             with self._lock:
-                self._entry_probe = db.portfolio_entry_block_reason
+                self._entry_probe = buying_block
                 try:
                     saved = save(self) is True
                     error = None if saved else "portfolio checkpoint not acknowledged"
@@ -507,15 +509,22 @@ def _heal_book_after_reconnect(p: Portfolio) -> None:
     replay_journal_spill(p)
 
 
+DATABASE_AWAY = ('SETTINGS_UNREAD', 'SETTINGS_READ', 'MONGO_OFFLINE_HALT')
+
+
 def _book_activity_ts(journal) -> Optional[datetime]:
     """The newest timestamp a book's own journal carries.
 
     Every action this app takes journals a `ts`, so the newest one is when
     that book last did something. Rows whose stamp cannot be read are
-    skipped rather than guessed at.
+    skipped rather than guessed at. A line that only says the database was
+    away is no activity: written at the start, it would make a week-old book
+    the newer one (review 24 Dec 2026).
     """
     newest = None
     for row in (journal or ()):
+        if isinstance(row, dict) and row.get('action') in DATABASE_AWAY:
+            continue
         when = _journal_time_utc(row.get('ts') if isinstance(row, dict) else None)
         if when is None:
             continue
@@ -646,11 +655,152 @@ def _coerce_override(cfg, key: str, value):
     return value
 
 
+# The owner's stored settings are in use: read at the start, or as soon as the database
+# hands them over. Until then nothing new is bought (buying_block).
+SETTINGS_READ = {"ok": True, "said": "", "settling": False}
+
+
+def _in_hand() -> bool:
+    """For the steps that put the stored settings to use: are they read, or being put to use
+    just now? Everyone else asks for "ok", which is true only when all of them are in."""
+    return SETTINGS_READ["ok"] or SETTINGS_READ["settling"]
+INTRADAY_TAP: dict = {"want": None}             # the owner's last tap on the Intraday switch in this run
+
+
+_STEPS = threading.local()
+
+
+def steps_record() -> dict:
+    """The record of the one-time steps already carried out. Raises when it was not read."""
+    kept = getattr(_STEPS, "doc", None)
+    if isinstance(kept, Exception):
+        raise kept
+    return db.load_settings_strict(doc_id="migrations") if kept is None else kept
+
+
+@contextmanager
+def _steps_read_once():
+    """One reading of that record for a run of steps, not one for each: a slow database must
+    hold neither the start nor, at a late reading, the exit checks for minutes."""
+    if db.is_connected():
+        try:
+            _STEPS.doc = steps_record()
+        except Exception as exc:                                # noqa: BLE001
+            _STEPS.doc = exc
+    try:
+        yield
+    finally:
+        _STEPS.doc = None
+
+
+def step_due(marker: str) -> Optional[bool]:
+    """Was this one-time order never carried out? None = the database did not say. A
+    refused read is not "never": on 24 Dec 2026 a review found that one refused read of
+    this record at a start-up would have carried the order of 30 July out again and
+    stored a capital of Rs 50 lakh. The step is left for the next start instead."""
+    if not db.mongo_expected() and not db.is_connected():
+        return True                             # a run without a database: in memory only
+    if not _in_hand():
+        return None                             # it would work on the app's own numbers
+    try:
+        return not steps_record().get(marker)
+    except Exception as exc:                                    # noqa: BLE001
+        log.warning("one-time step %s left for the next start: its record was not read (%s)", marker, type(exc).__name__)
+        return None
+
+
+def _stored_settings() -> Optional[dict]:
+    """The owner's stored settings, asked for three times; None = not handed over."""
+    import time
+    if not db.mongo_expected() and not db.is_connected():
+        return {}
+    for wait in (0, 0.5, 2.0):
+        time.sleep(wait)
+        try:
+            return db.load_settings_strict()
+        except Exception as exc:                                # noqa: BLE001
+            log.warning("stored settings not read: %s", type(exc).__name__)
+    return None
+
+
+def _use_settings(cfg, stored: dict) -> None:
+    for key, value in stored.items():
+        if hasattr(cfg, key):
+            try:
+                setattr(cfg, key, _coerce_override(cfg, key, value))
+            except Exception:                                   # noqa: BLE001
+                pass
+
+
+def settings_ready() -> bool:
+    """Are the owner's stored settings in use? A start that could not read them runs on the
+    app's own floors, switches, stock list and sizes. They are read again here and put to
+    use as a start does; a change made in between that the database never got is lost, as
+    at any restart. The owner's tap on the Intraday switch stands. Never raises."""
+    if SETTINGS_READ["ok"]:
+        return True
+    from trading.modes import ModeBusy, holding_mode_lock
+    try:
+        if not db.is_connected() or db.recovered_pending():
+            return False
+        db.load_settings_strict()                   # asked first without the lock: one that does not answer holds no exit check up
+        with holding_mode_lock(timeout=0):
+            p, c = portfolio(), cfg()
+            if SETTINGS_READ["ok"] or not UNIVERSE_LOCK.acquire(timeout=5):
+                return SETTINGS_READ["ok"]
+            try:
+                stored, new = db.load_settings_strict(), Config()
+                SETTINGS_READ["settling"] = True
+                _settle(new, stored)
+                for f in fields(new):
+                    # a stock list rebuilt meanwhile that the database refused stays in use, and marked
+                    if not (f.name == "custom_universe" and UNIVERSE_UNSAVED["on"]):
+                        setattr(c, f.name, getattr(new, f.name))
+                _settle_book(c, p)
+                if INTRADAY_TAP["want"] is not None:
+                    c.intraday_entries_enabled = INTRADAY_TAP["want"]
+                SETTINGS_READ["ok"] = True          # last: a page that asks without the mode lock never finds half of them
+            finally:
+                SETTINGS_READ["settling"] = False
+                UNIVERSE_LOCK.release()
+            with p._lock:
+                p.decision_journal.append({
+                    "ts": datetime.utcnow().isoformat(), "action": "SETTINGS_READ",
+                    "reason": "Your stored settings are in use again; buying goes on",
+                    "why": "The database did not hand over your stored settings at the last start. They have been read now and are in use; new buys go on."})
+            p.save()
+        from .scheduler import place_exit_checks
+        place_exit_checks()                         # every 30 minutes, or what the owner stored
+    except ModeBusy:
+        log.info("stored settings not read again yet: a pass is running")
+    except Exception:                                           # noqa: BLE001
+        log.exception("stored settings not read")
+    return SETTINGS_READ["ok"]
+
+
+def say_settings_unread(p, where: str) -> None:
+    """One line a day while the stored settings are not in use; it goes to the phone too."""
+    today = datetime.utcnow().date().isoformat()
+    with p._lock:
+        if SETTINGS_READ["ok"] or SETTINGS_READ["said"] == today:
+            return
+        SETTINGS_READ["said"] = today
+        p.decision_journal.append({"ts": datetime.utcnow().isoformat(), "action": "SETTINGS_UNREAD",
+                                   "reason": "No new buys: your settings are not read yet",
+                                   "why": f"[{where}] The database has not handed over your stored settings since the last start. Nothing new is bought until they are read; the app asks every minute no pass is running. Stops and other sales go on, on the app's own numbers."})
+
+
+def buying_block() -> Optional[str]:
+    """Why nothing new may be bought: the book cannot be saved, or the owner's settings
+    were not read yet. Stops and other sales never ask."""
+    return db.portfolio_entry_block_reason() or (None if SETTINGS_READ["ok"] else "settings_not_read")
+
+
 def _migrate_slab_restore(cfg) -> bool:
     """One-time: clear a stored sizing_mode "fixed" left by the Settings-save
     bug (fixed 2026-10-04 — every save rewrote "slab" to "fixed"). Returns
     True when it restored slab. Marker in the migrations doc."""
-    if db.load_settings(doc_id="migrations").get("slab_restore_2026_10_04"):
+    if not step_due("slab_restore_2026_10_04"):
         return False
     restored = False
     if str(db.load_settings().get("sizing_mode", "")).lower() == "fixed":
@@ -679,7 +829,7 @@ def _migrate_remove_position_ceiling(cfg) -> bool:
             pass
     if not db.is_connected():
         return False
-    if db.load_settings(doc_id="migrations").get(POSITION_CEILING_MARKER):
+    if not step_due(POSITION_CEILING_MARKER):
         return False
     db.unset_settings_keys(["max_positions"])
     db.save_settings({POSITION_CEILING_MARKER: True}, doc_id="migrations")
@@ -721,7 +871,10 @@ def _migrate_intraday_buying_off(cfg, p) -> bool:
                         "for this run only - the database is down; retried "
                         "at the next boot")
         return False
-    if db.load_settings(doc_id="migrations").get(INTRADAY_OFF_MARKER):
+    if not (due := step_due(INTRADAY_OFF_MARKER)):
+        if due is None and not _in_hand():
+            for k, v in {"intraday_entries_enabled": False}.items():
+                setattr(cfg, k, v)          # neither its marker nor the settings were read: it holds for this run
         return False
     was = bool(getattr(cfg, "intraday_entries_enabled", True))
     db.save_settings({"intraday_entries_enabled": False})
@@ -786,7 +939,10 @@ def _migrate_ocean_reserve(cfg, p) -> bool:
                         "this run only - the database is down; retried at "
                         "the next boot")
         return False
-    if db.load_settings(doc_id="migrations").get(OCEAN_RESERVE_MARKER):
+    if not (due := step_due(OCEAN_RESERVE_MARKER)):
+        if due is None and not _in_hand():
+            for k, v in OCEAN_RESERVE_ORDER.items():
+                setattr(cfg, k, v)          # neither its marker nor the settings were read: it holds for this run
         return False
     was = {k: getattr(cfg, k, None) for k in OCEAN_RESERVE_ORDER}
     db.save_settings(dict(OCEAN_RESERVE_ORDER))
@@ -845,8 +1001,9 @@ def _migrate_daily_kill_off(cfg, p) -> bool:
     from datetime import datetime as _dt
 
     def _off_for_this_run(why: str) -> bool:
+        # a latch from earlier today stays on the book: it counts only while the rule is
+        # on, and a late reading of the owner's settings may say that it is
         cfg.daily_kill_switch_enabled = False
-        p.risk_day_killed = False         # a latch from earlier today means nothing now
         log.warning("daily kill switch OFF (owner order, row S10) holds for "
                     "this run only - %s; retried at the next boot", why)
         return False
@@ -857,7 +1014,7 @@ def _migrate_daily_kill_off(cfg, p) -> bool:
     # Strict read (review, 16 Dec): a failed read must not look like "no
     # marker" and overwrite a later choice of the owner's.
     try:
-        done = db.load_settings_strict(doc_id="migrations").get(DAILY_KILL_OFF_MARKER)
+        done = steps_record().get(DAILY_KILL_OFF_MARKER)
     except Exception:
         return _off_for_this_run("its marker could not be read")
     if done:
@@ -940,7 +1097,7 @@ def _migrate_drawdown_deep_steps_off(cfg, p) -> bool:
             return _off_for_this_run("the database is down")
         return False
     try:
-        done = db.load_settings_strict(doc_id="migrations").get(DRAWDOWN_DEEP_OFF_MARKER)
+        done = steps_record().get(DRAWDOWN_DEEP_OFF_MARKER)
     except Exception:
         return _off_for_this_run("its marker could not be read")
     if done:
@@ -1296,7 +1453,7 @@ def _migrate_archive_pre_mars(p: Portfolio) -> dict:
     from datetime import datetime as _dt, timedelta as _td
 
     out = {"trades": 0, "journal": 0, "done": False}
-    if db.load_settings(doc_id="migrations").get(PRE_MARS_MARKER):
+    if not step_due(PRE_MARS_MARKER):
         return out
     if not db.is_connected():
         return out
@@ -1365,21 +1522,11 @@ def _migrate_segment_allocation(cfg, overrides: dict) -> bool:
     return confirmed
 
 
-def _bootstrap() -> None:
-    global _CFG, _PORTFOLIO, _ENGINE
-    _CFG = Config()
-    # Row D28: a restart brings back the stock list shipped with the app; put
-    # the last fetched one back before anything reads it.
-    from . import universe_store
-    universe_store.restore()
-    # Apply Mongo-persisted settings overrides (mode + tunables)
-    overrides = db.load_settings()
-    for key, value in overrides.items():
-        if hasattr(_CFG, key):
-            try:
-                setattr(_CFG, key, _coerce_override(_CFG, key, value))
-            except Exception:
-                pass
+@_steps_read_once()
+def _settle(cfg, stored: dict) -> None:
+    """The stored settings over the app's own, then the one-time orders and the category's
+    numbers: what a start does, and a late reading too."""
+    _use_settings(cfg, stored)
     # Owner order 2026-07-30 ("change the capital to 50 lack, 80 stocks,
     # roughly 1-1.25 for each trade — change it now"; corrected same day:
     # "1.25 lac, 125000, not percentage"): applied ONCE over any stale saved
@@ -1387,11 +1534,11 @@ def _bootstrap() -> None:
     # Settings form replaces the `default` doc, so a marker there would not
     # survive the next save). v2 supersedes the same-day v1 (which read the
     # size as 1.25%). Future Settings edits stay fully free.
-    if not db.load_settings(doc_id="migrations").get("capital_order_2026_07_30_v2"):
-        _CFG.starting_capital = 50_00_000.0
-        _CFG.position_size_value = 125_000.0
-        _CFG.max_position_pct = 0.025
-        db.save_settings({**overrides, "starting_capital": 50_00_000.0,
+    if step_due("capital_order_2026_07_30_v2"):
+        cfg.starting_capital = 50_00_000.0
+        cfg.position_size_value = 125_000.0
+        cfg.max_position_pct = 0.025
+        db.save_settings({**stored, "starting_capital": 50_00_000.0,
                           "position_size_value": 125_000.0,
                           "max_position_pct": 0.025})
         db.save_settings({"capital_order_2026_07_30": True,
@@ -1405,9 +1552,9 @@ def _bootstrap() -> None:
     # (measured: score 63 -> Rs 20,719 · 65 -> Rs 62,158) — which is the
     # "30000 positions" they are seeing. Their written number wins over my
     # maths. Kelly stays available in Settings (sizing_mode=half_kelly).
-    if not db.load_settings(doc_id="migrations").get("fixed_size_order_2026_08_04"):
-        _CFG.sizing_mode = "fixed"
-        _CFG.position_size_value = 125_000.0
+    if step_due("fixed_size_order_2026_08_04"):
+        cfg.sizing_mode = "fixed"
+        cfg.position_size_value = 125_000.0
         db.save_settings({**db.load_settings(), "sizing_mode": "fixed",
                           "position_size_value": 125_000.0})
         db.save_settings({"fixed_size_order_2026_08_04": True},
@@ -1419,9 +1566,9 @@ def _bootstrap() -> None:
     # The preset now carries +20; this one-time migration clears any STORED
     # exit override (top-level settings or per-mode preset_overrides) so a
     # pre-order Settings edit can't silently pin the superseded +12.
-    if not db.load_settings(doc_id="migrations").get("exit_order_2026_08_24"):
+    if step_due("exit_order_2026_08_24"):
         db.unset_settings_keys(["take_profit_pct", "trailing_stop_pct"])
-        po = dict(db.load_settings().get("preset_overrides") or {})
+        po = dict(stored.get("preset_overrides") or {})
         mo = {k: v for k, v in dict(po.get("nifty200_momentum") or {}).items()
               if k not in ("take_profit_pct", "trailing_stop_pct")}
         if mo:
@@ -1429,16 +1576,16 @@ def _bootstrap() -> None:
         else:
             po.pop("nifty200_momentum", None)
         db.save_settings({"preset_overrides": po})
-        _CFG.preset_overrides = po
+        cfg.preset_overrides = po
         db.save_settings({"exit_order_2026_08_24": True}, doc_id="migrations")
 
     # Owner approval 2026-08-26 ("Approve as specced"): Ocean un-parked
     # behind the crash guard. The park era stored ocean_enabled=False in
     # Mongo; this one-time migration clears that override so the new
     # default (ON) rules. The Settings toggle still works afterwards.
-    if not db.load_settings(doc_id="migrations").get("ocean_order_2026_08_26"):
+    if step_due("ocean_order_2026_08_26"):
         db.unset_settings_keys(["ocean_enabled"])
-        _CFG.ocean_enabled = True
+        cfg.ocean_enabled = True
         db.save_settings({"ocean_order_2026_08_26": True},
                          doc_id="migrations")
 
@@ -1447,11 +1594,11 @@ def _bootstrap() -> None:
     # from the old shape is dead config now; clear it so a Settings edit made
     # under the superseded rule cannot linger, and clear any stored band
     # values so the measured defaults rule on the first boot after the change.
-    if not db.load_settings(doc_id="migrations").get("breadth_band_2026_09_09"):
+    if step_due("breadth_band_2026_09_09"):
         db.unset_settings_keys(["breadth_min_pct", "breadth_block_low",
                                 "breadth_block_high"])
-        _CFG.breadth_block_low = 0.40
-        _CFG.breadth_block_high = 0.65
+        cfg.breadth_block_low = 0.40
+        cfg.breadth_block_high = 0.65
         db.save_settings({"breadth_band_2026_09_09": True},
                          doc_id="migrations")
 
@@ -1467,21 +1614,21 @@ def _bootstrap() -> None:
     # CAPITAL_ADJUST. This migration only has to make sure the CONFIG says
     # Rs 5 crore before that call runs, and that no stored override from the
     # fixed-size era survives to overwrite it.
-    if not db.load_settings(doc_id="migrations").get("owner_batch_2026_09_10"):
+    if step_due("owner_batch_2026_09_10"):
         db.unset_settings_keys([
             "starting_capital", "max_positions", "sizing_mode",
             "kelly_fraction", "position_slab_value", "position_size_value",
             "universe_target_size", "market_hours_only",
             "intraday_refresh_minutes", "rotation_cash_trigger_pct",
         ])
-        _CFG.starting_capital = 5_00_00_000.0
-        _CFG.sizing_mode = "slab"
-        _CFG.position_slab_value = 150_000.0
-        _CFG.kelly_fraction = 0.29
-        _CFG.universe_target_size = 1200
-        _CFG.market_hours_only = True
-        _CFG.intraday_refresh_minutes = 30
-        _CFG.rotation_cash_trigger_pct = 0.05
+        cfg.starting_capital = 5_00_00_000.0
+        cfg.sizing_mode = "slab"
+        cfg.position_slab_value = 150_000.0
+        cfg.kelly_fraction = 0.29
+        cfg.universe_target_size = 1200
+        cfg.market_hours_only = True
+        cfg.intraday_refresh_minutes = 30
+        cfg.rotation_cash_trigger_pct = 0.05
         db.save_settings({"owner_batch_2026_09_10": True},
                          doc_id="migrations")
 
@@ -1492,20 +1639,75 @@ def _bootstrap() -> None:
     # never ordered fixed after that date, so a stored "fixed" is the bug's
     # footprint: cleared once, and slab rules again. The Settings field still
     # accepts "fixed" for a deliberate choice made after this boot.
-    _migrate_slab_restore(_CFG)
+    _migrate_slab_restore(cfg)
 
     # Explicit owner instruction applies to the running app, including
     # persisted overrides from the old five-share allocation.
-    _migrate_segment_allocation(_CFG, overrides)
+    if _in_hand():                              # unread, the stored shares would be written over
+        _migrate_segment_allocation(cfg, stored)
 
     # OWNER ORDER 2026-12-02 (row Z14): the 222 open-positions ceiling is gone.
-    _migrate_remove_position_ceiling(_CFG)
+    _migrate_remove_position_ceiling(cfg)
 
     # Apply mode preset (sets stops, target, etc. per chosen horizon)
-    _CFG.apply_mode_preset()
+    cfg.apply_mode_preset()
     # Policy C (user-approved 2026-07-16): exits ON — pinned here so a stale
     # `disable_exits` in an old Mongo settings doc can never re-freeze exits.
-    _CFG.disable_exits = False
+    cfg.disable_exits = False
+
+
+@_steps_read_once()
+def _settle_book(cfg, p) -> None:
+    """The one-time orders that also write a journal line, and the book's cash."""
+    # OWNER ORDER 2026-12-01 ("only stop buying the intraday ... scan the
+    # stock for that"): Intraday buying is switched OFF once, on the first
+    # boot of this build that has its database. Afterwards the owner's taps
+    # govern. A failure here changes nothing and is retried at the next boot.
+    try:
+        if _migrate_intraday_buying_off(cfg, p):
+            p.save()
+    except Exception:
+        log.exception("intraday-buying-off order not applied")
+
+    # OWNER ORDER 2026-12-02 ("Kept for Ocean dips", "25 lac yes"): 5% of
+    # the book is held for Ocean once, on the first boot with the database.
+    try:
+        if _migrate_ocean_reserve(cfg, p):
+            p.save()
+    except Exception:
+        log.exception("Ocean reserve order not applied")
+
+    # OWNER ORDER (row S10 part 1): the daily -2% rule is switched off once, on
+    # the first boot with the database - no whole-book sale, no buy stop.
+    try:
+        if _migrate_daily_kill_off(cfg, p):
+            p.save()
+    except Exception:
+        log.exception("daily kill switch order not applied")
+    # OWNER ORDER 21 Dec 2026 (row S10 part 1b): the ladder's -15%/-20% sell
+    # steps held off, once; own guard, the daily order above is independent.
+    try:
+        if _migrate_drawdown_deep_steps_off(cfg, p):
+            p.save()
+    except Exception:
+        log.exception("drawdown deep-steps order not applied")
+
+    # Owner order 2026-07-30: cash follows starting_capital (delta, journaled).
+    if _in_hand() and p.sync_capital(cfg):
+        p.save()
+
+
+def _bootstrap() -> None:
+    global _CFG, _PORTFOLIO, _ENGINE
+    _CFG = Config()
+    # Row D28: a restart brings back the stock list shipped with the app; put
+    # the last fetched one back before anything reads it.
+    from . import universe_store
+    universe_store.restore()
+    # Apply Mongo-persisted settings overrides (mode + tunables)
+    stored = _stored_settings()
+    SETTINGS_READ.update(ok=stored is not None, said="")
+    _settle(_CFG, stored or {})
 
     # Node 3 (2026-08-23): hand flows.py its Mongo FII-store reader — the
     # broker-attach pattern, so the trading module never imports web.db.
@@ -1601,7 +1803,7 @@ def _bootstrap() -> None:
 
     # Wire save() to mirror to Mongo from now on
     _patch_portfolio_save_to_mirror_mongo()
-    _PORTFOLIO._entry_probe = db.portfolio_entry_block_reason
+    _PORTFOLIO._entry_probe = buying_block
 
     # Owner order 2026-10-11 item 5: pre-15-September trades and journal
     # lines leave the live book for the archive (never deleted). One-time,
@@ -1613,42 +1815,7 @@ def _bootstrap() -> None:
     except Exception:
         log.exception("pre-MARS archive migration failed — nothing trimmed")
 
-    # OWNER ORDER 2026-12-01 ("only stop buying the intraday ... scan the
-    # stock for that"): Intraday buying is switched OFF once, on the first
-    # boot of this build that has its database. Afterwards the owner's taps
-    # govern. A failure here changes nothing and is retried at the next boot.
-    try:
-        if _migrate_intraday_buying_off(_CFG, _PORTFOLIO):
-            _PORTFOLIO.save()
-    except Exception:
-        log.exception("intraday-buying-off order not applied")
-
-    # OWNER ORDER 2026-12-02 ("Kept for Ocean dips", "25 lac yes"): 5% of
-    # the book is held for Ocean once, on the first boot with the database.
-    try:
-        if _migrate_ocean_reserve(_CFG, _PORTFOLIO):
-            _PORTFOLIO.save()
-    except Exception:
-        log.exception("Ocean reserve order not applied")
-
-    # OWNER ORDER (row S10 part 1): the daily -2% rule is switched off once, on
-    # the first boot with the database - no whole-book sale, no buy stop.
-    try:
-        if _migrate_daily_kill_off(_CFG, _PORTFOLIO):
-            _PORTFOLIO.save()
-    except Exception:
-        log.exception("daily kill switch order not applied")
-    # OWNER ORDER 21 Dec 2026 (row S10 part 1b): the ladder's -15%/-20% sell
-    # steps held off, once; own guard, the daily order above is independent.
-    try:
-        if _migrate_drawdown_deep_steps_off(_CFG, _PORTFOLIO):
-            _PORTFOLIO.save()
-    except Exception:
-        log.exception("drawdown deep-steps order not applied")
-
-    # Owner order 2026-07-30: cash follows starting_capital (delta, journaled).
-    if _PORTFOLIO.sync_capital(_CFG):
-        _PORTFOLIO.save()
+    _settle_book(_CFG, _PORTFOLIO)
 
     # OWNER ORDER 2026-12-01 (night): the book is trued up once - the results
     # the Closed Trades list no longer shows leave the cash, and the worst half
@@ -1684,6 +1851,7 @@ def _bootstrap() -> None:
         _PORTFOLIO.save()
 
     _ENGINE = TradingEngine(_CFG, _PORTFOLIO)
+    say_settings_unread(_PORTFOLIO, "start-up")
 
     # XR-071 follow-up: an unchanged restored book still needs this process's
     # acknowledgement. Do it before provider work can delay the minute retry.
@@ -1957,7 +2125,7 @@ def reload_config() -> None:
 
 
 def db_status() -> dict:
-    return db.status()
+    return {**db.status(), "settings_read": SETTINGS_READ["ok"]}
 
 
 def cfg() -> Config:

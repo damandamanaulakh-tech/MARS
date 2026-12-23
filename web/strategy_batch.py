@@ -115,7 +115,7 @@ def start(engine, requested_by, request_id, override_measured_performance=False)
         return _response("rejected", "Market session is closed; requests are never queued for another session", request_id)
     reason = portfolio.entry_block_reason()
     if reason:
-        return _response("save_failed", reason, request_id)
+        return _response("save_failed", "your stored settings are not read yet; nothing new is bought until they are" if reason == "settings_not_read" else reason, request_id)
     from web.scheduler import _ROTATION_LOCK
     with _LOCK:
         # Another request may have reserved this same ID after the first read.

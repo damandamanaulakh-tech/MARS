@@ -21,7 +21,11 @@
 <div class="mb-6 px-4 py-3 border border-emerald-200 bg-emerald-50 text-emerald-800 text-sm">✓ Saved.{% if db_status.connected %} Persisted to MongoDB.{% else %} (In-memory only — set MONGO_URL to persist.){% endif %} <a href="/den#algo-settings" class="underline">Back to MARS Den</a></div>
 {% elif saved == 'unsaved' or saved == 'reset_unsaved' %}
 <div class="mb-6 px-4 py-3 border border-red-200 bg-red-50 text-red-800 text-sm"><!-- settings_unsaved_marker -->
-  ⚠ {% if saved == 'reset_unsaved' %}The reset to factory defaults{% else %}Your change{% endif %} is <strong>in use now but NOT stored</strong>: the database is down or did not hand the values back. It holds until the next restart, then the stored values come back. Save again once the database is back (the Dashboard's database line shows it). <a href="/den#algo-settings" class="underline">Back to MARS Den</a>
+  ⚠ {% if saved == 'reset_unsaved' %}The reset to factory defaults{% else %}Your change{% endif %} is <strong>in use now but NOT confirmed as stored</strong>: the database is down or did not hand the values back in time. After a restart the values from before may come back. Save again once the database is back (the Dashboard's database line shows it). <a href="/den#algo-settings" class="underline">Back to MARS Den</a>
+</div>
+{% elif saved == 'unread' %}
+<div class="mb-6 px-4 py-3 bg-amber-50 border border-amber-300 text-amber-900 text-sm" data-settings-unread>
+  Nothing was changed. The database has not handed over your stored settings since the last start, or had not yet when that page was opened, so the values on it may not be yours. The app asks again every minute. Then open <a href="/den#algo-settings" class="underline">the page</a> again and check the values before you save.
 </div>
 {% elif saved == 'busy' %}
 <div class="mb-6 px-4 py-3 border border-amber-200 bg-amber-50 text-amber-900 text-sm"><!-- settings_busy_marker -->

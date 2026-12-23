@@ -326,6 +326,7 @@ def _wire(monkeypatch, book_, settings, archive=(), save_ok=True, archive_error=
     monkeypatch.setattr(db, "is_connected", lambda: True)
     monkeypatch.setattr(db, "recovered_pending", lambda: False)
     monkeypatch.setattr(db, "load_settings", settings.load)
+    monkeypatch.setattr(db, "load_settings_strict", settings.load)
     monkeypatch.setattr(db, "save_settings", settings.save)
 
     def find(actions, limit=20000, max_time_ms=180000):

@@ -125,7 +125,7 @@ def test_a_settings_save_the_database_did_not_store_says_so(live):
     r = c.post("/settings", data={"mode": other}, follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"].endswith("saved=unsaved")
     page = c.get("/settings?saved=unsaved").text
-    assert "settings_unsaved_marker" in page and "NOT stored" in page
+    assert "settings_unsaved_marker" in page and "NOT confirmed as stored" in page
     live.hand_back = True
     r = c.post("/settings", data={"mode": other}, follow_redirects=False)
     assert r.headers["location"].endswith("saved=ok")

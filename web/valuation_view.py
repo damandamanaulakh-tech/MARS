@@ -171,7 +171,10 @@ def parse_form(form) -> tuple[Optional[dict], dict, str]:
 
 
 def save_target(entry: dict, assumptions: dict) -> tuple[bool, str]:
-    doc = load_doc()
+    try:
+        doc = _merge_doc(db.load_settings_to_change(DOC_ID))
+    except Exception:                                       # noqa: BLE001
+        return False, "the stored targets could not be read (database) - nothing changed; try again when it answers"
     targets = dict(doc["targets"])
     if entry["ticker"] not in targets and len(targets) >= MAX_TARGETS:
         return False, f"at most {MAX_TARGETS} stored targets — clear one first"
@@ -188,7 +191,10 @@ def clear_target(ticker: str) -> bool:
     """Row S44 review (22 Dec): returns whether the database handed the card
     back without the target (load_doc reads the stored doc first, so a
     removal the database refused leaves the target on the card)."""
-    doc = load_doc()
+    try:
+        doc = _merge_doc(db.load_settings_to_change(DOC_ID))
+    except Exception:                                       # noqa: BLE001
+        return False                                        # nothing written over what is stored
     doc["targets"].pop(ticker, None)
     return _store(doc)
 

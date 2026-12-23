@@ -69,6 +69,8 @@ PUSH_ACTIONS = {
     "TRIGGER_LAYER_FAILED": "⚠️",
     "SERIES_WATCH_FAILED": "⚠️",
     "MONGO_OFFLINE_HALT": "🛑",
+    "SETTINGS_UNREAD": "🛑",
+    "SETTINGS_READ": "✅",
     "PORTFOLIO_SAVE_ENTRY_HALT": "🛑",
     "MONGO_RECOVERED": "✅",
     "MONGO_RECOVERED_CONFLICT": "🛑",
@@ -88,6 +90,11 @@ PUSH_ACTIONS = {
 
 def _load() -> dict:
     return db.load_settings(doc_id=DOC_ID)
+
+
+def _load_to_change() -> dict:
+    """The document a change is built on; raises when an empty answer was a failed read."""
+    return _load() or db.load_settings_to_change(DOC_ID)
 
 
 def _save(doc: dict) -> None:
@@ -117,7 +124,11 @@ def enable() -> dict:
     batch contains only events AFTER enabling — without this, the first push
     blasted up to 300 historical BUY/SELL lines at the owner's phone
     (recheck fix, 2026-07-27)."""
-    doc = _load()
+    try:
+        doc = _load_to_change()
+    except Exception:                                       # noqa: BLE001
+        log.exception("push settings not read; nothing changed")
+        return get_state()                                  # a new topic would silence the owner's phone
     if not doc.get("topic") and not os.environ.get("NTFY_TOPIC", "").strip():
         doc["topic"] = f"am07-{secrets.token_hex(12)}"
     doc["enabled"] = True
@@ -178,7 +189,10 @@ def push_journal_events() -> int:
         return 0
 
     from . import state
-    doc = _load()
+    try:
+        doc = _load_to_change()
+    except Exception:                                       # noqa: BLE001
+        return 0                                            # without the cursor old lines would be sent again
     cursor = doc.get("last_push_ts", "")
     journal = state.portfolio().decision_journal
 

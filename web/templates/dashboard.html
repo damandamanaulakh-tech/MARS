@@ -26,6 +26,13 @@
 <div data-db-save-pending="1" class="bg-amber-100 text-amber-950 px-4 py-4 mb-6">New buys are paused until the portfolio save is confirmed. Protective exits and save retries remain active. Status: {{ db_status.entry_block_reason }}.</div>
 {% endif %}
 
+{% if db_status and not db_status.settings_read %}
+<div data-settings-unread="1" class="bg-red-600 text-white px-4 lg:px-6 py-4 mb-6">
+  <div class="font-bold text-base lg:text-lg">⛔ Your stored settings are not read yet, nothing new is bought</div>
+  <div class="text-sm text-red-100 mt-1">The database did not hand them over at the last start. The app asks again every minute no pass is running, and buys only once they are in use. Stops and other sales go on, on the app's own values.</div>
+</div>
+{% endif %}
+
 {% if db_status and db_status.book_conflict %}
 {#- XR-070 (owner decision 2026-11-27, "keep the newer one, file the other").
     A restart met two different books and the app kept one of them. The

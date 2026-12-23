@@ -36,6 +36,8 @@
 {% endif %}
 
 <form method="post" action="/settings" class="space-y-8"><!-- settings_algo_form_marker -->
+  <input type="hidden" name="settings_read" value="{{ 1 if settings_read else 0 }}">
+  {% if not settings_read %}<p class="px-4 py-3 bg-amber-50 border border-amber-300 text-amber-900 text-sm" data-settings-own>These are the app's own values, not yours: the database has not handed over your stored settings since the last start. The app asks again every minute; until then nothing new is bought and nothing here can be saved.</p>{% endif %}
 
   <!-- MODE SELECTOR -->
   <div class="bg-white border border-line" id="mode">

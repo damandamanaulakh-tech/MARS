@@ -692,7 +692,7 @@ def _read_branches() -> tuple[list, bool]:
     ok = True
     if not rows:
         try:
-            doc = db.load_settings(doc_id=BRANCHES_DOC_ID) or {}
+            doc = db.load_settings_to_change(BRANCHES_DOC_ID)
             rows = list(doc.get("branches") or [])
         except Exception:                               # noqa: BLE001
             log.warning("den walk: branches unreadable")

@@ -260,8 +260,9 @@ def isolate_bootstrap(monkeypatch, p):
     )}
     overrides = {'state_dir': p.cfg.state_dir, 'mode': p.cfg.mode,
                  'starting_capital': p.cfg.starting_capital}
-    monkeypatch.setattr(db, 'load_settings', lambda doc_id='default':
-                        migrations if doc_id == 'migrations' else overrides)
+    for name in ('load_settings', 'load_settings_strict'):
+        monkeypatch.setattr(db, name, lambda doc_id='default':
+                            migrations if doc_id == 'migrations' else overrides)
     monkeypatch.setattr(state, '_migrate_slab_restore', lambda cfg: False)
     monkeypatch.setattr(state, '_migrate_segment_allocation', lambda *args: False)
     monkeypatch.setattr(state, '_migrate_archive_pre_mars', lambda p: {'done': False})

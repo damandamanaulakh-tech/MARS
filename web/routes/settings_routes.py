@@ -282,6 +282,7 @@ def algo_context() -> dict:
     cfg = state.cfg()
     return {
         "groups": _grouped(),
+        "settings_read": state.SETTINGS_READ["ok"],
         "trail_warn": _trail_warning(),
         "trail_dead": _dead_trail_positions(),
         "preset_fields": PRESET_OWNED_FIELDS,
@@ -386,8 +387,10 @@ def _mode_switch_body(form):
         cfg = state.cfg()
         cfg.mode = new_mode
         cfg.apply_mode_preset()
-        db.save_settings({"mode": new_mode})
+        stored = _settings_stored({"mode": new_mode})       # under the lock an exit check needs: 20 seconds at most, and read back
         state.reload_config()
+        if not stored:
+            return RedirectResponse("/settings?saved=unsaved", status_code=303)
     return RedirectResponse("/", status_code=303)
 
 
@@ -469,8 +472,9 @@ def _settings_handed_back(overrides: dict) -> bool:
             return True
         if not db.is_connected():
             return False
-        db.save_settings(dict(overrides))
-        stored = db.load_settings()
+        with db.bounded("settings save"):       # a save holds the lock an exit check needs: 20 seconds at most
+            db.save_settings(dict(overrides))
+            stored = db.load_settings()
     except Exception as e:                       # noqa: BLE001
         log.warning("settings save not confirmed: %s", e)
         return False
@@ -488,8 +492,9 @@ def _setting_confirmed(key: str, value) -> bool:
     try:
         if not db.is_connected():
             return False
-        db.save_settings({key: value})
-        return db.load_settings().get(key) is value
+        with db.bounded("one setting"):
+            db.save_settings({key: value})
+            return db.load_settings().get(key) is value
     except Exception as e:                       # noqa: BLE001
         log.warning("settings key %s not confirmed: %s", key, e)
         return False
@@ -503,7 +508,8 @@ def set_intraday_entries(want: bool, source: str) -> str:
     cfg = state.cfg()
     was = bool(getattr(cfg, "intraday_entries_enabled", True))
     want = bool(want)
-    if was == want:
+    state.INTRADAY_TAP["want"] = want           # a late reading of the stored settings leaves it in place
+    if was == want and state.SETTINGS_READ["ok"]:
         return "already_on" if want else "already_off"
     cfg.intraday_entries_enabled = want
     saved = _setting_confirmed("intraday_entries_enabled", want)
@@ -573,6 +579,8 @@ RESET_KEEPS = frozenset({"daily_kill_switch_enabled", "drawdown_deep_steps_enabl
 
 
 def _reset_body():
+    if not state.SETTINGS_READ["ok"]:           # the mode in use is not the owner's, and would be stored
+        return RedirectResponse("/settings?saved=unread", status_code=303)
     # Build a fresh Config to read defaults; copy over editable fields.
     from trading.config import Config as _Config
     defaults = _Config()
@@ -613,6 +621,9 @@ async def settings_save(request: Request):
 
 
 def _settings_save_body(form):
+    if not state.SETTINGS_READ["ok"] or form.get("settings_read") == "0":
+        # the page showed the app's own values: saving it would write them over the owner's
+        return RedirectResponse("/settings?saved=unread", status_code=303)
     cfg = state.cfg()
     cfg_fields = {f.name: f.type for f in fields(cfg)}
     overrides: dict = {}

@@ -599,7 +599,7 @@ def _read_inputs() -> tuple[dict, bool]:
     g = _gate()
     if g.down:
         return {}, False
-    doc = g.call("inputs table read", db.load_settings, doc_id=INPUTS_DOC_ID, default=None)
+    doc = g.call("inputs table read", db.load_settings_to_change, doc_id=INPUTS_DOC_ID, default=None)
     if g.down or doc is None:
         return {}, False
     table = dict(doc.get("inputs") or {}) if isinstance(doc, dict) else {}

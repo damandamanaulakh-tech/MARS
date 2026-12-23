@@ -204,7 +204,7 @@ def _read_sector_fx() -> tuple[dict, bool]:
     g = cv._gate()
     if g.down:
         return {}, False
-    doc = g.call("sector currency table read", db.load_settings, doc_id=SECTOR_FX_DOC_ID,
+    doc = g.call("sector currency table read", db.load_settings_to_change, doc_id=SECTOR_FX_DOC_ID,
                  default=None)
     if g.down or doc is None:
         return {}, False

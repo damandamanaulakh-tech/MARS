@@ -47,6 +47,8 @@ def _fresh_rotation_progress(monkeypatch):
     """
     from web import state
     monkeypatch.setattr(state.portfolio(), "rotation_report", {})
+    monkeypatch.setitem(state.SETTINGS_READ, "ok", True)        # a start-up run by another test
+    monkeypatch.setitem(state.INTRADAY_TAP, "want", None)
 
 
 @pytest.fixture(autouse=True)

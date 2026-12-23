@@ -22,7 +22,7 @@ DOC = "universe_file"           # settings doc
 MAX_AGE_DAYS = 45               # an older stored copy is not put back over the shipped one
 FIELDS = ("ticker", "trading_symbol", "name", "isin", "instrument_key", "mis_allowed")
 #: what this process is using; read by /healthz without touching the database
-STATUS: dict = {"day": "", "source": "shipped with the app", "kept": None, "partial": False}
+STATUS: dict = {"day": "", "source": "shipped with the app", "kept": None, "partial": False, "unread": False}
 RECENT_DAYS = 7                 # an older list does not say who is still listed today
 SHRINK_LIMIT = 0.10             # more of the last list gone in one fetch: a partial answer, not a market
 
@@ -53,7 +53,7 @@ def keep(path: str | None = None, summary: dict | None = None) -> bool:
     from trading.universe_refresh import default_universe_path
     gone = (summary or {}).get("removed") or 0
     before = ((summary or {}).get("total") or 0) - ((summary or {}).get("added") or 0) + gone
-    STATUS.update(day=_today(), source="fetched", kept=False, partial=gone > SHRINK_LIMIT * before)
+    STATUS.update(day=_today(), source="fetched", kept=False, partial=gone > SHRINK_LIMIT * before, unread=False)
     if STATUS["partial"]:
         log.warning("stock list not kept: %d of %d names gone in one fetch", gone, before)
         return False
@@ -78,7 +78,11 @@ def restore(path: str | None = None) -> bool:
     from trading.universe_refresh import default_universe_path
     path = path or default_universe_path()
     try:
-        doc = db.load_settings(doc_id=DOC) or {}
+        STATUS["unread"] = db.mongo_expected()              # until the answer is in; the minute job asks again
+        doc = db.load_settings_to_change(DOC)
+        if db.mongo_expected() and not STATUS["unread"]:
+            return False                                    # a new list was fetched while this one was asked for
+        STATUS["unread"] = False
         day = str(doc.get("day") or "")
         if not day or not doc.get("z"):
             return False

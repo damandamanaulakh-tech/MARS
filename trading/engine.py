@@ -2541,6 +2541,8 @@ class TradingEngine:
                             continue
                         if not qe.fill_fresh(prices, ticker, datetime.utcnow()):
                             continue    # row X8: aged past 60 s waiting for the book
+                        if self.portfolio.entry_block_reason() == "settings_not_read":
+                            continue
                         if self.portfolio.entry_block_reason():
                             self._journal_once_a_day("PORTFOLIO_SAVE_ENTRY_HALT", now, {
                                 "why": "Pyramid buys paused until the current book save is acknowledged; exits remain active.",
@@ -2680,6 +2682,8 @@ class TradingEngine:
             de.put(decision, "portfolio_save", reason or "acknowledged_or_local_only",
                    "Current book save acknowledged; no pending failure", passed=reason is None,
                    reason=reason or "No failed portfolio checkpoint")
+        if reason == "settings_not_read":
+            raise ValueError(reason)            # said once a day in its own line (state.say_settings_unread)
         if reason:
             self._journal_once_a_day("PORTFOLIO_SAVE_ENTRY_HALT", datetime.utcnow(), {
                 "why": "New buys paused until a portfolio save is acknowledged. Protective exits and save retries remain active.",
