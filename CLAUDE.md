@@ -14,6 +14,19 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **23 DEC 06:26 IST (read first; supersedes the 05:26 bullet below for "what is live"). MAIN = `d1363c8` = S39
+  (PR #272, XR-046: a market-damage reading dated after today is not fresh; Ocean refuses it with its own
+  reason, the register falls back to its page panel), LIVE 06:26 IST 23 Dec** (`/healthz build_commit`, save
+  06:26:04 IST, write_error None, pending 0). Queue after it, one PR at a time: S46 -> S53. **S53 STILL WAITS
+  FOR THE OWNER'S WORD** (asked twice on 23 Dec, no answer): its PR text is ready (scratchpad
+  `pr_s53_body.md`) but it is not to be pushed for merge without their go. **THE UPGRADE TABLE IS PUBLISHED A
+  NEW WAY since 23 Dec 05:30 IST:** the old Artifact tool is gone. In scratchpad `appreview/final`:
+  `python3 page.py .`, then `python3 wrap_for_publish.py` (wraps the fragment as a whole document with the
+  search tag -> `publish/index.html`), then `mcp__claude-artifacts__publish_files` with slug
+  `752f83bd-f15a-4e50-82d3-080029504be1`, `base_version` = the last publish result's version and
+  files `[{as: index.html, path: .../appreview/final/publish/index.html}]`. PR checks finished in ~56 minutes
+  on 23 Dec (not 90). The session container restarted three times between 02:17 and 06:24 IST; the scratchpad
+  stack survived each time.
 - **23 DEC 05:26 IST (read first; supersedes the 03:55 bullet below for "what is live"). MAIN = `25cc36f` = S31
   (PR #271, NEW-26: a 14:30 rotation the app slept through or a restart killed catches up at the 14:35 / 14:45 /
   14:55 checks, only the unfinished segments; from 15:00 it is skipped for the day and the journal says so),

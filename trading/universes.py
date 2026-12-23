@@ -191,9 +191,12 @@ def load_universe_from_csv(path: str, ticker_col: str = "ticker",
     return out
 
 
-def load_full_universe(path: str = None) -> list[str]:
+def load_full_universe(path: str = None, *, strict: bool = False) -> list[str]:
     """F8: the FULL committed NSE cash-equity universe (2,376) as a source
-    list — never scanned whole (512 MB). Feed into rotating_bucket()."""
+    list — never scanned whole (512 MB). Feed into rotating_bucket().
+    `strict` (row S46 review): a missing or unreadable file raises instead of
+    answering with the built-in Nifty-200 list - a check of typed names must
+    not read 192 names as "the NSE"."""
     import os
     if path is None:
         path = os.path.join(os.path.dirname(__file__), "..", "data",
@@ -201,6 +204,8 @@ def load_full_universe(path: str = None) -> list[str]:
     try:
         return load_universe_from_csv(path, limit=None)
     except OSError:
+        if strict:
+            raise
         return list(NIFTY_200_TICKERS)
 
 

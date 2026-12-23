@@ -615,12 +615,16 @@ def _settings_save_body(form):
     cfg = state.cfg()
     cfg_fields = {f.name: f.type for f in fields(cfg)}
     overrides: dict = {}
+    # Row S46 (ROOT-ROUTE-06): the whole form is checked before anything
+    # changes. A refused save (list too long, unknown names, the stock-list
+    # file unreadable, a 'nan' or 'inf') returns with the running config
+    # exactly as it was - the scan category included, which used to be
+    # switched first and left switched by a refusal.
+    universe_set = None              # None = leave as is, else the tuple to store
 
-    # Mode selector
+    # Mode selector (applied after every check below)
     new_mode = form.get("mode")
-    if new_mode in {m[0] for m in MODE_CHOICES}:
-        cfg.mode = new_mode
-        overrides["mode"] = new_mode
+    mode_ok = new_mode in {m[0] for m in MODE_CHOICES}
 
     # OWNER ORDER 2026-08-20: the custom 50-name universe, editable weekly.
     # Comma/space/newline separated; .NS appended if missing; EVERY name
@@ -636,8 +640,7 @@ def _settings_save_body(form):
         names = list(dict.fromkeys(names))
         current = list(getattr(cfg, "custom_universe", ()) or ())
         if not names:
-            cfg.custom_universe = ()
-            overrides["custom_universe"] = []
+            universe_set = ()
         elif current and set(names) == set(current):
             # The box came back exactly as it was shown: nothing to check.
             # The cap and the name check guard an EDIT. Checking the list
@@ -676,22 +679,35 @@ def _settings_save_body(form):
                 f"&cap={_universe_paste_cap(cfg)}",
                 status_code=303)
         else:
+            # Row S46 review: only names NOT already in the running list are
+            # checked. The weekly rebuild stores held / watched / owner-list
+            # names without checking them against the stock-list file, so a
+            # name that has since left that file used to refuse every edit of
+            # the list (a guard must never refuse the state the app runs).
+            new_names = [n for n in names if n not in set(current)]
             try:
                 from trading.universes import load_full_universe
-                known = set(load_full_universe())
+                # strict: a missing file used to answer with the built-in
+                # Nifty-200 list, so real NSE names read as "not on NSE"
+                known = set(load_full_universe(strict=True)) if new_names else set()
             except Exception:
                 known = set()
-            bad = [n for n in names if known and n not in known]
+            if new_names and not known:
+                # Row S46: the stock-list file could not be read, so no typed
+                # name can be checked; every one used to be accepted unchecked.
+                return RedirectResponse("/settings?saved=universe_unreadable",
+                                        status_code=303)
+            bad = [n for n in new_names if n not in known]
             if bad:
                 return RedirectResponse(
                     "/settings?saved=universe_unknown&bad=" + ",".join(
                         n.replace(".NS", "") for n in bad[:8]),
                     status_code=303)
-            cfg.custom_universe = tuple(names)
-            overrides["custom_universe"] = names
+            universe_set = tuple(names)
 
-    # Editable scalar fields
-    preset_submitted: dict = {}
+    # Editable scalar fields: parsed first, applied only once all pass
+    import math as _math
+    parsed: dict = {}
     for name, *_ in EDITABLE_FIELDS:
         if name not in form or name not in cfg_fields:
             continue
@@ -703,21 +719,40 @@ def _settings_save_body(form):
                 # int) and before the else, which would store the STRING "0" —
                 # truthy, so entering 0 to switch a flag off switched it on.
                 val = str(raw).strip().lower() in {"1", "true", "yes", "on"}
-            elif isinstance(existing, int):
-                val = int(float(raw))
-            elif isinstance(existing, float):
-                val = float(raw)
-                # F13: user enters a %, we store the fraction
-                if name in _PCT_FIELDS:
-                    val = val / 100.0
+            elif isinstance(existing, (int, float)):
+                num = float(raw)
+                if not _math.isfinite(num):
+                    # Row S46: 'nan' was stored as a real number and 'inf'
+                    # crashed the save half-way (int(inf) raises OverflowError).
+                    return RedirectResponse(
+                        f"/settings?saved=invalid_number&field={name}", status_code=303)
+                if isinstance(existing, int):
+                    val = int(num)
+                else:
+                    val = num
+                    # F13: user enters a %, we store the fraction
+                    if name in _PCT_FIELDS:
+                        val = val / 100.0
             else:
                 val = raw
-            setattr(cfg, name, val)
-            overrides[name] = val
-            if name in PRESET_OWNED_FIELDS:
-                preset_submitted[name] = val
         except (TypeError, ValueError):
             continue
+        parsed[name] = val
+
+    # Every check passed: apply. The category goes first among the changes so
+    # the per-category overrides below are filed under the chosen one.
+    if mode_ok:
+        cfg.mode = new_mode
+        overrides["mode"] = new_mode
+    if universe_set is not None:
+        cfg.custom_universe = universe_set
+        overrides["custom_universe"] = list(universe_set)
+    preset_submitted: dict = {}
+    for name, val in parsed.items():
+        setattr(cfg, name, val)
+        overrides[name] = val
+        if name in PRESET_OWNED_FIELDS:
+            preset_submitted[name] = val
 
     # AUDIT FIX A7 (2026-08-09): a submitted preset-owned value that differs
     # from the mode's PRESET becomes a per-mode override (applied at the end
