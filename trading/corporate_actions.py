@@ -560,6 +560,7 @@ def rows_in_force(symbol: str, rows, dropped: Optional[list] = None) -> list:
 # ---------------------------------------------------------------------------
 # One list, replaced whole. ONLY the valuation target's check reads it; the
 # ex-date adjuster never does (it works from the day's window above).
+SHARE_LOG_START_SLACK = 60      # NSE lists several splits a month (150 in 760 days, 23 Dec 2026)
 SHARE_LOG_BACK_DAYS = 760       # a March year-end is up to ~26 months old before the next one is read
 _SHARE_LOG: dict = {}
 
@@ -579,8 +580,10 @@ def fetch_share_log(today: date, get: Optional[Callable] = None,
         return None
     rows = [{k: r[k] for k in ("symbol", "ex_date", "kind", "ratio", "subject")}
             for r in parse_rows(data) if r["kind"] != "rights"]
-    # two years of the whole market without a single split is a refusal
-    if not rows:
+    # Two years of the whole market without a single split is a refusal, and so
+    # is an answer that does not reach back to where it was asked to start (a
+    # cut list, NSE's default range): it would read as "no split since".
+    if not rows or min(r["ex_date"] for r in rows) > (start + timedelta(days=SHARE_LOG_START_SLACK)).isoformat():
         return None
     return {"schema": 1, "day": today.isoformat(), "from": start.isoformat(),
             "at": datetime.now(timezone.utc).isoformat(), "rows": rows}
@@ -594,6 +597,10 @@ def set_share_log(snapshot) -> bool:
         return False
     if _SHARE_LOG and str(_SHARE_LOG["day"]) > str(snapshot["day"]):
         return False
+    if _SHARE_LOG and len(snapshot["rows"]) < len(_SHARE_LOG["rows"]) / 2:
+        log.warning("share-action list of %s refused: %d rows, %d held", snapshot["day"],
+                    len(snapshot["rows"]), len(_SHARE_LOG["rows"]))
+        return False                            # half a market's splits do not disappear overnight
     _SHARE_LOG = dict(snapshot)
     return True
 

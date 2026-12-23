@@ -102,8 +102,11 @@ _VALUATION_WHY = {
     "no_reader": "no stored valuation record is available here",
     "no_record": "no valuation record is stored for this stock",
     "below_margin": "the valuation target is not at least 5% above the price",
-    "share_action_after_statements": ("the stock split or gave a bonus after the statements this valuation is built "
-                                      "from, so its per-share target would be too high"),
+    "share_action_after_statements": ("the number of shares changed (a split, bonus or consolidation) after the "
+                                      "statements this valuation is built from, so its per-share target does not "
+                                      "fit today's price"),
+    "statements_older_than_the_list": ("the statements this valuation is built from are over two years old, older than "
+                                       "the list of splits and bonuses the app reads"),
     "share_actions_not_known": ("the list of splits and bonuses since the company's statements has not been read, "
                                 "so the target cannot be trusted yet"),
     "statement_date_unknown": "the stored valuation does not say which year's statements it is built from",

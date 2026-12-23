@@ -150,7 +150,7 @@ def test_the_valuation_target_is_the_engines_own_rule(tmp_path, monkeypatch):
     monkeypatch.setattr(ca, "_SHARE_LOG", {"schema": 1, "day": "2099-01-01", "from": "2024-01-01", "rows": [
         {"symbol": "ABC", "ex_date": "2026-06-04", "kind": "bonus", "ratio": 2.0, "subject": "Bonus 1:1"}]})
     v = _card(tmp_path, df)[0]["valuation"]
-    assert v["target"] is None and "split or gave a bonus after the statements" in v["text"]
+    assert v["target"] is None and "split, bonus or consolidation) after the statements" in v["text"]
     monkeypatch.setattr(ca, "_SHARE_LOG", {})
     assert "has not been read" in _card(tmp_path, df)[0]["valuation"]["text"]
     # and when the rule gives none, the reason is in plain words

@@ -917,7 +917,8 @@ def _range_inputs(family: str, snap: dict, base: dict, cases: dict, peers: dict,
                   sym: str = "", owner: Optional[dict] = None,
                   peer_index: Optional[Dict[str, dict]] = None,
                   price_of: Optional[Callable[[str], Optional[float]]] = None,
-                  segments: Optional[List[dict]] = None) -> dict:
+                  segments: Optional[List[dict]] = None,
+                  left_out: Optional[Callable[[str, Any], str]] = None) -> dict:
     """The keyword arguments justified_range needs for this family. `ov` =
     the Den draft's range inputs (ERP, long-run g, ROE step, typed-value
     band) by name; `owner` = the symbol's row of the Den inputs table.
@@ -1041,7 +1042,11 @@ def _range_inputs(family: str, snap: dict, base: dict, cases: dict, peers: dict,
         stakes = _holdco_rows(sym)
         if stakes:
             kw["holdco_stakes"] = stakes
-            kw["subsidiary_prices"] = _subsidiary_prices(stakes, peer_index, price_of)
+            # row S29: a stake filed before the subsidiary's split counts old shares
+            kw["subsidiary_prices"] = _subsidiary_prices(
+                [r for r in stakes if left_out is None or not left_out(
+                    f"{_bare(r.get('subsidiary') or r.get('symbol') or r.get('ticker'))}.NS", r.get("asof"))],
+                peer_index, price_of)
             kw["shares_outstanding"] = shares
             facts["sum_of_parts"] = "holding_company"
 
@@ -1269,7 +1274,8 @@ def peer_base(price_of: Callable[[str], Optional[float]], sector_map: dict,
             method = rt.get("sector_method") or rt.get("method")
             if not method or snap.get("source") == "none":
                 continue
-            row = {"ticker": t, "method": method, "version": PEER_BASE_VERSION}
+            row = {"ticker": t, "method": method, "version": PEER_BASE_VERSION,
+                   "period_end": snap.get("period_end")}
             for k in PEER_BASE_FIELDS:
                 row[k] = _f(snap, k)
             row["short_term_investments"] = _sti(snap)
@@ -1319,13 +1325,17 @@ def _fy_history(sym: str, snap: dict, method: Optional[str]) -> Dict[str, dict]:
     return out
 
 
-def peer_rows_from_base(base: List[dict], price_of: Callable[[str], Optional[float]]
+def peer_rows_from_base(base: List[dict], price_of: Callable[[str], Optional[float]],
+                        left_out: Optional[Callable[[str, Any], str]] = None
                         ) -> Dict[str, List[dict]]:
     """{method: [{ticker, price, pe, ev_ebitda, ev_ebit, pb, ev_sales}]} — the
     base rows priced at `price_of(ticker)`. Pure arithmetic, no file or
     network. EV = price × shares + debt − cash − short-term investments +
     minorities (the stock's own rule, VAL-12a; a missing line counts 0). A
-    lender's P/B reads its VAL-02 book (filed net worth or tangible book)."""
+    lender's P/B reads its VAL-02 book (filed net worth or tangible book).
+    `left_out(ticker, period end)` (row S29): the reason a peer's price must not
+    meet its filed shares - they were split or consolidated since. Such a peer
+    keeps its price and has no multiple."""
     out: Dict[str, List[dict]] = {}
     for b in base or []:
         t = b.get("ticker")
@@ -1346,6 +1356,10 @@ def peer_rows_from_base(base: List[dict], price_of: Callable[[str], Optional[flo
         book = num(b.get("book")) if b.get("book") is not None else eq
         row = {"ticker": t, "price": px, "pe": None, "ev_ebitda": None, "ev_ebit": None,
                "pb": None, "ev_sales": None}
+        why = left_out(t, b.get("period_end")) if left_out is not None else ""
+        if why:
+            out.setdefault(method, []).append({**row, "left_out": why})
+            continue
         if px and eps and eps > 0:
             row["pe"] = px / eps
         if px and sh and book and book > 0:
@@ -1443,7 +1457,8 @@ def evaluate(ticker: str, *, price: Optional[float], price_date: str = "",
              owner_inputs: Optional[dict] = None,
              peer_rows: Any = None,
              price_of: Optional[Callable[[str], Optional[float]]] = None,
-             e101_it_rupee: bool = False) -> dict:
+             e101_it_rupee: bool = False,
+             left_out: Optional[Callable[[str, Any], str]] = None) -> dict:
     """Stages 07-18 for one name. Every outside input is injected.
 
     `overrides` = the Den's assumption draft ({key: value} over
@@ -1581,7 +1596,8 @@ def evaluate(ticker: str, *, price: Optional[float], price_date: str = "",
     else:
         kw = _range_inputs(chain_family, snap, base, cases, pr, own_hist, mac,
                            ov=ov["range"], method=method, sym=sym, owner=owner,
-                           peer_index=peer_index, price_of=price_of, segments=segments)
+                           peer_index=peer_index, price_of=price_of, segments=segments,
+                           left_out=left_out)
         facts = kw.pop("_facts", {}) or {}
         mid_note = " · ".join(x for x in (kw.pop("_midcycle_note", ""),
                                           kw.pop("_growth_note", ""),

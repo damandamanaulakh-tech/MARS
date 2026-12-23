@@ -172,7 +172,8 @@ def share_basis(rec: Optional[dict], ticker: str, today: date) -> dict:
         return {"reason": "statement_date_unknown"}
     acts = ca.share_actions_between(ticker, period.isoformat(), today)
     if acts is None:
-        return {"reason": "share_actions_not_known"}
+        start = as_date(ca.share_log_info().get("from"))
+        return {"reason": "statements_older_than_the_list" if start and start > period else "share_actions_not_known"}
     if acts:
         last = acts[-1]
         return {"reason": "share_action_after_statements", "statement_period_end": period.isoformat(),

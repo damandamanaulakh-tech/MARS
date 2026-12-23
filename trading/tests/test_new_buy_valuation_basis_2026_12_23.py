@@ -60,7 +60,7 @@ def test_a_newer_year_of_statements_lets_the_base_stand_again(known):
 
 @pytest.mark.parametrize("log,why", [
     ({}, "share_actions_not_known"),
-    (_log(start="2026-04-15"), "share_actions_not_known"),                      # does not reach back to the year-end
+    (_log(start="2026-04-15"), "statements_older_than_the_list"),                      # does not reach back to the year-end
     (_log(day="2026-10-13"), "share_actions_not_known"),                        # eight days old
     (_log(day="2026-10-14"), None)])
 def test_when_the_app_cannot_know_the_base_is_not_used(monkeypatch, log, why):
@@ -171,17 +171,21 @@ def _nse(symbol, ex, subject):
 
 def test_the_list_is_one_call_of_two_years_and_keeps_only_share_actions():
     asked = []
-    rows = [_nse("TCS", "04-Jun-2026", "Bonus 1:1"), _nse("TCS", "05-Jun-2026", "Interim Dividend - Rs 11 Per Share"),
+    rows = [_nse("OLD", "02-Dec-2024", "Bonus 1:1"), _nse("TCS", "04-Jun-2026", "Bonus 1:1"), _nse("TCS", "05-Jun-2026", "Interim Dividend - Rs 11 Per Share"),
             _nse("X", "01-Jul-2026", "Rights 1:5 @ Premium Rs 10/-")]
     snap = ca.fetch_share_log(date(2026, 12, 23), get=lambda url: (asked.append(url), rows)[1])
     assert asked[0].endswith("&from_date=23-11-2024&to_date=22-01-2027")
-    assert snap["from"] == "2024-11-23" and [(r["symbol"], r["kind"]) for r in snap["rows"]] == [("TCS", "bonus")]
+    assert snap["from"] == "2024-11-23" and [(r["symbol"], r["kind"]) for r in snap["rows"]] == [("OLD", "bonus"), ("TCS", "bonus")]
     assert ca.SHARE_LOG_BACK_DAYS >= 730
 
 
 @pytest.mark.parametrize("answer", [None, [], "blocked", [_nse("TCS", "05-Jun-2026", "Dividend - Rs 1 Per Share")]])
 def test_an_answer_without_one_split_in_two_years_is_a_refusal(answer):
     assert ca.fetch_share_log(date(2026, 12, 23), get=lambda url: answer) is None
+    # a cut list: its oldest split is months after the day it was asked from
+    late, near = (_nse("TCS", day, "Bonus 1:1") for day in ("23-Jan-2025", "22-Jan-2025"))
+    assert ca.fetch_share_log(date(2026, 12, 23), get=lambda url: [late]) is None
+    assert ca.fetch_share_log(date(2026, 12, 23), get=lambda url: [near])["rows"]
 
     def boom(url):
         raise OSError("reset")
@@ -190,8 +194,9 @@ def test_an_answer_without_one_split_in_two_years_is_a_refusal(answer):
 
 def test_the_list_is_replaced_whole_and_never_by_an_older_one(monkeypatch):
     monkeypatch.setattr(ca, "_SHARE_LOG", {})
-    assert ca.set_share_log(_log(BONUS)) and ca.share_log_info()["rows"] == 1
-    assert ca.set_share_log(_log(day="2026-10-21")) and ca.share_log_info()["rows"] == 0
+    assert ca.set_share_log(_log(BONUS, SPLIT, SPLIT, BONUS)) and ca.share_log_info()["rows"] == 4
+    assert ca.set_share_log(_log(BONUS, day="2026-10-21")) is False                      # half the market's splits do not vanish
+    assert ca.set_share_log(_log(SPLIT, SPLIT, day="2026-10-21")) and ca.share_log_info()["rows"] == 2
     assert ca.set_share_log(_log(BONUS, day="2026-10-01")) is False
     for junk in (None, {}, [], {"schema": 2}, {**_log(), "from": "x"}, {**_log(), "day": None}, {**_log(), "rows": None}):
         assert ca.set_share_log(junk) is False
@@ -204,3 +209,33 @@ def test_the_adjuster_never_reads_the_two_year_list(monkeypatch):
     monkeypatch.setattr(ca, "_SHARE_LOG", _log({**BONUS, "symbol": "ZZTEST"})); monkeypatch.setattr(ca, "_WINDOW", {})
     monkeypatch.setattr(ca, "_STORE_READER", None); monkeypatch.setattr(ca, "_FETCHED", {})
     assert ca.actions_for_many(["ZZTEST"]) == {"ZZTEST": []} and ca.actions_for("ZZTEST") == []
+
+
+# ---- review of 23 Dec: a PEER's split must not move this stock's target
+
+def _peer(t, end="2026-03-31"):
+    return {"ticker": t, "method": "ev", "period_end": end, "basic_eps": 10.0, "shares_outstanding": 100.0, "ebitda": 1000.0,
+            "revenue": 5000.0, "total_debt": 0.0, "cash": 0.0, "equity": 1000.0, "ebit": 500.0}
+
+
+def test_a_peer_split_since_its_statements_has_a_price_and_no_multiple():
+    from trading.valuation import pipeline as P
+    asked = []
+
+    def left_out(t, since):
+        asked.append((t, since))
+        return "Bonus 1:1 on 2026-06-04" if t == "B.NS" else ""
+    a, b = P.peer_rows_from_base([_peer("A.NS"), _peer("B.NS")], {"A.NS": 100.0, "B.NS": 50.0}.get, left_out)["ev"]
+    assert asked == [("A.NS", "2026-03-31"), ("B.NS", "2026-03-31")]
+    assert a["ev_ebitda"] == 10.0 and a["pe"] == 10.0 and "left_out" not in a
+    assert b["price"] == 50.0 and b["left_out"] and {b[k] for k in ("pe", "pb", "ev_ebitda", "ev_ebit", "ev_sales")} == {None}
+    assert P.peer_rows_from_base([_peer("B.NS")], {"B.NS": 50.0}.get)["ev"][0]["pe"] == 5.0      # no list given: as before
+
+
+def test_a_stake_filed_before_the_subsidiarys_split_is_not_priced(monkeypatch):
+    from trading.valuation import pipeline as P
+    monkeypatch.setattr(P, "_holdco_rows", lambda sym: [{"subsidiary": "AAA", "shares_held": 5, "asof": "2026-09-30"},
+                                                        {"subsidiary": "BBB", "shares_held": 5, "asof": "2026-09-30"}])
+    kw = P._range_inputs("sotp", {}, {}, {}, {}, [], {}, method="holding_sotp", sym="HOLD", price_of=lambda t: 100.0,
+                         left_out=lambda t, since: "Split" if (t, since) == ("BBB.NS", "2026-09-30") else "")
+    assert kw["subsidiary_prices"] == {"AAA": 100.0}

@@ -101,3 +101,43 @@ def test_the_health_page_shows_the_day_and_count(asks):
 def test_a_record_carries_the_year_its_figures_come_from(snapshot, year):
     rec = feed.record_from_row("TCS.NS", {"snapshot": snapshot, "range": {}, "verdict": {}}, None, None, state.cfg())
     assert rec["statement_period_end"] == year
+
+
+# ---- review of 23 Dec: peers
+
+@pytest.fixture
+def peers(monkeypatch):
+    from trading.valuation import pipeline
+    from web import valuation_chain_view as cv
+    base = [{"ticker": f"P{i}.NS", "method": "ev", "period_end": "2026-03-31", "basic_eps": 1.0, "shares_outstanding": 1.0,
+             "ebitda": 1.0, "revenue": 1.0, "total_debt": 0.0, "cash": 0.0, "equity": 1.0} for i in range(3)]
+    monkeypatch.setattr(cv, "_PEER_CACHE", {"day": None, "by_method": {}, "base": None, "built": None, "sig": None, "source": ""})
+    monkeypatch.setattr(cv, "_peer_prices", lambda: {"P0.NS": 10.0, "P1.NS": 20.0, "P2.NS": 90.0})
+    monkeypatch.setattr(cv, "peer_base", lambda prices=None: (base, "2026-12-23", "built"))
+    monkeypatch.setattr(tca, "_WINDOW", {})
+    monkeypatch.setattr(tca, "_SHARE_LOG", {})
+    return cv
+
+
+def _log_with(*syms):
+    return {"schema": 1, "day": TODAY.isoformat(), "from": "2024-01-01", "rows": [
+        {"symbol": s, "ex_date": "2026-06-04", "kind": "bonus", "ratio": 2.0, "subject": "Bonus 1:1"} for s in syms]}
+
+
+def test_a_split_peer_leaves_the_median_as_soon_as_the_list_is_read(peers, monkeypatch):
+    got = peers.peer_multiples("ev")
+    assert got["n"] == 3 and got["pe_median"] == 20.0 and "left out" not in got["source"]        # list not read: nobody is left out
+    monkeypatch.setattr(tca, "_SHARE_LOG", _log_with("P2"))
+    got = peers.peer_multiples("ev")
+    assert got["n"] == 2 and got["pe_median"] == 15.0 and "left out, split or bonus since their statements: P2" in got["source"]
+
+
+def test_the_chain_is_handed_the_same_rule():
+    from web import valuation_chain_view as cv
+    src = inspect.getsource(cv.row_for) if "left_out" in inspect.getsource(cv.row_for) else inspect.getsource(cv)
+    assert '"left_out": _shares_changed' in src and "left_out" in cv._evaluate_kwargs()
+
+
+def test_a_fault_in_the_lookup_leaves_nobody_out(peers, monkeypatch):
+    monkeypatch.setattr(tca, "share_actions_between", lambda *a: 1 / 0)
+    assert peers._shares_changed("P1.NS", "2026-03-31") == "" and peers._shares_changed("P1.NS", None) == ""
