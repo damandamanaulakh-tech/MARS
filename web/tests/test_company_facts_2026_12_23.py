@@ -143,7 +143,7 @@ def test_ratings_replace_the_august_file_and_say_their_day():
     try:
         a, r, s = xp.analyst_view("KEC.NS"), xp.revisions_view("KEC.NS"), xp.shares_view("KEC.NS")
         assert a["asof"] == r["asof"] == s["asof"] == "2026-12-23" and r["net_revisions_30d"] == -18 and s["free_float_pct"] == 59.48
-        assert xp.analyst_view("ABB.NS")["asof"] == xp.AUGUST                                # unknown to Yahoo now: the old file, with its day
+        assert xp.analyst_view("ABB.NS")["asof"] == "2026-08-13"                                # unknown to Yahoo now: the old file, with its day
         assert xp.earnings_window("KEC.NS", "2026-12-23") == {"earnings_date": "2027-01-29", "days_away": 37, "is_estimate": False}
         out = {}
         register_v4._wire_fetched_feeds(out, "KEC", xp)
@@ -218,6 +218,7 @@ def test_an_evening_reads_who_is_behind_held_first(store, monkeypatch):
     assert job._filings(day) == "3 behind 2026-09-30; 3 new, 0 without a newer one, 0 failed, 0 refused by the database" and asked == ["KEC", "ITC", "M&M"]
     assert [q["quarter"] for q in store.docs["M&M"]["quarters"]] == ["2026-09-30", "2026-06-30"] and store.docs["KEC"]["asked"] == "2026-12-23"
     asked.clear(); assert job._filings(day).startswith("0 behind") and asked == []
+    assert job._filings(date(2026, 12, 30)).startswith("0 behind") and asked == []           # a week on: what is stored is still the newest due
     later = date(2027, 1, 25)                                                                # December is due and not there yet
     assert "3 behind 2026-12-31; 0 new, 3 without" in job._filings(later) and len(store.docs["KEC"]["quarters"]) == 2
     asked.clear(); job._filings(date(2027, 1, 28)); assert asked == []                       # asked again after five days, not every evening
@@ -237,7 +238,7 @@ def test_a_refusing_exchange_or_database_ends_the_run(store, monkeypatch):
     job._filings(date(2026, 12, 23)); assert len(asked) == job.PER_RUN
     store.refuse, store.docs = True, {}; asked.clear()
     assert "3 refused by the database" in job._filings(date(2026, 12, 23)) and len(asked) == 3
-    monkeypatch.setattr(db, "load_company_facts", lambda names, strict=False: 1 / 0)
+    monkeypatch.setattr(db, "load_company_facts", lambda names, strict=False: 1 / 0 if strict else {})
     asked.clear(); assert job.run("t", date(2026, 12, 23))["filings"] == "failed: ZeroDivisionError" and asked == []     # an unread store is not an empty one
 
 
@@ -315,7 +316,11 @@ def test_the_stocks_page_says_who_owns_it_and_where_figures_come_from(client, mo
         assert "Promoters have pledged 12.21% of their shares (2026-09-30)" in said and "Board meets about results on 2027-01-29" in said
         assert "run to 2026-09-30, from Yahoo, in INR, read 2026-12-01" in said
         assert "Year to 2026-03-31: profit is now 6,710,000,000, was 6,900,000,000 until 2026-12-01." in said
-        cf.set_reader(lambda names: {}); cn._KEPT.clear()
+        cf.set_reader(lambda names: {"KEC": {"quarters": [_row("2026-06-30", 9.0), _row("2026-03-31", 9.5)]}}); cn._KEPT.clear()
+        assert xp.institutional_holdings("KEC.NS")["fii_delta"] == -0.5
+        said = words(client.get("/chart/KEC/news").text)                                    # stored to June only: NSE is asked, and June's change is not September's
+        assert net == ["KEC"] and "quarter to 2026-09-30" in said and "foreign investors 8.7% ·" in said
+        net.clear(); cf.set_reader(lambda names: {}); cn._KEPT.clear()
         said = words(client.get("/chart/KEC/news").text)
         assert net == ["KEC"] and "foreign investors 8.7% ·" in said and "pledged" not in said                     # nothing stored: NSE's filing, no change shown
     finally:
@@ -339,6 +344,8 @@ def test_the_rupee_rate_after_the_old_files_last_day(monkeypatch):
     assert snapshot.usdinr_at("2026-09-01") == (95.4025, "2026-08-13")                      # no later rate by that day
     monkeypatch.setattr(macro_feeds, "series_points", lambda s: [])
     assert snapshot.usdinr_at("2026-12-31") == (95.4025, "2026-08-13")
+    monkeypatch.setattr(macro_feeds, "series_points", lambda s: 1 / 0)
+    assert snapshot.usdinr_at("2026-08-13") == (95.4025, "2026-08-13")                      # a day of the file never waits for the database
 
 
 # ------------------------------------------------------------------ the figures' store
