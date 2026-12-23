@@ -974,7 +974,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "trading/tests/test_owner_cash_is_not_a_loss_2026_12_23.py (25), web/tests/test_correction_and_last_reading_2026_12_23.py (4); mutation check 24 of 24. Full suite pending.",
+    "test_result": "trading/tests/test_owner_cash_is_not_a_loss_2026_12_23.py (25), web/tests/test_correction_and_last_reading_2026_12_23.py (4); mutation check 24 of 24. Full local suite 5,501 passed, none failed (23 Dec).",
     "deployment_revision": "",
     "source_sheet": "Flaws",
     "source_row": 39
@@ -5678,7 +5678,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "trading/tests/test_owner_cash_is_not_a_loss_2026_12_23.py (25), web/tests/test_correction_and_last_reading_2026_12_23.py (4); mutation check 24 of 24. Full suite pending.",
+    "test_result": "trading/tests/test_owner_cash_is_not_a_loss_2026_12_23.py (25), web/tests/test_correction_and_last_reading_2026_12_23.py (4); mutation check 24 of 24. Full local suite 5,501 passed, none failed (23 Dec).",
     "deployment_revision": "",
     "source_sheet": "Exit-rule audit 2026-12-01",
     "source_row": "U7 + critic 1"

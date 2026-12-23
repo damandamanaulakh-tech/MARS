@@ -73,3 +73,4 @@ a correction is tapped.
 - Mutation check: 24 of 24 guards caught.
 - Independent review, 23 Dec: two points, both upheld by a skeptic and fixed (the reading older than the wrong
   fill; a Settings save waiting for the book lock).
+- Full local suite: 5,501 passed, none failed (23 Dec 2026).
