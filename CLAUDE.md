@@ -14,6 +14,12 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **23 DEC 13:04 IST (read first; supersedes the 11:22 bullet below for "what is live"). MAIN = `ae0899f` = S28 (PR #276: an old
+  valuation sale mark goes when a newer month says hold), LIVE 13:04 IST 23 Dec** (`/healthz build_commit`, save 13:04:00 IST, write_error
+  None, pending 0). Queue after it: S24 -> S7 part 1 -> S29 -> D7+D10 -> D27 -> D11 -> stock lists -> price bars -> NSE evening files ->
+  open interest -> small rows -> more data (D25 D26 D35 D38 D39) -> labels, news and filings (D23 D6 D40 D41), then D17 D21 D30 D33, A21,
+  S7 part 2. **NSE's announcement feed carries its own short summary of most filings since ~17 Dec 2026 (`voiceSummary`, with the order's
+  value); the quarterly shareholding filing carries the option pool (`NumberOfSharesOutstandingESOPGranted`), host `nsearchives.nseindia.in`.**
 - **23 DEC 11:22 IST (read first; supersedes the 10:03 bullet below for "what is live"). MAIN = `5020c13` = D37+S47 (PR #275: the
   sector lists say since when they fail; the Kite research script keeps its tokens private), LIVE 11:22 IST 23 Dec** (`/healthz
   build_commit`, save 11:22:07 IST, write_error None, pending 0). **S53's one-time stop reset RAN 10:19:17 IST: 16 stops moved back to the

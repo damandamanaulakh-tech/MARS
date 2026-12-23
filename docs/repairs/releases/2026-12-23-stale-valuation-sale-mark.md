@@ -58,3 +58,11 @@ No buy, size or stop rule changes. First effect: the December re-mark, on the fi
 - Mutation check: 21 of 21 guards caught.
 - Independent review, 23 Dec: two low points (the stand-in bar, the wrong words for a live price), both fixed.
 - Full local suite: 5,472 passed, none failed (23 Dec 2026).
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#276 squash-merged 13:02 IST 23 Dec 2026 under the owner's standing go of 23 Dec ("Keep shipping the pending
+approved"). All 12 CI checks passed on 82283d6, the 13:00 exit check had saved (13:01:49 IST), write_error None, pending exports 0. Main =
+`ae0899f3f713e69367455154e568989cb664727d`. Live 13:04 IST: `/healthz` `build_commit` = `ae0899f3f713e69367455154e568989cb664727d`, book save confirmed 13:04:00 IST by the new process,
+write_error None, pending exports 0; the one-time stop reset still reads "done" and did not run again. Still to see: the next month's
+re-mark on a holding that carries an old sale mark.
