@@ -9,6 +9,13 @@
   </div>
 </div>
 
+{% if day_profit %}{% set d = day_profit %}
+<div class="bg-white border border-line p-4 lg:p-6 mb-6" data-day-profit>
+  <div class="text-xs tracking-widest text-ink-faint uppercase">Today's profit</div>
+  <div class="font-black text-2xl tabular-nums mt-1 {{ 'text-emerald-700' if d.now > 0 else 'text-red-700' if d.now < 0 }}">₹{{ d.now | inr }}</div>
+  <p class="text-sm text-ink-soft mt-1">at {{ d.at }}. Best today ₹{{ d.best | inr }} at {{ d.best_at }}{% if d.best > d.now %}, ₹{{ (d.best - d.now) | inr }} more than now{% endif %}; worst ₹{{ d.worst | inr }} at {{ d.worst_at }}. Read at each price check since 09:15, against the mark of {{ d.base_at }}.</p>
+</div>
+{% endif %}
 <div class="bg-white border border-line p-4 lg:p-6 mb-6" data-portfolio-mark-evidence>
   <div class="font-bold">Portfolio valuation: ₹{{ equity | inr }}</div>
   <p class="mt-2 text-sm text-ink-soft">Last observed prices are retained when a quote is missing. They are estimates for valuation, never prices used to fill an exit. Times are India time, when the app received the price; provider quote age is not yet verified.</p>

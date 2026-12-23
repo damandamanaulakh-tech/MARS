@@ -35,6 +35,20 @@
     </tbody></table></div>{% else %}<p class="text-sm text-ink-faint mt-2" data-risk-none>Nothing is held.</p>{% endif %}
 </section>
 
+{% if r.fall %}{% set f = r.fall %}
+<section class="bg-white border border-line p-4 lg:p-6 mt-6" id="fall" data-risk-fall>
+  <h2 class="font-bold text-lg">If Nifty falls</h2>
+  <p class="text-sm mt-1">Your {{ rs(f.value) }} of holdings move like {{ rs(f.moves_with) }} of Nifty: {{ '%.2f' % f.beta }} rupees for each rupee.</p>
+  <div class="overflow-x-auto mt-3"><table class="w-full text-sm tabular-nums"><thead class="text-[10px] tracking-widest text-ink-faint uppercase border-b border-line"><tr><th class="text-left px-2 py-2">Nifty</th><th class="text-right px-2 py-2">Loss, nothing sold</th><th class="text-right px-2 py-2">Loss, every stop holding</th><th class="text-right px-2 py-2">Stops reached</th></tr></thead><tbody>
+  {% for x in f.falls %}<tr class="border-b border-line last:border-0"><th scope="row" class="text-left px-2 py-2 font-semibold">{{ sh(-x.fall, 0) }}</th><td class="text-right px-2 py-2 text-red-700">{{ rs(x.loss) }}<div class="text-xs text-ink-faint">{{ sh(x.loss / r.equity) if r.equity > 0 else '—' }} of the book</div></td><td class="text-right px-2 py-2">{{ rs(x.with_stops) }}</td><td class="text-right px-2 py-2">{{ x.stopped }} of {{ r.rows | length }}</td></tr>{% endfor %}
+  </tbody></table></div>
+  <p class="text-xs text-ink-soft mt-2">A real sale can be below the stop, above all after an overnight fall.{% if r.under %} {{ r.under }} already under their stop count as sold at the stored price.{% endif %}</p>
+  {% if r.put %}<p class="text-sm mt-3" data-risk-put>A one-month Nifty put on that amount would cost about {{ rs(r.put.cost) }} ({{ sh(r.put.share) }}), and pay {{ rs(r.put.pays[0.05]) }} with Nifty 5% lower at its end, {{ rs(r.put.pays[0.1]) }} with it 10% lower. The app buys no options; this is for information.</p>
+  <p class="text-xs text-ink-faint mt-1">Worked out from India VIX {{ '%.1f' % r.put.vix }} ({{ r.vix_day }}{{ ', an old reading' if r.vix_old }}), not from a quoted price. In a real fall options cost more.</p>{% endif %}
+  <p class="text-xs text-ink-faint mt-1">How much a stock moves with Nifty is read from up to a year of its days; in a sharp fall many stocks move more than that.{% if not f.nifty %} Nifty's prices could not be read, so every holding counts one to one.{% elif f.unread %} {{ f.unread }} without enough days count one to one.{% endif %}</p>
+</section>
+{% endif %}
+
 <section class="bg-white border border-line p-4 lg:p-6 mt-6" id="picks" data-risk-picks>
   <h2 class="font-bold text-lg">The last scan's picks ({{ r.segment }})</h2>
   <p class="text-xs text-ink-soft mt-1 mb-3">{% if r.note %}{{ r.note }}{% else %}Each at the size, stop and target the app would give a buy at the stored close, if cash and the sector limits allow it. Held stocks are left out.{% if r.vix %} The India VIX size switch is on and is not counted here.{% endif %}{% endif %}</p>

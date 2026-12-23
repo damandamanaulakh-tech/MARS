@@ -54,6 +54,7 @@ def _hydrate_portfolio_from_mongo(p: Portfolio, doc: dict) -> None:
     p.equity_history = list(doc.get("equity_history", []))
     p.last_scan = doc.get("last_scan")
     p.last_scan_live = doc.get("last_scan_live")
+    p.cash_moves = list(doc.get("cash_moves") or [])
     p.last_scan_picks = list(doc.get("last_scan_picks", []))
     p.last_scan_skipped = list(doc.get("last_scan_skipped", []))
     p.intraday_data_status = dict(doc.get("intraday_data_status", {}) or {})
@@ -307,6 +308,7 @@ def _patch_portfolio_save_to_mirror_mongo() -> None:
             "equity_history": self.equity_history,
             "last_scan": self.last_scan,
             "last_scan_live": getattr(self, "last_scan_live", None),
+            "cash_moves": getattr(self, "cash_moves", None) or [],
             "last_scan_picks": self.last_scan_picks,
             "last_scan_skipped": self.last_scan_skipped,
             "intraday_data_status": self.intraday_data_status,

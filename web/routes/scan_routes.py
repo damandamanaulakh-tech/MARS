@@ -9,8 +9,17 @@ from trading import decision_evidence as de, entry_rules, quote_evidence as qe
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from .. import auth, market_gate, market_panels as mp, nse_files, state, stock_checks
+from .. import auth, market_gate, market_panels as mp, market_whatif, nse_files, state, stock_checks
 from ..templating import templates
+
+
+def _funnel(p) -> list:
+    """What each check left out; a damaged record costs the card, never the page."""
+    try:
+        return market_whatif.funnel(p)
+    except Exception:                                   # noqa: BLE001
+        log.exception("what each check left out")
+        return []
 
 
 log = logging.getLogger(__name__)
@@ -195,6 +204,7 @@ def scan_view(request: Request, error: str | None = None):
             "scan_mode": scan_mode,
             "picks": picks,
             "beats": stock_checks.beats(p),
+            "funnel": _funnel(p),
             "watch": watch,
             "volume_view": _volume_gates_view(p.scan_matrix or {}, cfg),
             "pre_rise_on": _pre_rise_on(p),

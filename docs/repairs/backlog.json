@@ -6998,5 +6998,33 @@
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": "P7, P8, B3, B2, P4, A24, U7, U19"
+  },
+  {
+    "id": "NEW-49",
+    "priority": "P3",
+    "area": "Reports",
+    "finding": "MARS did not show what a fall of the market would do to the whole book, how much of the day's best result was gone, or how many stocks each check of a scan left out (rows P5, R4, U25).",
+    "impact": "Information only.",
+    "source_severity": "LOW",
+    "source_status": "Owner request 24 Dec 2026 (rows P7 P8 B3 B2 P4 A24 U7 U19)",
+    "updated_state": "LOCAL_TESTED",
+    "review_note": "",
+    "draft_state": "BUILT",
+    "proposed_fix": "If Nifty falls (Positions > Risk), Today's profit (Risk), What each check left out (Scan). Display only.",
+    "effort": "M",
+    "source_evidence": "MARS Upgrade Table rows P5, R4, U25",
+    "source_origin": "MARS Upgrade Table, Shipment set 2, part 3",
+    "owner_decision": "24 Dec 2026: make a fresh set of shipment with all formula addition where the table says not in MARS.",
+    "owner_note": "",
+    "current_evidence": "docs/repairs/releases/2026-12-24-market-what-if.md",
+    "related_id": "",
+    "acceptance": "The figures equal those worked out by hand; no buy, sale, stop or size reads them.",
+    "workflow": "IN_PROGRESS",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "web/tests/test_market_whatif_2026_12_24.py (19); mutation check 47 of 47 and 34 of 34 in the review's fixes. Full suite pending.",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": "P7, P8, B3, B2, P4, A24, U7, U19"
   }
 ]

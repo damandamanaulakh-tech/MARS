@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
@@ -9,6 +11,7 @@ from .. import auth, state as app_state
 from ..templating import templates
 
 
+log = logging.getLogger("sourceborn.web")
 router = APIRouter()
 
 
@@ -122,11 +125,16 @@ def risk_view(request: Request):
 
     # Row A10: the picks refused because the trade could not reach the smallest size
     from trading.risk import min_trade_value
-    from .. import why_no_buy
+    from .. import market_whatif, why_no_buy
+    day = None
     try:
         too_small = why_no_buy.too_small(eng.portfolio, min_trade_value(cfg))
     except Exception:                                   # a damaged record costs the card, never the page
         too_small = None
+    try:
+        day = market_whatif.day_profit(eng.portfolio)
+    except Exception:
+        log.exception("today's profit")
 
     # Owner order 2026-10-04 ("fix it so all 5 categories get cash"): each
     # category's share of the deployable capital, what it has spent at entry
@@ -167,7 +175,7 @@ def risk_view(request: Request):
             "capped_labels": capped_labels,
             "mk_modes": mk_modes,
             "budgets": budgets,
-            "too_small": too_small,
+            "day_profit": day, "too_small": too_small,
             "budget_total": budget_total,
         },
     )

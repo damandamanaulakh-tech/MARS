@@ -49,6 +49,26 @@ REASON_WORDS = {
     "settings_not_read": "your stored settings not read yet",
     "new_strategy": "your New strategy limit",
     "volume_spike": "no volume jump",
+    "correlated": "too correlated with a held name",
+    "blackout": "results or another event of its own near",
+    "halt_pre": "an event for the whole market near",
+    "market_": "market closed",
+    "below_min_value": "under the smallest size of a trade",
+    "sector_exposure_cap": "sector capital cap",
+    "costs_cash_short": "not enough cash with the charges",
+    "no_headroom": "no cash left for it",
+    "no_estimated_edge": "score at the floor: size zero",
+    "ocean_reserve_full": "Ocean's money in use",
+    "kill_switch": "daily loss rule",
+    "drawdown_": "drawdown stop on new buys",
+    "stale_data": "stored prices too old",
+    "quote_": "no live price",
+    "throttle_zero_qty": "size cut to zero",
+    "nifty_chop": "Nifty without a trend",
+    "intraday_entry_deadline": "after the last Intraday buy time",
+    "portfolio_marks_incomplete": "a holding without a price",
+    "liquidity_insufficient": "too few stored days",
+    "liquidity_stuck": "stuck at its price limit",
 }
 
 BLOCK_WORDS = {
@@ -67,9 +87,21 @@ BLOCK_WORDS = {
 }
 
 KEEP_ROTATIONS = 4
+# reasons that carry a name, a date or an amount: one kind each, not one per stock
+KINDS = ("correlated", "blackout", "halt_pre")
 
 
-def _reason_word(reason: str) -> str:
+def _kind(reason) -> str:
+    first = str(reason or "").split(" ")[0][:40]
+    return next((k for k in KINDS if first.startswith(k)), first)
+
+
+def closed_count(rec: dict) -> int:
+    """The picks of a look-only pass: the engine empties the list when the market is closed."""
+    return sum(int(n) for r, n in rec.get("skipped") or [] if str(r).startswith("market_"))
+
+
+def reason_words(reason: str) -> str:
     key = str(reason or "").split(" ")[0][:40]
     for k, w in REASON_WORDS.items():
         if key.startswith(k):
@@ -85,19 +117,22 @@ def pass_record(mode: str, res: Any, journal_since: list, floor: float,
     picks = list(getattr(res, "picks", None) or [])
     opened = list(getattr(res, "opened", None) or [])
     skipped = list(getattr(res, "skipped", None) or [])
-    above = 0
+    above, at_floor = 0, set()
     for r in ranked:
         sc = r.get("score") if isinstance(r, dict) else None
         try:
             if sc is not None and float(sc) >= float(floor):
                 above += 1
+                at_floor.add(r.get("ticker"))
         except (TypeError, ValueError):
             pass
     names = []
     for o in opened:
         names.append(o.get("ticker") if isinstance(o, dict) else str(o))
-    reasons = Counter(str(s.get("reason", "")).split(" ")[0][:40]
-                      for s in skipped if isinstance(s, dict))
+    refused = [s for s in skipped if isinstance(s, dict)]
+    reasons = Counter(_kind(s.get("reason", "")) for s in refused)
+    # at the floor, no pick and no reason of its own: timing, its own momentum, or a check of the whole market
+    quiet = at_floor - {s.get("ticker") for s in refused} - {k.get("ticker") for k in picks if isinstance(k, dict)}
     blocks = [{"action": str(e.get("action")),
                "category": str(e.get("category") or mode),
                "why": str(e.get("why") or e.get("detail") or "")[:240]}
@@ -115,6 +150,7 @@ def pass_record(mode: str, res: Any, journal_since: list, floor: float,
         "opened": len(opened),
         "opened_names": names[:15],
         "skipped": [[k, n] for k, n in reasons.most_common(8)],
+        "refused": len(refused), "quiet": len(quiet),
         "blocks": blocks[:6],
         # row A10: who was refused because the trade could not reach the smallest size
         "small": [{"ticker": s.get("ticker"), "score": s.get("score")} for s in skipped
@@ -157,6 +193,8 @@ def stopped_by(rec: dict) -> str:
     before = {k: sum(int(n) for r, n in rec.get("skipped") or [] if str(r).startswith(k)) for k in ("new_strategy", "volume_spike")}
     said = [text for n, text in ((before["new_strategy"], f"{before['new_strategy']} refused by your New strategy limits"),
                                  (before["volume_spike"], f"{before['volume_spike']} without the volume jump it needs")) if n]
+    if int(rec.get("picks") or 0) == 0 and closed_count(rec):
+        return f"{closed_count(rec)} picks, none bought: the market was closed"
     if int(rec.get("picks") or 0) == 0:
         if above == 0:
             return f"no name cleared the floor {floor:g} ({scanned} scanned)"
@@ -165,7 +203,7 @@ def stopped_by(rec: dict) -> str:
             return f"{above} above the floor {floor:g}: " + ", ".join(said + ([f"{rest} did not pass the other checks"] if rest > 0 else []))
         return (f"{above} above the floor {floor:g} but none passed momentum, "
                 f"timing or liquidity")
-    parts = [f"{_reason_word(k)} {n}" for k, n in rec.get("skipped") or [] if not str(k).startswith(tuple(before))][:3]
+    parts = [f"{reason_words(k)} {n}" for k, n in rec.get("skipped") or [] if not str(k).startswith(tuple(before))][:3]
     return (f"{rec.get('picks')} picks refused: " + ", ".join(parts) if parts else f"{rec.get('picks')} picks, none opened") + (f"; besides, {', '.join(said)}" if said else "")
 
 
@@ -192,16 +230,19 @@ def add_rotation(report: Optional[dict], rot: dict) -> dict:
     return {**(report or {}), "rotations": ([deepcopy(rot)] + old)[:KEEP_ROTATIONS]}
 
 
+def latest_passes(portfolio) -> list:
+    """[(segment, record of its newest pass)], the running rotation first."""
+    report = getattr(portfolio, "rotation_report", None) or {}
+    runs = [r for r in [report.get("active"), *(report.get("rotations") or [])] if isinstance(r, dict) and r.get("passes")]
+    got = ((m, next((r["passes"][m] for r in runs if r["passes"].get(m)), None)) for m in cb.OWNER_SEGMENTS)
+    return [(m, rec) for m, rec in got if rec is not None]
+
+
 def too_small(portfolio, limit: float) -> dict:
     """Row A10: per segment, the picks its latest pass refused as too small, for /risk. A
     pass recorded before the names were kept shows its count only."""
-    report = getattr(portfolio, "rotation_report", None) or {}
-    runs = [r for r in [report.get("active"), *(report.get("rotations") or [])] if isinstance(r, dict) and r.get("passes")]
     rows = []
-    for m in cb.OWNER_SEGMENTS:
-        rec = next((r["passes"][m] for r in runs if r["passes"].get(m)), None)
-        if rec is None:
-            continue
+    for m, rec in latest_passes(portfolio):
         n = sum(int(k[1]) for k in rec.get("skipped") or [] if str(k[0]).startswith("below_min_value"))
         names = rec.get("small") or []
         rows.append({"label": rec.get("label") or cb.LABELS.get(m, m), "at": rec.get("ts"), "n": max(n, len(names)), "names": names, "picks": rec.get("picks") or 0, "error": rec.get("error")})

@@ -583,6 +583,18 @@
 </div>
 {% endif %}
 
+{% if funnel %}
+<div class="bg-white border border-line mb-6" data-scan-funnel>
+  <div class="px-4 lg:px-6 py-3 border-b border-line text-xs tracking-widest text-ink-faint uppercase">What each check left out, newest rotation pass of each segment</div>
+  <div class="overflow-x-auto"><table class="w-full text-sm tabular-nums"><thead class="text-[10px] tracking-normal lg:tracking-widest text-ink-faint uppercase border-b border-line"><tr><th class="text-left px-3 lg:px-6 py-2">Segment</th><th class="text-right px-1 lg:px-2 py-2">Scored</th><th class="text-right px-1 lg:px-2 py-2">At the floor</th><th class="text-right px-1 lg:px-2 py-2">Picks</th><th class="text-right pl-1 pr-3 lg:px-6 py-2">Bought</th></tr></thead><tbody>
+  {% for x in funnel %}<tr class="align-top" data-scan-funnel-row="{{ x.label }}"><th scope="row" class="text-left px-3 lg:px-6 py-2 font-semibold whitespace-nowrap">{{ x.label }}<div class="font-normal text-xs text-ink-faint">{{ x.at | ist }}</div></th>
+    {% if x.error %}<td colspan="4" class="px-2 py-2 text-xs text-red-700">The pass failed: {{ x.error }}</td>{% else %}<td class="text-right px-1 lg:px-2 py-2">{{ '{:,}'.format(x.scanned) }}</td><td class="text-right px-1 lg:px-2 py-2">{{ x.above }}<div class="text-xs text-ink-faint">{{ x.floor | num }}</div></td><td class="text-right px-1 lg:px-2 py-2">{{ x.picks }}</td><td class="text-right pl-1 pr-3 lg:px-6 py-2 font-semibold">{{ x.opened }}</td>{% endif %}</tr>
+  <tr class="border-b border-line last:border-0"><td colspan="5" class="px-3 lg:px-6 pb-3 text-xs text-ink-soft" data-scan-funnel-left="{{ x.label }}">{% if x.left or x.more %}Left out: {% for why, n in x.left %}{{ n }} {{ why }}{{ ' · ' if not loop.last or x.more }}{% endfor %}{% if x.more %}{{ x.more }} for other reasons{% endif %}.{% elif not x.error %}Nothing was left out by a check.{% endif %}{% if x.unscored %} {{ '{:,}'.format(x.unscored) }} more were not scored: no usable 5-minute prices.{% endif %}</td></tr>{% endfor %}
+  </tbody></table></div>
+  <p class="px-4 lg:px-6 py-2 text-xs text-ink-faint border-t border-line">From the 09:20 and 14:30 rotations and their repeats. The 5-minute Intraday pass, the Scan button and a strategy batch are not in it. Ocean's picks count in the pass that found them.</p>
+</div>
+{% endif %}
+
 {% if v_summary.count %}
 <div class="bg-white border border-line mb-6">
   <div class="px-4 lg:px-6 py-4 border-b border-line flex flex-wrap items-center justify-between gap-2">

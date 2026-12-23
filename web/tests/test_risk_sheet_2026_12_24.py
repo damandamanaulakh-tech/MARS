@@ -256,7 +256,7 @@ def test_the_pages_show_it_and_link_to_it(owner, monkeypatch):  # noqa: F811
     K._KEPT.clear()
     html = owner.get("/positions/risk").text
     reads = []
-    monkeypatch.setattr(K, "read_all", lambda names, real=K.read_all: reads.append(1) or real(names))
+    monkeypatch.setattr(K, "read_all", lambda names, nifty=None, real=K.read_all: reads.append(1) or real(names, nifty))
     K.view()
     assert not reads                                                                # kept
     p.positions["A.NS"].stop_price += 1

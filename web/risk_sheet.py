@@ -93,13 +93,26 @@ def line(ticker: str, price: float, qty: int, stop, target, read: dict, cost, eq
     return out
 
 
-def read_all(tickers: list) -> dict:
-    """{ticker: reading}, a few dozen stocks at a time."""
+def joined(closes):
+    """The closes with a move beyond 30% in a day taken out: prices before a demerger, or
+    before a wrong stored day, are brought to the level after it."""
+    step = closes / closes.shift(1)
+    jump = step.where((step - 1).abs() > -JUMP, 1.0).fillna(1.0)
+    return closes * jump[::-1].cumprod()[::-1].shift(-1, fill_value=1.0)
+
+
+def read_all(tickers: list, nifty=None) -> dict:
+    """{ticker: reading}, a few dozen stocks at a time. With Nifty's closes, each stock's
+    movement with Nifty (beta, up to a year of days) too."""
+    from trading.valuation_context import beta
     from . import db
     out = {}
     for i in range(0, len(tickers), 60):
         for t, doc in db.history_docs(tickers[i:i + 60], rows=ROWS, strict=db.mongo_expected()).items():
-            out[t] = reading(records_to_df(doc))
+            frame = records_to_df(doc)
+            out[t] = reading(frame)
+            if nifty is not None and out[t]:
+                out[t]["beta"] = beta(joined(frame["Close"].astype(float)), nifty).get("beta")
     return out
 
 
@@ -196,10 +209,10 @@ _LOCK, _KEPT = threading.Lock(), {}
 
 def view() -> dict:
     """Both tables, kept for half an hour or until the book or the picks change."""
-    from . import db, state
+    from . import db, market_whatif, state, valuation_view
     engine = state.engine()
     p, cfg = engine.portfolio, engine.cfg
-    names, held = [pk.get("ticker") for pk in (p.last_scan_picks or [])[:50] if pk.get("ticker")], dict(p.positions)
+    names, held = [pk.get("ticker") for pk in (p.last_scan_picks or [])[:50] if pk.get("ticker") and pk.get("ticker") not in p.positions], dict(p.positions)
     sig = (tuple(sorted((t, x.qty, x.stop_price or 0, x.target_price or 0, len(getattr(x, "dividends_applied", None) or [])) for t, x in held.items())), tuple(names), str(p.last_scan))
     with _LOCK:
         if _KEPT.get("sig") == sig and time.monotonic() - _KEPT["t"] < KEEP_S:
@@ -207,7 +220,8 @@ def view() -> dict:
         try:
             now = datetime.utcnow()
             today = (now + timedelta(hours=5, minutes=30)).date()
-            reads = read_all(sorted(held))
+            vix, nifty = valuation_view._index_field("india_vix_close"), valuation_view._index_field("nifty_close")
+            reads = read_all(sorted(held), nifty)
             frames = {t: records_to_df(d) for t, d in db.history_docs(names, rows=ROWS, strict=db.mongo_expected()).items()}
             reads.update({t: reading(f) for t, f in frames.items()}, frames=frames)
             mode = (p.scan_matrix or {}).get("mode") or cb.MOMENTUM
@@ -216,7 +230,12 @@ def view() -> dict:
             found, label, note = picks(engine, reads, engine.mode_cfg(mode), equity, now)
             r = {"rows": rows, "picks": found, "segment": label, "note": note, "equity": equity, "asof": now + timedelta(hours=5, minutes=30), "under": sum(x["under"] for x in rows), "vix": bool(getattr(cfg, "vix_sizing_enabled", False)),
                  "total": sum(x["rupees"] or 0 for x in rows), "gap_total": sum(x["gap_rupees"] or 0 for x in rows), "unread": [x["ticker"] for x in rows if not x["day"]],
+                 "fall": market_whatif.book_fall(rows, {t: (reads.get(t) or {}).get("beta") for t in held}),
                  "past": sum(x["gap_past_stop"] for x in rows), "big": sum((x["of_day"] or 0) > BIG for x in rows), "limit": BIG}
+            if r["fall"]:
+                r["put"] = market_whatif.put_cost(r["fall"]["moves_with"], float(vix.iloc[-1]) if vix is not None and len(vix) else None)
+                r["vix_day"], r["vix_old"] = (f"{vix.index[-1]:%d %b %Y}", (today - vix.index[-1].date()).days > 7) if r["put"] else ("", False)
+                r["fall"]["nifty"] = nifty is not None
         except Exception as e:                                  # noqa: BLE001
             log.exception("risk sheet")
             return {"error": type(e).__name__, "rows": [], "picks": []}
