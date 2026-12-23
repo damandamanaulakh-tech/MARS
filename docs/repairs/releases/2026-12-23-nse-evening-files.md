@@ -51,4 +51,4 @@ a refused save was called "not received"; two threads could see a half-loaded li
 ## Tests
 
 - `web/tests/test_nse_files_2026_12_23.py` (41), five of the real pages rendered. Mutation check: 73 of 73 guards caught.
-- Full suite pending.
+- Full local suite: 5,787 of 5,788 passed together; the other, a test with a time limit, passed alone.

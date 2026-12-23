@@ -14,6 +14,15 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **24 DEC 01:03 IST (read first; supersedes the 23:30 bullet below for "what is live"). MAIN = `e906221` = price bars (PR #284: D14 D15 D18
+  D29, impossible price bars are not stored, a sector index's missed day is filled, a scan's downloads are kept), LIVE 01:03 IST 24 Dec**
+  (`/healthz build_commit`, save 01:03:21 IST, write_error None, pending 0). **OWNER'S FULL SHIP ORDER, each once all 12 checks pass:** evening files ->
+  open interest -> small rows -> more data -> news and labels -> company facts -> newest ownership in the valuation (NEW-44, "Use newest ownership",
+  24 Dec) -> S7 part 2 -> New strategy (A20+A21) -> **Shipment set 2** (24 Dec: "make a fresh set of shipment with all formula addition"; part 1 trade
+  report card NEW-45, part 2 risk of each holding NEW-46). Helper agents work again since 24 Dec 00:15 IST.
+  **FORMULA BATCH, 24 Dec (`research/formula_batch_2026_12_24/`, comes with NEW-45): 41 published rules of other apps on 11,055 Momentum buys, 2015 to
+  2026: no buy rule passed, one sale rule did narrowly (U18, stop judged on the day's close). Do not re-propose the others.** A Colab notebook with the
+  same rules for the owner's own closed trades was sent to them; their result (`mars_result.zip`) is awaited.
 - **23 DEC 23:30 IST (read first; supersedes the 21:54 bullet below for "what is live"). MAIN = `e041084` = stock lists (PR #283: D12 D13 D16
   D28, the 08:50 list survives a restart, delisted stocks take no place in the weekly buy list, option chains holdings first), LIVE 23:30 IST
   23 Dec** (`/healthz build_commit`, save 23:30:23 IST, write_error None, pending 0; `/healthz universe.list_source` names the list in use).
