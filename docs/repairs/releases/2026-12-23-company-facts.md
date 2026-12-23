@@ -49,4 +49,4 @@ nothing until statements for a period after 13 August 2026 are stored.
 - Independent review by one reader and a second as skeptic (23 Dec): 10 points, all upheld, all fixed: a rating without a target blanked a stock's Register
   page, a refusing NSE or Yahoo was asked on and its silence counted as an answer, new results days came three months late, a dead database was asked for every Den
   row, stored holdings vanished when NSE refused, a past meeting shown as coming, a corrected filing never read.
-- Mutation check: 71 of 71 guards caught. Full suite pending.
+- Mutation check: 71 of 71 guards caught. Full local suite: 6,114 passed, none failed.
