@@ -258,6 +258,8 @@ def record_from_row(ticker: str, rec: dict, closes: Optional[pd.Series],
         # row S29: the year-end the per-share figures come from
         "statement_period_end": str((rec.get("snapshot") or {}).get("period_end") or "")[:10],
         "price": _n(rec.get("price")),
+        # NEW-44: the ownership quarter the P/E step reads up to
+        "ownership_to": (rec.get("macro_inputs") or {}).get("inst_holding_end_date") or "",
         "rule": RECORD_RULE, "tested_rule": tested,
         "note": (f"{where or 'precompute'}: default assumptions"
                  + ("; valued as the pre-registered study valued it" if tested

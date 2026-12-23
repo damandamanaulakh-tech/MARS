@@ -220,7 +220,7 @@ def _newest(feed: str) -> dict | None:
 def read(symbols) -> dict:
     """What trading/company_facts.py asks for: ownership, pledge and results date of some stocks."""
     from . import db
-    docs, pledge, dates = db.load_company_facts([*symbols, TOLD]), (_newest(PLEDGES) or {}).get("rows") or {}, (_newest(RESULTS) or {}).get("dates") or {}
+    docs, pledge, dates = db.load_company_facts([*symbols, TOLD], strict=True), (_newest(PLEDGES) or {}).get("rows") or {}, (_newest(RESULTS) or {}).get("dates") or {}
     told, today = (docs.get(TOLD) or {}).get("told") or {}, clock.ist_now().date().isoformat()
     return {s: {"quarters": (docs.get(s) or {}).get("quarters") or [], "analysts": (docs.get(s) or {}).get("analysts") or {},
                 "published": told.get(s) or {}, "pledge": pledge.get(s),

@@ -183,6 +183,7 @@ class _StoreGate:
         self.why = ""
         self.calls = 0
         self.spent_s = 0.0
+        self.owners_down = False            # _warm_owners: a slow ownership read never closes this gate
 
     def call(self, label: str, fn, *a, default=None, heavy: bool = False, **k):
         import time as _time
@@ -1137,11 +1138,11 @@ def _reading(x: Any) -> Optional[tuple]:
     return (v, "", "") if v is not None else None
 
 
-def _feed(fn_name: str, *args, store: bool = True) -> Any:
-    """One trading.macro_feeds call, kept FEED_TTL_S per process. `store`
-    readings go through this render's database gate (the module's reader
-    asks Mongo); a call made while the gate is closed is skipped and not
-    kept, so a later open asks again."""
+def _feed(fn_name: str, *args) -> Any:
+    """One trading.macro_feeds call, kept FEED_TTL_S per process. It goes
+    through this render's database gate (the module's reader asks Mongo);
+    a call made while the gate is closed is skipped and not kept, so a
+    later open asks again."""
     import time as _time
     mf = _macro_feeds()
     fn = getattr(mf, fn_name, None) if mf is not None else None
@@ -1152,20 +1153,13 @@ def _feed(fn_name: str, *args, store: bool = True) -> Any:
     hit = _FEED_CACHE.get(key)
     if hit is not None and now - hit[0] < FEED_TTL_S:
         return hit[1]
-    if store:
-        g = _gate()
-        if g.down:
-            return None
-        out = g.call(f"macro feed read ({fn_name} {args[0] if args else ''})", fn, *args,
-                     default=None)
-        if g.down:
-            return out
-    else:
-        try:
-            out = fn(*args)
-        except Exception:                               # noqa: BLE001
-            log.warning("valuation chain: macro feed %s failed", fn_name)
-            return None
+    g = _gate()
+    if g.down:
+        return None
+    out = g.call(f"macro feed read ({fn_name} {args[0] if args else ''})", fn, *args,
+                 default=None)
+    if g.down:
+        return out
     if len(_FEED_CACHE) > 256:
         _FEED_CACHE.clear()
     _FEED_CACHE[key] = (now, out)
@@ -1294,8 +1288,7 @@ def _inst_inputs(ticker: str, period_end: Any) -> dict:
         out["inst_holding_why"] = ("the shareholding feed is not wired in this build"
                                    if period_end else "no base period end")
         return out
-    _warm_owners([sym])
-    got = _feed("inst_holding", sym, str(period_end)[:10], store=False)
+    got = _holding(sym, str(period_end)[:10])
     if isinstance(got, (tuple, list)) and len(got) >= 2 and V.num(got[0]) is not None \
             and V.num(got[1]) is not None:
         out["inst_holding_start"], out["inst_holding_end"] = float(got[0]), float(got[1])
@@ -1308,11 +1301,34 @@ def _inst_inputs(ticker: str, period_end: Any) -> dict:
     return out
 
 
-def _warm_owners(tickers: list) -> None:
-    """Who owns these stocks, in one read through this render's database gate (owner,
-    24 Dec 2026: "Use newest ownership"). Once the gate is closed the committed file answers."""
+def _warm_owners(tickers: list, at_once: bool = False) -> None:
+    """Who owns these stocks, in one read (owner, 24 Dec 2026: "Use newest ownership").
+
+    Not a call of the database gate: that closes for prices too, and a slow ownership read may
+    cost the newest ownership figure, never a price. After 8 s it is not asked again on this
+    render, nor once the gate is closed; what is in memory or the committed file answers then."""
+    import time as _time
     from trading import company_facts
-    _gate().call("ownership read", company_facts.warm, tickers, default=None)
+    g = _gate()
+    if g.down or g.owners_down:
+        return
+    t = _time.monotonic()
+    company_facts.warm(tickers, at_once=at_once)        # after a fault it rests a minute by itself
+    g.owners_down = _time.monotonic() - t >= HEAVY_SLOW_STORE_S
+
+
+def _holding(sym: str, period_end: str) -> Any:
+    """macro_feeds.inst_holding, worked out each time: it reads memory only, and an answer
+    given while the database was not asked must not be used after it answers again."""
+    fn = getattr(_macro_feeds(), "inst_holding", None)
+    if fn is None:
+        return None
+    _warm_owners([sym])
+    try:
+        return fn(sym, period_end)
+    except Exception:                                   # noqa: BLE001
+        log.warning("valuation chain: ownership of %s could not be read", sym)
+        return None
 
 
 def _macro_inputs(snap: dict, closes: Optional[pd.Series] = None,
@@ -1392,7 +1408,6 @@ def _prefetch_closes(tickers: list) -> dict:
     if not tickers:
         return out
     g = _gate()
-    _warm_owners(tickers)
     try:
         if not g.call("database check", db.is_connected, default=False):
             return out
@@ -1405,6 +1420,7 @@ def _prefetch_closes(tickers: list) -> dict:
                 out[t] = s
     except Exception:                                   # noqa: BLE001
         log.warning("valuation chain: batched store read failed")
+    _warm_owners(tickers)
     return out
 
 
@@ -1756,7 +1772,7 @@ def _feeds_live() -> dict:
         except Exception:                               # noqa: BLE001
             out["repo"] = False
         try:
-            got = _feed("inst_holding", "RELIANCE", fy, store=False)
+            got = _holding("RELIANCE", fy)
             out["inst_holding"] = bool(isinstance(got, (tuple, list)) and len(got) >= 2
                                        and V.num(got[0]) is not None)
         except Exception:                               # noqa: BLE001

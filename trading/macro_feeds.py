@@ -598,8 +598,12 @@ def repo_at(date_iso: str, history: Optional[list] = None) -> Optional[tuple]:
 
 # ------------------------------------------------------ institutional hold
 def _inst_share(row: dict) -> Optional[float]:
-    """FII + DII percent of one filing, or None when a part is missing or the filing does
-    not add up (a slip of a decimal would move a valuation target)."""
+    """FII + DII percent of one filing; None when a part is missing, the filing does not add
+    up, or it tells of a quarter that had not ended (each would move a valuation target)."""
+    from .company_facts import day_of, from_the_file
+    day, told = day_of(row.get("quarter")), day_of(row.get("submitted"))
+    if day is None or day > (told or date.today()):
+        return None
     fii, dii, public = _num(row.get("fii_pct")), _num(row.get("dii_pct")), _num(row.get("public_pct"))
     if fii is None or dii is None or min(fii, dii) < 0:
         return None
@@ -607,7 +611,7 @@ def _inst_share(row: dict) -> Optional[float]:
         return None
     trust = _num(row.get("trust_pct"))
     whole = (_num(row.get("promoter_pct")) or 0.0) + public + (trust or 0.0)
-    least = 100.0 - WHOLE_WITHIN if trust is not None else NO_TRUST_LEAST
+    least = NO_TRUST_LEAST if from_the_file(row) else 100.0 - WHOLE_WITHIN
     return round(fii + dii, 4) if least <= whole <= 100.0 + WHOLE_WITHIN else None
 
 
@@ -628,10 +632,8 @@ def inst_holding(symbol: str, period_end: str) -> Optional[tuple]:
     from . import company_facts
     pe = str(period_end or "")[:10]
     rows = []
-    for r in company_facts.quarters(symbol, ask=False):
-        day, share = company_facts.day_of(r.get("quarter")), _inst_share(r)
-        if day is not None and share is not None:
-            rows.append((day.isoformat(), share))
+    for r in company_facts.quarters(symbol, ask=False, fit=lambda r: _inst_share(r) is not None):
+        rows.append((company_facts.day_of(r["quarter"]).isoformat(), _inst_share(r)))
     rows.sort()
     start = [r for r in rows if r[0] <= pe]
     if not start:

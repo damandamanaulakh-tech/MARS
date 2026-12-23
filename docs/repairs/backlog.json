@@ -6854,7 +6854,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "web/tests/test_newest_ownership_2026_12_24.py (17). Mutation check 19 of 19. All 200 records equal the list shown. Independent review on 28 Dec. Full suite pending.",
+    "test_result": "web/tests/test_newest_ownership_2026_12_24.py (28). Mutation check 35 of 35. All 200 records equal the list shown. Independent review: 7 points, all fixed. Full suite 6,140 passed.",
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""
