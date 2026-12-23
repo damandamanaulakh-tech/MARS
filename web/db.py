@@ -1268,6 +1268,34 @@ def load_pwoi_rows() -> list:
         return []
 
 
+def save_nse_day(feed: str, doc: dict) -> bool:
+    """One evening of one NSE file (rows D1, D31, D32, D45), replaced whole."""
+    if not _CONNECTED or _DB is None:
+        return False
+    key = f"{feed}|{doc['day']}"
+    try:
+        return bool(_DB.nse_daily.replace_one({"_id": key}, {**doc, "_id": key, "feed": feed}, upsert=True).acknowledged)
+    except Exception as e:
+        log.warning("Mongo save_nse_day failed: %s", e)
+        return False
+
+
+def load_nse_days(feed: str, limit: int, strict: bool = False) -> list:
+    """The newest `limit` stored days of one file, newest first. The id is
+    "feed|day", so its own index serves the read. [] on a fault, unless `strict`."""
+    if not _CONNECTED or _DB is None:
+        if strict:
+            raise RuntimeError("database_unavailable")
+        return []
+    try:
+        return list(_DB.nse_daily.find({"_id": {"$gte": f"{feed}|", "$lt": f"{feed}}}"}}).sort("_id", -1).limit(int(limit)))
+    except Exception as e:
+        if strict:
+            raise
+        log.warning("Mongo load_nse_days failed: %s", e)
+        return []
+
+
 def update_dii_rows(rows: list) -> int:
     """Merge DII cash legs onto the fii_daily docs (keyed by date) — the
     first LIVE DII source since the NSDL DII archive proved OTP-walled."""

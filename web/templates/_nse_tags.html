@@ -1,0 +1,2 @@
+{# Row D1: what NSE's own lists say about a stock. A label; nothing is blocked by it. #}
+{% macro nse_tags(tags) %}{% for t in tags or [] %} <span class="inline-block ml-1 px-1.5 py-0.5 text-[10px] font-semibold border border-amber-300 bg-amber-50 text-amber-900" data-nse-tag="{{ t.text }}" title="{{ t.why }}">{{ t.text }}</span>{% endfor %}{% endmacro %}

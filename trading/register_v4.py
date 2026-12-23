@@ -89,9 +89,9 @@ def _trigger_note(i: int) -> str:
                     "daily login; uncalibrated until the forward archive "
                     "grows)")
         if tid in ("T12W_0111", "T12W_0112"):
-            return ("trading/triggers.py — code wired but reads DATA_NEEDED: "
-                    "NSE caps bulk-deal files at 70 rows/month, so 'no deal "
-                    "row' proves nothing; a paged pull turns both on")
+            return ("trading/triggers.py — counts NSE's daily deal files, stored every evening since row D31; "
+                    "DATA_NEEDED until every session of its 20-day window is stored (the older file "
+                    "was cut at 70 rows a month)")
         if t.ext_fn is not None:
             return ("trading/triggers.py — computes from committed panels "
                     "(sector/RS, delivery, F&O OI, deals, analyst/earnings)")
@@ -1053,7 +1053,12 @@ def _wire_intake_items(out: dict[str, Reading], symbol: str, value) -> None:
                 f"net bulk qty over {deals['window_days']}d to "
                 f"{deals['asof']} ({deals['bulk_rows']} bulk, "
                 f"{deals['block_rows']} block rows); block deals report both "
-                "counterparties so only bulk carries direction")
+                "counterparties so only bulk carries direction" + _cover_note(deals))
+        elif deals.get("cover") and deals["cover"][0] == deals["cover"][1]:
+            out["H-20"] = Reading("H-20", "QUIET", 0.0,
+                                  f"no bulk or block deal in the {deals['window_days']} days to {deals['asof']} (NSE's daily files, complete)")
+        elif deals.get("cover"):
+            out["H-20"] = Reading("H-20", "PARTIAL", None, f"no deal so far, to {deals['asof']}" + _cover_note(deals))
         else:
             out["H-20"] = Reading(
                 "H-20", "PARTIAL", None,
@@ -1154,6 +1159,11 @@ def _panel_series(panel: dict[str, pd.DataFrame], tail: int = 280
     if len(cols) < 10:
         return None
     return pd.DataFrame(cols).dropna(how="all")
+
+
+def _cover_note(deals: dict) -> str:
+    have, need, first = deals.get("cover") or (0, 0, "")
+    return f"; counting from {first}: {have} of {need} sessions stored" if have < need else ""
 
 
 def market_view(panel: dict[str, pd.DataFrame],

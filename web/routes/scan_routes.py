@@ -9,7 +9,7 @@ from trading import decision_evidence as de, quote_evidence as qe
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from .. import auth, market_gate, market_panels as mp, state
+from .. import auth, market_gate, market_panels as mp, nse_files, state
 from ..templating import templates
 
 
@@ -220,6 +220,7 @@ def scan_view(request: Request, error: str | None = None):
             "vbook": vbook[:40],
             "v_summary": v_summary,
             "holdings": holdings,
+            "nse_tags": nse_files.tags_for([pk["ticker"] for pk in picks if pk.get("ticker")]),
             "strategy_batch": batch_status,
             "strategy_batch_request_id": batch_request_id,
             "piano": piano,

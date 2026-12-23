@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Open Positions — Sourceborn MARS{% endblock %}
-{% block content %}
+{% block content %}{% from "_nse_tags.html" import nse_tags as nse_tag_list %}
 <div class="text-xs tracking-widest text-ink-faint uppercase mb-3">PORTFOLIO / OPEN POSITIONS</div>
 <div class="flex flex-wrap items-end justify-between gap-4 mb-6 lg:mb-8" x-data="{ adding: false }">
   <div>
@@ -350,7 +350,7 @@
       <tr class="border-b border-line last:border-0 hover:bg-ink/[0.02] {% if r.decay_watch %}bg-amber-50{% endif %}">
         <td class="px-3 lg:px-4 py-4 font-semibold whitespace-nowrap">{{ r.ticker }}{% if user.role == 'owner' and r.trade_id %}<a class="block text-xs font-normal underline" href="/trade-evidence/{{ r.trade_id }}">Trade explanation</a>{% endif %}
           <a href="/chart/{{ r.ticker }}" title="candle chart with your stop/target lines" class="ml-1 no-underline">📈</a>
-          {% for m in r.markers %}{% if m.key == 'decay' %}<span class="ml-1 text-[10px] text-amber-700 font-bold" data-marker="decay" title="Score {{ r.current_score | round(0) }} near its category's decay-exit floor {{ r.decay_floor | round(0) }} — {% if r.decay_exempt %}exempt: an owner pick / Ocean position is never sold on decay (stop, target, trail still apply){% else %}may be sold on decay{% endif %}">⚠ DECAY</span>{% else %}<span class="ml-1 text-[10px] font-bold {% if m.key == 'danger' %}text-rose-700{% else %}text-ink-soft{% endif %}" data-marker="{{ m.key }}" title="{{ m.label }}: {{ m.meaning }}">{{ m.icon }} {{ m.label }}</span>{% endif %}{% endfor %}</td>
+          {% for m in r.markers %}{% if m.key == 'decay' %}<span class="ml-1 text-[10px] text-amber-700 font-bold" data-marker="decay" title="Score {{ r.current_score | round(0) }} near its category's decay-exit floor {{ r.decay_floor | round(0) }} — {% if r.decay_exempt %}exempt: an owner pick / Ocean position is never sold on decay (stop, target, trail still apply){% else %}may be sold on decay{% endif %}">⚠ DECAY</span>{% else %}<span class="ml-1 text-[10px] font-bold {% if m.key == 'danger' %}text-rose-700{% else %}text-ink-soft{% endif %}" data-marker="{{ m.key }}" title="{{ m.label }}: {{ m.meaning }}">{{ m.icon }} {{ m.label }}</span>{% endif %}{% endfor %}{{ nse_tag_list((nse_tags or {}).get(r.ticker)) }}</td>
         <td class="px-3 lg:px-4 py-4 whitespace-nowrap"><span class="px-2 py-0.5 text-[10px] font-bold tracking-wide uppercase
           {% if r.category == 'Momentum' %}bg-indigo-100 text-indigo-800
           {% elif r.category == 'Intraday' %}bg-amber-100 text-amber-800

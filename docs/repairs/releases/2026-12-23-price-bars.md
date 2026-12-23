@@ -50,3 +50,10 @@ refused. FII: the guessed row was one to two months old, outside the five days t
 - Independent review (one reader, then a skeptic): four points; three upheld (a download merged across a split; a full re-fetch
   written over; a flow lost when a month did not answer), one refuted (memory). All four fixed.
 - Full local suite 5,747 passed, none failed.
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#284 squash-merged 01:02 IST 24 Dec 2026 under the owner's order of 23 Dec ("keep shipping, price bars next after stock
+lists"). All 12 CI checks passed on 210d60f; full local suite 5,747 passed; market closed, no job running, write_error None, pending exports 0.
+Main = `e906221f42d671b7b7f14f7facb8172754bc019e`. Live 01:03 IST: `/healthz` `build_commit` = `e906221f42d671b7b7f14f7facb8172754bc019e`, book save confirmed 01:03:21 IST by
+the new process, write_error None, pending exports 0. Still to see: the first morning top-up and evening index refresh with the new checks.

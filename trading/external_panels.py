@@ -43,6 +43,8 @@ import csv
 import gzip
 import io
 import logging
+import threading
+import time
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -330,11 +332,54 @@ def _load_fo_oi() -> dict[str, pd.DataFrame]:
     return out
 
 
+# Row D31: since 23 Dec 2026 the app stores NSE's own same-day files, every row
+# of them. `_deal_days` are those sessions; there absence does mean "no deal".
+_DEALS_READER = None
+_deal_days: frozenset = frozenset()
+_deals_until: Optional[float] = None        # a reading without the stored days (the read failed) is asked again after this
+_deals_lock = threading.Lock()
+
+
+def set_deals_reader(fn) -> None:
+    """fn() -> [{day, rows: [[kind, day, symbol, side, qty, ...]]}], oldest first."""
+    global _DEALS_READER
+    _DEALS_READER = fn
+
+
+def forget_deals() -> None:
+    """A new day was stored: the next reader loads it."""
+    global _deals_cache
+    _deals_cache = None
+    _panelset_cache.clear()
+
+
+def _deals_newest(deals: dict):
+    """The last day the deal files speak for. A stored day without one is a day too."""
+    days = [g["date"].max() for g in deals.values()] + [pd.Timestamp(d) for d in _deal_days]
+    return max(days, default=None)
+
+
+def deal_cover(anchor, days: int) -> Optional[tuple]:
+    """(sessions stored, sessions in the window, first stored day) for a window that
+    ends in the stored period; None when it ends in the committed files'."""
+    from .calendars import is_trading_day
+    if anchor is None or not _deal_days or str(pd.Timestamp(anchor).date()) < min(_deal_days):
+        return None
+    need = [d.date().isoformat() for d in pd.date_range(pd.Timestamp(anchor) - pd.Timedelta(days=days), pd.Timestamp(anchor))
+            if is_trading_day(d.date())]
+    return sum(d in _deal_days for d in need), len(need), min(_deal_days)
+
+
 def _load_deals() -> dict[str, pd.DataFrame]:
     """{symbol: DataFrame(date, side, qty)} from bulk + block deals."""
-    global _deals_cache
-    if _deals_cache is not None:
+    with _deals_lock:                       # one thread loads; the others wait and get the whole answer
+        if _deals_cache is None or (_deals_until is not None and time.monotonic() >= _deals_until):
+            _read_deals()
         return _deals_cache
+
+
+def _read_deals() -> None:
+    global _deals_cache, _deal_days, _deals_until, _bulk_capped_months
     rows: list[tuple] = []
     for path, kind in ((_BULK_CSV, "bulk"), (_BLOCK_CSV, "block")):
         try:
@@ -346,22 +391,32 @@ def _load_deals() -> dict[str, pd.DataFrame]:
                                  r.get("BD_QTY_TRD") or "", kind))
         except OSError:
             continue
-    if not rows:
-        _deals_cache = {}
-        return _deals_cache
-    df = pd.DataFrame(rows, columns=["date", "symbol", "side", "qty", "kind"])
+    stored, held, until = [], set(), None
+    try:
+        for doc in (_DEALS_READER() if _DEALS_READER else ()):
+            held.add(str(doc["day"]))
+            stored += [(r[1], str(r[2]).upper(), str(r[3]).upper(), r[4], r[0]) for r in doc.get("rows") or ()]
+    except Exception as e:                                     # noqa: BLE001
+        log.warning("stored deals unread: %s", e)
+        stored, held, until = [], set(), time.monotonic() + 600
+    if not rows and not stored:
+        _deals_cache, _deal_days, _deals_until = {}, frozenset(held), until
+        return
+    names = ["date", "symbol", "side", "qty", "kind"]
+    df, new = pd.DataFrame(rows, columns=names), pd.DataFrame(stored, columns=names)
     df["date"] = pd.to_datetime(df["date"], format="%d-%b-%Y", errors="coerce")
+    new["date"] = pd.to_datetime(new["date"], format="%Y-%m-%d", errors="coerce")
     df["qty"] = pd.to_numeric(df["qty"], errors="coerce")
     df = df[df["date"].notna() & df["symbol"].ne("")]
     bulk = df[df["kind"] == "bulk"]
     if len(bulk):
         per_month = bulk.groupby(bulk["date"].dt.strftime("%Y-%m")).size()
-        _bulk_capped_months.clear()
-        _bulk_capped_months.update(
-            str(m) for m, n in per_month.items() if n >= _NSE_DEAL_ROW_CAP)
-    _deals_cache = {str(s): g.sort_values("date")
-                    for s, g in df.groupby("symbol", sort=False)}
-    return _deals_cache
+        _bulk_capped_months = {str(m) for m, n in per_month.items() if n >= _NSE_DEAL_ROW_CAP}
+    if len(new):
+        new["qty"] = pd.to_numeric(new["qty"], errors="coerce")
+        df = pd.concat([df, new[new["date"].notna()]], ignore_index=True) if len(df) else new
+    frames = {str(s): g.sort_values("date") for s, g in df.groupby("symbol", sort=False)}
+    _deals_cache, _deal_days, _deals_until = frames, frozenset(held), until
 
 
 # --------------------------------------------------------------------------
@@ -425,6 +480,7 @@ class StockExternals:
     bulk_net_qty: Optional[float] = None
     bulk_rows: int = 0
     block_rows: int = 0
+    deals_cover: Optional[tuple] = None    # stored sessions, sessions needed, first stored day (row D31)
     deals_capped: bool = False        # window fell inside a 70-row-capped month
     deal_buy_recent: Optional[bool] = None
     deal_sell_recent: Optional[bool] = None
@@ -487,7 +543,9 @@ class StockExternals:
         if self.analyst_net_revisions is None:
             out.append("analyst revisions")
         if self.deal_buy_recent is None:
-            out.append("bulk deals (NSE 70-row/month cap — absence proves "
+            out.append(f"bulk deals (counting from {self.deals_cover[2]}: {self.deals_cover[0]} of the "
+                       f"{self.deals_cover[1]} sessions needed are stored)" if self.deals_cover else
+                       "bulk deals (NSE 70-row/month cap — absence proves "
                        "nothing)" if self.deals_capped else "bulk/block deals")
         if self.news_risk is None:
             out.append("news reading (not fetched, or the fetch failed)")
@@ -673,8 +731,7 @@ class PanelSet:
             "fo_oi": bool(self.fo), "deals": bool(self.deals),
         }
         panel_last = self.close.index[-1] if len(self.close) else None
-        deals_last = max((g["date"].max() for g in self.deals.values()),
-                         default=None)
+        deals_last = _deals_newest(self.deals)
         self.asof = {
             "panel": str(panel_last.date()) if panel_last is not None else "",
             "index": (str(self.index_s.index[-1].date())
@@ -706,7 +763,7 @@ class PanelSet:
                         "delivery": bool(self.delivery), "fo_oi": bool(self.fo),
                         "deals": bool(self.deals)}
         self.asof = {"panel": "", "index": "", "deals": ""}
-        self._deals_last = None
+        self._deals_last = _deals_newest(self.deals) if _deal_days else None
 
     # -- as-of reader ------------------------------------------------------
 
@@ -722,7 +779,7 @@ class PanelSet:
         own = self.panel.get(ticker)
         if own is None or not len(own):
             sx.index_asof = self.asof.get("index", "")
-            return self._attach_symbol_panels(sx, ticker, when)
+            return self._attach_symbol_panels(sx, ticker, when, live=when is None)
         dates = own.index
         if when is None:
             pos = len(dates) - 1
@@ -795,7 +852,7 @@ class PanelSet:
                 sx.index_close = ic.to_numpy(dtype=float)[-60:]
                 sx.index_asof = str(ic.index[-1].date())
 
-        return self._attach_symbol_panels(sx, ticker, asof)
+        return self._attach_symbol_panels(sx, ticker, asof, live=when is None)
 
     def _rank_at(self, frame: Optional[pd.DataFrame], col: str,
                  asof: pd.Timestamp, back: int) -> Optional[float]:
@@ -808,7 +865,7 @@ class PanelSet:
         return None if not np.isfinite(v) else round(float(v), 1)
 
     def _attach_symbol_panels(self, sx: StockExternals, ticker: str,
-                              asof: Optional[pd.Timestamp]) -> StockExternals:
+                              asof: Optional[pd.Timestamp], live: bool = False) -> StockExternals:
         """Delivery, F&O OI, deals and the small reference feeds."""
         sym = _base_symbol(ticker)
         # Reference feeds are tiny CSVs, cached — cheap enough to attach on
@@ -844,7 +901,9 @@ class PanelSet:
                 sx.fo_asof = str(seg.index[-1].date())
 
         if self.deals:
-            anchor = asof if asof is not None else self._deals_last
+            # a live reading counts the deals of today's files, whatever the last
+            # bar of the stored price panel is (row D31)
+            anchor = self._deals_last if (live and _deal_days) or asof is None else asof
             g = self.deals.get(sym)
             win = int(ASSUMED_EXTERNAL_CONSTANTS["deal_window_days"])
             if anchor is None:
@@ -862,7 +921,14 @@ class PanelSet:
                 sx.bulk_net_qty = float(bq[bulk["side"] == "BUY"].sum() -
                                         bq[bulk["side"] == "SELL"].sum())
                 sx.deals_asof = str(pd.Timestamp(anchor).date())
-            if not sx.bulk_rows:
+            cover = deal_cover(anchor, win * 2)
+            if cover and cover[0] < cover[1]:
+                # stored period, some session of the window not stored: neither
+                # "no deal" nor a net figure can be trusted
+                sx.deals_cover = cover
+            elif cover and not sx.bulk_rows:
+                sx.deal_buy_recent = sx.deal_sell_recent = False
+            elif not sx.bulk_rows:
                 # No bulk row for this name in the window. Only "quiet" if the
                 # months we looked at were COMPLETE; NSE capped months at 70
                 # rows, and inside those absence proves nothing.
@@ -889,9 +955,10 @@ def panel_set(tickers: Optional[list[str]] = None, rebuild: bool = False,
     light set and the research set are different objects, not one clobbering
     the other."""
     key = (tail, tuple(sources))
-    if rebuild or key not in _panelset_cache:
-        _panelset_cache[key] = PanelSet(tickers, tail=tail, sources=sources)
-    return _panelset_cache[key]
+    got = None if rebuild else _panelset_cache.get(key)        # the cache may be emptied by another thread
+    if got is None:
+        got = _panelset_cache[key] = PanelSet(tickers, tail=tail, sources=sources)
+    return got
 
 
 def attach_news(sx: StockExternals, reading: Optional[dict]) -> StockExternals:
@@ -1125,12 +1192,13 @@ def deal_summary(ticker: str, days: int = 20) -> Optional[dict]:
         return None
     sym = _base_symbol(ticker)
     g = deals.get(sym)
-    anchor = max((d["date"].max() for d in deals.values()), default=None)
+    anchor = _deals_newest(deals)
     if anchor is None:
         return None
+    cover = deal_cover(anchor, days)
     if g is None:
         return {"bulk_rows": 0, "block_rows": 0, "bulk_net_qty": 0.0,
-                "window_days": days, "asof": str(anchor.date())}
+                "window_days": days, "asof": str(anchor.date()), "cover": cover}
     w = g[(g["date"] <= anchor) &
           (g["date"] >= anchor - pd.Timedelta(days=days))]
     bulk = w[w["kind"] == "bulk"]
@@ -1142,6 +1210,7 @@ def deal_summary(ticker: str, days: int = 20) -> Optional[dict]:
                               bq[bulk["side"] == "SELL"].sum()),
         "window_days": days,
         "asof": str(anchor.date()),
+        "cover": cover,
     }
 
 

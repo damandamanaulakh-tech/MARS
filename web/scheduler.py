@@ -187,6 +187,11 @@ def start_if_enabled() -> None:
         for _nh, _nm in ((19, 40), (21, 10)):
             _SCHED.add_job(_nse_evening_bars, "cron", day_of_week="mon-fri", hour=_nh, minute=_nm,
                            args=[f"{_nh}:{_nm:02d}"], id=f"nse_bars_{_nh}", max_instances=1)
+        # rows D1, D31, D32, D45: NSE's evening files; 08:40 and 12:40 are for a late one
+        from .nse_files import run as _nse_files
+        for _nh, _nm in ((8, 40), (12, 40), (19, 50), (21, 20)):
+            _SCHED.add_job(_nse_files, "cron", day_of_week="mon-fri", hour=_nh, minute=_nm,
+                           args=[f"{_nh:02d}:{_nm:02d}"], id=f"nse_files_{_nh}", max_instances=1)
         _SCHED.add_job(_ca_window_evening, "cron", day_of_week="mon-fri", hour=18, minute=40,
                        id="ca_window_evening")
         from datetime import timedelta as _share_log_td

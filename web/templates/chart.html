@@ -94,6 +94,19 @@
       {% if card.pre_rise.on %}<span class="px-1.5 py-0.5 text-[10px] font-bold bg-violet-100 text-violet-800">PRE-RISE</span>{% endif %}
       {{ card.pre_rise.text }}. {{ card.pre_rise.record }} A label only; nothing is bought on it.</div>
     {% endif %}
+    {% if nse_facts %}
+    <div data-stock-card-nse="1">{% from "_nse_tags.html" import nse_tags as nse_tag_list %}<span class="font-semibold text-ink">On NSE's lists{% if nse_facts.day %} ({{ nse_facts.day }}){% endif %}:</span>
+      {% if not nse_facts.day %}no list stored in the last days.{% elif nse_facts.tags %}{{ nse_tag_list(nse_facts.tags) }}{% endif %}{% if nse_facts.day and nse_facts.none_of %} {{ nse_facts.none_of | join(', ') }}.{% endif %}{% if nse_facts.day and nse_facts.missing %} <span data-nse-missing>Not known today: {{ nse_facts.missing | join(', ') }}.</span>{% endif %}
+      {% if nse_facts.limit_used is not none %}Futures and options open: {{ nse_facts.limit_used }}% of the limit (new positions stop above 95%).{% endif %} A label only; it blocks nothing.</div>
+    {% if nse_facts.shorts %}
+    <div data-stock-card-shorts="1"><span class="font-semibold text-ink">Shares sold short:</span> {% for s in nse_facts.shorts %}<span class="whitespace-nowrap">{{ s.day }} {{ s.qty | inr(0) }}</span>{% if not loop.last %} · {% endif %}{% endfor %}. NSE reports it a session later; no score uses it.</div>
+    {% endif %}
+    {% if nse_facts.deals %}
+    <div data-stock-card-deals="1"><span class="font-semibold text-ink">Bulk and block deals since {{ nse_facts.deals_from }}:</span>
+      {% for d in nse_facts.deals %}<div>{{ d.day }} · {{ d.kind }} · <b>{{ d.side }}</b> {{ d.qty | inr(0) }}{% if d.price %} at ₹{{ d.price | inr(2) }}{% endif %} · {{ d.client }}</div>{% endfor %}
+      {% if nse_facts.deals_more %}<div>and {{ nse_facts.deals_more }} more.</div>{% endif %}</div>
+    {% endif %}
+    {% endif %}
     {% for n in card.notes %}<div>{{ n }}</div>{% endfor %}
     <div>CLEARED = score at or above the segment's buy mark · WATCH = 55 up to it · BELOW = under 55 · NOT SCORED = no stored score for that segment. Stops and targets are what the app's own rules would set on a buy at the last stored close; the real ones are set at the actual fill price, and other checks (cash, segment share, liquidity, market state) still decide whether anything is bought.</div>
   </div>

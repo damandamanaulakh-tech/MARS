@@ -233,6 +233,8 @@ def resource_view(now: datetime | None = None) -> dict:
                                    if net is not None else "No valid cash-flow observation stored. ")
                                   + "FPI and DII dates are independent; derivatives are a different dataset.",
                         "remedy": "NSDL weekly cash refresh and existing Upstox FII/DII trigger-pass snapshot. A seven-day diagnostic age threshold labels old readings; trading thresholds are unchanged."})
+    for item in sources:
+        item["used_by"] = USED_BY.get(item["key"], "")
     warnings.extend([
         "Feed availability does not establish coverage of every company or historical period.",
         "Financial statements, geographic sales, R&D, ESG, ratings and true short interest still need the relevant filing or licensed dataset; a news headline cannot fill them.",
@@ -321,7 +323,30 @@ def _daily_price_rows(now: datetime) -> list:
                               if rep.get("behind") else "") + "."),
                 "remedy": "Automatic at 19:40 and 21:10 IST on trading days; a missed evening is made up for a week. "
                           "For screens only: no buy or sell rule reads these bars."})
+    try:
+        from . import nse_files
+        out += nse_files.source_rows(led, ist)
+    except Exception:                                   # noqa: BLE001
+        pass
     return out
+
+
+#: Row D45: what reads each source. A rule that buys, sells or scores is named
+#: first; "display only" means no rule reads it.
+USED_BY = {
+    "nse_announcements": "This page only", "nse_actions": "This page only", "sebi": "This page only", "fed_monetary": "This page only",
+    "fred_sp500": "Dashboard strip: display only", "fred_nasdaq": "Dashboard strip: display only", "fred_dow": "Dashboard strip: display only",
+    "fred_usdinr": "Dashboard strip and the Den's currency leg: display only", "fred_usdeur": "Dashboard strip and the Den's currency leg: display only",
+    "rbi_repo": "Valuation: the target of some stocks; the Den", "rbi_usdinr": "Valuation: the target of IT stocks; the Den",
+    "gsec10y_yield": "Valuation: the target of banks and lenders; the Den", "nse_valuation": "The Den: display only",
+    "sector_lists": "Danger alarms (which stocks are peers); sector names on screens",
+    "daily_prices": "Every scan, score, stop, target and danger alarm", "nse_daily_bars": "The weekly choice of which stocks are scanned; charts and whole-market counts",
+    "upstox": "The price of every buy, sale and stop check", "company_news": "News tags and nine triggers: display only",
+    "bse_filings": "List on the Dashboard: display only",
+    "fii_cash": "Score: the money-flow part of every segment except Momentum; the Register, the Den and the Engine page", "dii_cash": "The Register: display only",
+    "nse_tags": "Scan, Positions and the stock card: display only", "nse_deals": "Stock card, two triggers and the Register: display only",
+    "nse_shorts": "Stock card: display only", "nse_trades": "The Register: display only",
+}
 
 
 def _sector_lists_row(now: datetime) -> dict | None:

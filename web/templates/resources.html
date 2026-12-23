@@ -26,7 +26,7 @@
   <div class="bg-white border border-line overflow-x-auto">
     <table class="w-full text-sm">
       <thead class="text-[10px] tracking-widest text-ink-faint uppercase border-b border-line">
-        <tr><th class="text-left px-4 py-3">Source / coverage</th><th class="text-left px-4 py-3">Status</th><th class="text-left px-4 py-3 whitespace-nowrap">Data as of</th><th class="text-left px-4 py-3">Refresh record</th><th class="text-left px-4 py-3">Reason / next step</th></tr>
+        <tr><th class="text-left px-4 py-3">Source / coverage</th><th class="text-left px-4 py-3">Used by</th><th class="text-left px-4 py-3">Status</th><th class="text-left px-4 py-3 whitespace-nowrap">Data as of</th><th class="text-left px-4 py-3">Refresh record</th><th class="text-left px-4 py-3">Reason / next step</th></tr>
       </thead>
       <tbody>
         {% for source in sources %}
@@ -35,6 +35,7 @@
             {% if source.url %}<a href="{{ source.url }}" target="_blank" rel="noopener noreferrer" class="font-semibold underline underline-offset-2">{{ source.name }}</a>{% else %}<span class="font-semibold">{{ source.name }}</span>{% endif %}
             {% if source.kind %}<div class="text-xs text-ink-faint mt-1">{{ source.kind }}</div>{% endif %}
           </td>
+          <td class="px-4 py-4 text-xs min-w-[10rem]" data-resource-used-by>{{ source.used_by or 'Not recorded' }}</td>
           <td class="px-4 py-4">{{ status_badge(source.status) }}</td>
           <td class="px-4 py-4 text-xs tabular-nums min-w-[8rem]">{{ source.as_of or 'Not available' }}</td>
           <td class="px-4 py-4 text-xs min-w-[12rem]">
@@ -49,7 +50,7 @@
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="5" class="px-4 py-6 text-ink-soft">No source-status records are available yet. The next scheduled resource refresh will populate this view.</td></tr>
+        <tr><td colspan="6" class="px-4 py-6 text-ink-soft">No source-status records are available yet. The next scheduled resource refresh will populate this view.</td></tr>
         {% endfor %}
       </tbody>
     </table>

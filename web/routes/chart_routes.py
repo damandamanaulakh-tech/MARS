@@ -75,6 +75,10 @@ def chart_page(request: Request, ticker: str):
     except Exception:
         log.exception("stock card failed for %s", ticker)
 
+    # Rows D1, D31, D32: what NSE's evening files say about this stock.
+    from .. import nse_files
+    facts = nse_files.stock_facts(ticker)
+
     # Row D27: bars after `upstox_end` came from NSE's evening file.
     nse_after = None
     try:
@@ -89,6 +93,7 @@ def chart_page(request: Request, ticker: str):
         request, "chart.html",
         {
             "nse_after": nse_after,
+            "nse_facts": facts,
             "user": auth.current_user(request),
             "active": "scan",
             "ticker": ticker,
