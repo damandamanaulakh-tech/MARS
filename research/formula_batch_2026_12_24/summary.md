@@ -6,7 +6,7 @@ two rules, is kept in `panel_first_run/`.
 
 ## Answer
 
-42 rules were tried on the 11,055 Momentum buys of 2015 to 2026. **No buy rule passes. One sale rule passes: the stop judged on the day's close (U18).**
+41 rules were tried on the 11,055 Momentum buys of 2015 to 2026 (22 buy rules, 19 sale and size rules; the four others of the plan need the owner's own trades). **No buy rule passes. One sale rule passes: the stop judged on the day's close (U18).**
 
 ## The rule that passes
 
@@ -28,7 +28,7 @@ Whole book (Rs 5 crore, cash and sector limits, costs), pass mark of the October
 | 2025-26H1 | -5.18% | -6.30% | -5.71% | -7.17% |
 
 More total return in both halves (+4.0 and +3.8 points, about Rs 20 lakh and Rs 19 lakh) and no window falls more than 2 points deeper: **PASS**. With these
-reservations: it was worse in two of the three losing windows, the latest one among them; one pass in 42 tries can be luck (0 or 1 false pass was
+reservations: it was worse in two of the three losing windows, the latest one among them; one pass in 41 tries can be luck (0 or 1 false pass was
 expected); the replay sells the live rule at every touch while the app looks every 30 minutes, so the live rule is a little better than shown;
 both tests use the same stocks and years; Momentum only. It is worth a switch that starts off, not a switch-over.
 
