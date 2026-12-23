@@ -340,10 +340,10 @@ USED_BY = {
     "rbi_repo": "Valuation: the target of some stocks; the Den", "rbi_usdinr": "Valuation: the target of IT stocks; the Den",
     "gsec10y_yield": "Valuation: the target of banks and lenders; the Den", "nse_valuation": "The Den: display only",
     "sector_lists": "Danger alarms (which stocks are peers); sector names on screens",
-    "daily_prices": "Every scan, score, stop, target and danger alarm", "nse_daily_bars": "Charts and whole-market counts: display only",
+    "daily_prices": "Every scan, score, stop, target and danger alarm", "nse_daily_bars": "The weekly choice of which stocks are scanned; charts and whole-market counts",
     "upstox": "The price of every buy, sale and stop check", "company_news": "News tags and nine triggers: display only",
-    "bse_filings": "Lists on the Dashboard and Positions: display only",
-    "fii_cash": "Score: the money-flow part of every segment except Momentum; the Register", "dii_cash": "The Register: display only",
+    "bse_filings": "List on the Dashboard: display only",
+    "fii_cash": "Score: the money-flow part of every segment except Momentum; the Register, the Den and the Engine page", "dii_cash": "The Register: display only",
     "nse_tags": "Scan, Positions and the stock card: display only", "nse_deals": "Stock card, two triggers and the Register: display only",
     "nse_shorts": "Stock card: display only", "nse_trades": "The Register: display only",
 }

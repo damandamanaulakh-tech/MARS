@@ -43,6 +43,8 @@ import csv
 import gzip
 import io
 import logging
+import threading
+import time
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -333,7 +335,9 @@ def _load_fo_oi() -> dict[str, pd.DataFrame]:
 # Row D31: since 23 Dec 2026 the app stores NSE's own same-day files, every row
 # of them. `_deal_days` are those sessions; there absence does mean "no deal".
 _DEALS_READER = None
-_deal_days: set = set()
+_deal_days: frozenset = frozenset()
+_deals_until: Optional[float] = None        # a reading without the stored days (the read failed) is asked again after this
+_deals_lock = threading.Lock()
 
 
 def set_deals_reader(fn) -> None:
@@ -368,9 +372,14 @@ def deal_cover(anchor, days: int) -> Optional[tuple]:
 
 def _load_deals() -> dict[str, pd.DataFrame]:
     """{symbol: DataFrame(date, side, qty)} from bulk + block deals."""
-    global _deals_cache
-    if _deals_cache is not None:
+    with _deals_lock:                       # one thread loads; the others wait and get the whole answer
+        if _deals_cache is None or (_deals_until is not None and time.monotonic() >= _deals_until):
+            _read_deals()
         return _deals_cache
+
+
+def _read_deals() -> None:
+    global _deals_cache, _deal_days, _deals_until, _bulk_capped_months
     rows: list[tuple] = []
     for path, kind in ((_BULK_CSV, "bulk"), (_BLOCK_CSV, "block")):
         try:
@@ -382,19 +391,17 @@ def _load_deals() -> dict[str, pd.DataFrame]:
                                  r.get("BD_QTY_TRD") or "", kind))
         except OSError:
             continue
-    stored = []
-    _deal_days.clear()
+    stored, held, until = [], set(), None
     try:
         for doc in (_DEALS_READER() if _DEALS_READER else ()):
-            _deal_days.add(str(doc["day"]))
+            held.add(str(doc["day"]))
             stored += [(r[1], str(r[2]).upper(), str(r[3]).upper(), r[4], r[0]) for r in doc.get("rows") or ()]
     except Exception as e:                                     # noqa: BLE001
         log.warning("stored deals unread: %s", e)
-        stored = []
-        _deal_days.clear()
+        stored, held, until = [], set(), time.monotonic() + 600
     if not rows and not stored:
-        _deals_cache = {}
-        return _deals_cache
+        _deals_cache, _deal_days, _deals_until = {}, frozenset(held), until
+        return
     names = ["date", "symbol", "side", "qty", "kind"]
     df, new = pd.DataFrame(rows, columns=names), pd.DataFrame(stored, columns=names)
     df["date"] = pd.to_datetime(df["date"], format="%d-%b-%Y", errors="coerce")
@@ -404,15 +411,12 @@ def _load_deals() -> dict[str, pd.DataFrame]:
     bulk = df[df["kind"] == "bulk"]
     if len(bulk):
         per_month = bulk.groupby(bulk["date"].dt.strftime("%Y-%m")).size()
-        _bulk_capped_months.clear()
-        _bulk_capped_months.update(
-            str(m) for m, n in per_month.items() if n >= _NSE_DEAL_ROW_CAP)
+        _bulk_capped_months = {str(m) for m, n in per_month.items() if n >= _NSE_DEAL_ROW_CAP}
     if len(new):
         new["qty"] = pd.to_numeric(new["qty"], errors="coerce")
         df = pd.concat([df, new[new["date"].notna()]], ignore_index=True) if len(df) else new
-    _deals_cache = {str(s): g.sort_values("date")
-                    for s, g in df.groupby("symbol", sort=False)}
-    return _deals_cache
+    frames = {str(s): g.sort_values("date") for s, g in df.groupby("symbol", sort=False)}
+    _deals_cache, _deal_days, _deals_until = frames, frozenset(held), until
 
 
 # --------------------------------------------------------------------------

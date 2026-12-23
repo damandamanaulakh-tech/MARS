@@ -73,18 +73,49 @@ def _num(text) -> Optional[float]:
     return v if v == v and abs(v) != float("inf") else None
 
 
-def surveillance(day: date, get: Callable = _get) -> Optional[dict]:
-    """Row D1: {symbol: [tag, ...]} for the evening of `day` - the watch lists, price
-    bands below 20%, the F&O ban of the next session and how much of the
-    position limit is used. None without the watch-list file."""
+PARTS = ("watch lists", "price bands", "F&O ban", "position limits")
+
+
+def surveillance(day: date, get: Callable = _get, have: tuple = ()) -> Optional[dict]:
+    """Row D1, for the evening of `day`: {day, parts, tags: {part: {symbol: [tag]}},
+    ban_day, limits}. The watch lists, price bands below 20%, the F&O ban of the
+    next session and how much of the position limit is used. Each part is a file
+    of its own: one that is late or changed costs only itself. Parts in `have` are
+    not asked for. None while the day's watch-list file, the only one that names
+    the day, is neither held nor there, or when no part came."""
+    doc = {"day": day.isoformat(), "tags": {}, "ban_day": "", "limits": {}, "parts": []}
+    readers = {"watch lists": _watch_lists, "price bands": _price_bands, "F&O ban": _ban, "position limits": _limits}
+    for part in PARTS:
+        if part in have:
+            continue
+        try:
+            got = readers[part](day, get)
+        except Exception as e:                                  # noqa: BLE001
+            log.warning("NSE's %s of %s: %s: %s", part, day, type(e).__name__, e)
+            got = None
+        if got is None:
+            if part == PARTS[0]:
+                return None
+            continue
+        doc["parts"].append(part)
+        if part == "position limits":
+            doc["limits"] = got
+        else:
+            if part == "F&O ban":
+                doc["ban_day"], got = got
+            doc["tags"][part] = got
+    return doc if doc["parts"] else None
+
+
+def _watch_lists(day, get) -> Optional[dict]:
     rows = _table(get(f"{ARCHIVE}/content/cm/REG1_IND{day:%d%m%y}.csv"), "Symbol", "GSM", "ESM")
     if not rows or len(rows) < 1000:
         return None
-    out: dict = {}
     columns = [(next((k for k in rows[0] if k == col or (len(col) > 8 and k.startswith(col))), None), tag, staged) for col, tag, staged in FLAGS]
     if any(c is None for c, _t, _s in columns):
         log.warning("NSE's surveillance file of %s lost a column", day)
         return None
+    out: dict = {}
     for r in rows:
         tags = []
         for col, tag, staged in columns:
@@ -94,40 +125,36 @@ def surveillance(day: date, get: Callable = _get) -> Optional[dict]:
             tags.append(f"{tag} {ROMAN.get(v, v)}" if staged else tag)
         if tags:
             out[r["Symbol"]] = tags
-    parts = ["watch lists"]
-    bands = _table(get(f"{ARCHIVE}/content/equities/sec_list.csv"), "Symbol", "Series", "Band")
-    if bands and len(bands) >= 1000:
-        parts.append("price bands")
-        for r in bands:
-            b = _num(r["Band"])
-            if b is not None and b < 20:
-                out.setdefault(r["Symbol"], []).append(f"band {b:g}%")
-    ban_day, limits = "", {}
-    raw = get(f"{ARCHIVE}/content/fo/fo_secban.csv")
-    lines = (raw or b"").decode("latin-1").splitlines()
-    if lines and "ban for trade date" in lines[0].lower():
-        ban_day = _iso(lines[0].rsplit("Date", 1)[-1].strip(" :,"))
-        if ban_day > day.isoformat():
-            parts.append("F&O ban")
-            for ln in lines[1:]:
-                sym = ln.split(",")[-1].strip()
-                if sym:
-                    out.setdefault(sym, []).append("F&O ban")
-        else:
-            ban_day = ""                                        # yesterday's list: not the next session's
+    return out
+
+
+def _price_bands(day, get) -> Optional[dict]:
+    rows = _table(get(f"{ARCHIVE}/content/equities/sec_list.csv"), "Symbol", "Series", "Band")
+    if not rows or len(rows) < 1000:
+        return None
+    return {r["Symbol"]: [f"band {b:g}%"] for r in rows if (b := _num(r["Band"])) is not None and b < 20}
+
+
+def _ban(day, get) -> Optional[tuple]:
+    lines = (get(f"{ARCHIVE}/content/fo/fo_secban.csv") or b"").decode("latin-1").splitlines()
+    if not lines or "ban for trade date" not in lines[0].lower():
+        return None
+    ban_day = _iso(lines[0].rsplit("Date", 1)[-1].strip(" :,"))
+    if ban_day <= day.isoformat():
+        return None                                             # yesterday's list: not the next session's
+    return ban_day, {sym: ["F&O ban"] for ln in lines[1:] if (sym := ln.split(",")[-1].strip())}
+
+
+def _limits(day, get) -> Optional[dict]:
     raw = get(f"{ARCHIVE}/archives/nsccl/mwpl/combineoi_{day:%d%m%Y}.zip")
-    try:
-        z = zipfile.ZipFile(io.BytesIO(raw)) if raw else None
-        name = next((n for n in z.namelist() if n.lower().endswith(".csv")), "") if z else ""
-        for r in _table(z.read(name) if name else None, "NSE Symbol", "MWPL", "Future Equivalent") or ():
-            cap, used = _num(r["MWPL"]), _num(r["Future Equivalent Open Interest"])
-            if cap and used is not None:
-                limits[r["NSE Symbol"]] = round(100 * used / cap, 1)
-        if limits:
-            parts.append("position limits")
-    except (zipfile.BadZipFile, KeyError) as e:
-        log.warning("NSE's position-limit file of %s: %s", day, e)
-    return {"day": day.isoformat(), "tags": out, "ban_day": ban_day, "limits": limits, "parts": parts}
+    z = zipfile.ZipFile(io.BytesIO(raw)) if raw else None
+    name = next((n for n in z.namelist() if n.lower().endswith(".csv")), "") if z else ""
+    out = {}
+    for r in _table(z.read(name) if name else None, "NSE Symbol", "MWPL", "Future Equivalent") or ():
+        cap, used = _num(r["MWPL"]), _num(r["Future Equivalent Open Interest"])
+        if cap and used is not None:
+            out[r["NSE Symbol"]] = round(100 * used / cap, 1)
+    return out or None
 
 
 def deals(get: Callable = _get) -> Optional[dict]:

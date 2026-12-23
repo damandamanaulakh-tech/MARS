@@ -17,6 +17,7 @@ REPORT_KEY = "nse_files_report"         # settings doc "data_refresh"
 SESSIONS = 5                            # a missed evening is made up for a week where NSE keeps the file
 TAGS_MAX_AGE = 5                        # calendar days: older watch lists are not put beside a stock
 TTL_S = 600
+LAST_CHANCE = "12:40"                   # after it NSE serves the next day's deals only
 FEEDS = {"tags": "Watch lists, price bands, F&O ban and position limits", "deals": "Bulk and block deals",
          "shorts": "Short-selling quantities", "trades": "Futures and options bought and sold by investor group"}
 _CACHE: dict = {}
@@ -42,7 +43,8 @@ def _run(where, today, source) -> dict:
     today = today or ist_now().date()
     sessions = [date.fromisoformat(d) for d in recent_sessions(today, SESSIONS + 1)]     # newest first
     stored = {f: {d["day"]: d for d in db.load_nse_days(f, SESSIONS + 3, strict=True)} for f in FEEDS}
-    rep = {"at": datetime.utcnow().isoformat(), "saved": [], "refused": []}
+    last = (db.load_settings(doc_id="data_refresh") or {}).get(REPORT_KEY) or {}
+    rep = {"at": datetime.utcnow().isoformat(), "saved": [], "refused": [], "failed": []}
 
     def keep(feed, doc):
         ok = db.save_nse_day(feed, doc)
@@ -50,42 +52,64 @@ def _run(where, today, source) -> dict:
         if ok:
             stored[feed][doc["day"]] = doc
 
-    for day in sessions[:3]:                                # the newest evening there is; older lists say nothing about today
-        old = stored["tags"].get(day.isoformat())
-        if old and len(old.get("parts") or ()) == 4:
-            break
-        got = src.surveillance(day)
-        if got:
-            if not old or len(got["parts"]) > len(old.get("parts") or ()):
-                keep("tags", got)
-            break
-        if old:
-            break
-    got = src.deals()                                       # NSE serves the newest day only; it may still be growing
-    if got and len(got["rows"]) > len((stored["deals"].get(got["day"]) or {}).get("rows") or ()):
-        keep("deals", got)
-    for reported, traded in zip(sessions[:-1], sessions[1:]):
-        if traded.isoformat() not in stored["shorts"]:
-            got = src.short_selling(reported)
+    def deals():                                            # first: NSE serves the newest day only; it may still be growing
+        got = src.deals()
+        if got and len(got["rows"]) > len((stored["deals"].get(got["day"]) or {}).get("rows") or ()):
+            keep("deals", got)
+
+    def tags():
+        for day in sessions[:3]:                            # the newest evening there is; older lists say nothing about today
+            old = stored["tags"].get(day.isoformat()) or {}
+            have = tuple(old.get("parts") or ())
+            got = src.surveillance(day, have) if len(have) < len(nse_daily.PARTS) else None
+            if got:                                         # a part that came later joins the ones held
+                keep("tags", {"day": got["day"], "parts": [x for x in nse_daily.PARTS if x in have or x in got["parts"]],
+                              "tags": {**(old.get("tags") or {}), **got["tags"]}, "ban_day": got["ban_day"] or old.get("ban_day") or "",
+                              "limits": got["limits"] or old.get("limits") or {}})
+            if got or old:
+                break
+
+    def shorts():
+        for reported, traded in zip(sessions[:-1], sessions[1:]):
+            got = None if traded.isoformat() in stored["shorts"] else src.short_selling(reported)
             if got and got["day"] not in stored["shorts"]:
                 keep("shorts", got)
-        if reported.isoformat() not in stored["trades"]:
-            got = src.participant_trades(reported)
+
+    def trades():
+        for day in sessions[:-1]:
+            got = None if day.isoformat() in stored["trades"] else src.participant_trades(day)
             if got:
                 keep("trades", got)
+
+    for feed, step in (("deals", deals), ("tags", tags), ("shorts", shorts), ("trades", trades)):
+        try:
+            step()
+        except Exception:                                   # noqa: BLE001
+            log.exception("[%s] NSE evening files: %s", where, feed)
+            rep["failed"].append(feed)
+    seen = {d for f in stored.values() for d in f}
+    # A weekday no file exists for, once a later day's files are here, at two looks in
+    # a row, was a holiday the app's list lacks (its 2027 list holds only the fixed ones).
+    newest = max(stored["trades"], default="")
+    rep["absent"] = [d.isoformat() for d in sessions[1:-1] if d.isoformat() < newest and d.isoformat() not in seen]
+    rep["no_session"] = sorted({d for d in last.get("no_session") or () if d not in seen}
+                               | set(rep["absent"]) & set(last.get("absent") or ()))[-30:]
     rep["days"] = {f: max(stored[f], default="") for f in FEEDS}
+    newest_tags = stored["tags"].get(rep["days"]["tags"]) or {}
+    rep["tags_missing"] = [x for x in nse_daily.PARTS if x not in (newest_tags.get("parts") or ())] if newest_tags else []
     db.save_settings({REPORT_KEY: rep}, doc_id="data_refresh")
-    if rep["saved"]:
-        _CACHE.clear()
-        if any(x.startswith("deals") for x in rep["saved"]):
-            from trading import external_panels
-            external_panels.forget_deals()
-    # the morning run is the last chance for a day of deals
+    _CACHE.clear()
+    if any(x.startswith("deals") for x in rep["saved"]) or rep["no_session"] != (last.get("no_session") or []):
+        from trading import external_panels
+        external_panels.forget_deals()
+    # the midday run is the last chance for a day of deals; a day with no file at all was no session
     owed = sessions[1].isoformat()
-    if where == "08:40" and rep["days"]["deals"] < owed:
+    if where == LAST_CHANCE and rep["days"]["deals"] < owed and owed in seen:
+        why = ("were received but the database did not store them" if f"deals {owed}" in rep["refused"]
+               else "could not be read (the file may have changed)" if "deals" in rep["failed"] else "were not received")
         state.portfolio().decision_journal.append({
             "ts": rep["at"], "action": "DATA_REFRESH_NSE_FILES", "where": where,
-            "why": f"The bulk and block deals of {owed} were not received and NSE does not publish them again: the two deal "
+            "why": f"The bulk and block deals of {owed} {why}, and NSE does not publish a past day again: the two deal "
                    "triggers say DATA_NEEDED until every session of their window is stored. No buy or sell rule reads them."})
     return rep
 
@@ -93,12 +117,13 @@ def _run(where, today, source) -> dict:
 # ------------------------------------------------------------------ readers
 
 def _docs(feed: str, n: int) -> list:
-    """The newest n stored days, newest first. Kept ten minutes in memory."""
+    """The newest n stored days, newest first. Kept ten minutes in memory. A read
+    that fails raises: an empty answer would say "nothing stored"."""
     hit = _CACHE.get(feed)
     if hit and time.monotonic() - hit[0] < TTL_S and hit[1] >= n:
         return hit[2][:n]
     from . import db
-    docs = db.load_nse_days(feed, n)
+    docs = db.load_nse_days(feed, n, strict=True)
     _CACHE[feed] = (time.monotonic(), n, docs)
     return docs
 
@@ -120,12 +145,17 @@ def _current() -> dict | None:
     return docs[0]
 
 
+def _ban_over(doc: dict) -> bool:
+    """The ban list is for one session; after it, who is banned is not known."""
+    return str(doc.get("ban_day") or "") < _today().isoformat()
+
+
 def _tags(doc: dict, ticker: str) -> list:
     from trading.nse_daily import MEANING
     out = []
-    for tag in (doc.get("tags") or {}).get(_symbol(ticker)) or ():
-        if tag == "F&O ban" and str(doc.get("ban_day") or "") < _today().isoformat():
-            continue                                        # that session is over
+    for tag in [t for part in (doc.get("tags") or {}).values() for t in part.get(_symbol(ticker)) or ()]:
+        if tag == "F&O ban" and _ban_over(doc):
+            continue
         why = next((v for k, v in sorted(MEANING.items(), key=lambda x: -len(x[0])) if tag.startswith(k)), "")
         out.append({"text": tag, "why": f"{why}. NSE, {doc['day']}" + (f", for {doc['ban_day']}" if tag == "F&O ban" else "")})
     return out
@@ -149,7 +179,12 @@ def stock_facts(ticker: str) -> dict | None:
         days = _docs("deals", 10)
         rows = [{"kind": r[0], "day": r[1], "side": r[3], "qty": r[4], "price": r[5], "client": r[6]}
                 for d in days for r in d.get("rows") or () if r[2] == sym]
+        parts = [x for x in (doc.get("parts") or () if doc else ()) if x != "F&O ban" or not _ban_over(doc)]
+        held = {x for x, got in ((doc or {}).get("tags") or {}).items() if sym in got}
+        clear = {"watch lists": "none of the watch lists", "price bands": "no price band under 20%", "F&O ban": "no F&O ban"}
         return {"day": doc["day"] if doc else "", "tags": _tags(doc, ticker) if doc else [],
+                "none_of": [v for k, v in clear.items() if k in parts and k not in held],
+                "missing": [k for k in clear if k not in parts],
                 "limit_used": (doc.get("limits") or {}).get(sym) if doc else None,
                 "shorts": shorts if any(s["qty"] for s in shorts) else [], "short_days": len(shorts),
                 "deals": rows[:8], "deals_more": max(0, len(rows) - 8), "deals_from": days[-1]["day"] if days else ""}
@@ -170,8 +205,14 @@ def group_trades(group: str = "FII") -> dict | None:
 
 
 def stored_deals() -> list:
-    """For the deal triggers: the days of the last six weeks, oldest first."""
-    return list(reversed(_docs("deals", 45)))
+    """For the deal triggers: the days of the last six weeks, oldest first, and the
+    weekdays found to be no session, as days without a deal. Raises on a failed read."""
+    from . import db
+    days = {d["day"]: d for d in _docs("deals", 45)}
+    if days:
+        led = (db.load_settings_strict(doc_id="data_refresh") or {}).get(REPORT_KEY) or {}
+        days.update({d: {"day": d, "rows": []} for d in led.get("no_session") or () if d not in days and d > min(days)})
+    return [days[d] for d in sorted(days)]
 
 
 def source_rows(led: dict | None, now_ist: datetime) -> list:
@@ -191,10 +232,14 @@ def source_rows(led: dict | None, now_ist: datetime) -> list:
         day = (rep.get("days") or {}).get(feed) or ""
         due = sessions[at + 1] if feed == "shorts" else sessions[at]
         lost = [x.split(" ", 1)[1] for x in rep.get("refused") or () if x.startswith(feed + " ")]
+        gone = rep.get("tags_missing") or () if feed == "tags" else ()
+        error = " ".join([*(["The file could not be read at the last look; it may have changed."] if feed in (rep.get("failed") or ()) else []),
+                          *([f"The database did not confirm {', '.join(lost)}."] if lost else []),
+                          *([f"Not received for {day}: {', '.join(gone)}."] if gone and day else [])])
         out.append({"key": f"nse_{feed}", "name": f"{name} (NSE)", "url": urls[feed], "kind": "Exchange files",
-                    "status": "UNKNOWN" if led is None else "DATA_NEEDED" if not day else "STALE" if day < due else "STORED",
+                    "status": "UNKNOWN" if led is None else "DATA_NEEDED" if not day else "STALE" if day < due else "PARTIAL" if gone else "STORED",
                     "as_of": day, "last_attempt": rep.get("at") or "", "last_success": "",
-                    "error": f"The database did not confirm {', '.join(lost)}" if lost else "",
+                    "error": error,
                     "reason": "The database could not be read just now." if led is None else notes[feed],
-                    "remedy": "Automatic at 19:50 and 21:20 IST, and at 08:40 for a file that was late."})
+                    "remedy": "Automatic at 19:50 and 21:20 IST, and at 08:40 and 12:40 for a file that was late."})
     return out

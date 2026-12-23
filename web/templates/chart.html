@@ -96,7 +96,7 @@
     {% endif %}
     {% if nse_facts %}
     <div data-stock-card-nse="1">{% from "_nse_tags.html" import nse_tags as nse_tag_list %}<span class="font-semibold text-ink">On NSE's lists{% if nse_facts.day %} ({{ nse_facts.day }}){% endif %}:</span>
-      {% if not nse_facts.day %}no list stored in the last days.{% elif nse_facts.tags %}{{ nse_tag_list(nse_facts.tags) }}{% else %}none of the watch lists, no price band under 20%, no F&amp;O ban.{% endif %}
+      {% if not nse_facts.day %}no list stored in the last days.{% elif nse_facts.tags %}{{ nse_tag_list(nse_facts.tags) }}{% endif %}{% if nse_facts.day and nse_facts.none_of %} {{ nse_facts.none_of | join(', ') }}.{% endif %}{% if nse_facts.day and nse_facts.missing %} <span data-nse-missing>Not known today: {{ nse_facts.missing | join(', ') }}.</span>{% endif %}
       {% if nse_facts.limit_used is not none %}Futures and options open: {{ nse_facts.limit_used }}% of the limit (new positions stop above 95%).{% endif %} A label only; it blocks nothing.</div>
     {% if nse_facts.shorts %}
     <div data-stock-card-shorts="1"><span class="font-semibold text-ink">Shares sold short:</span> {% for s in nse_facts.shorts %}<span class="whitespace-nowrap">{{ s.day }} {{ s.qty | inr(0) }}</span>{% if not loop.last %} · {% endif %}{% endfor %}. NSE reports it a session later; no score uses it.</div>

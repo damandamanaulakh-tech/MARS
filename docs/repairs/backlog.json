@@ -6630,7 +6630,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "web/tests/test_nse_files_2026_12_23.py (32); mutation check 52 of 52. Full suite pending.",
+    "test_result": "web/tests/test_nse_files_2026_12_23.py (41); mutation check 73 of 73. Full suite pending.",
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""

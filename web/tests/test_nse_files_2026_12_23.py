@@ -1,6 +1,7 @@
 """Rows D1, D31, D32, D45: NSE's evening files. The samples below are cut from the
 real files of 22 Dec 2026."""
 import io
+import re
 import zipfile
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
@@ -54,7 +55,10 @@ def nse():
 # ---------------------------------------------------------------- the files
 def test_the_watch_lists_read_as_nse_prints_them(nse):
     got = ND.surveillance(DAY, nse.get)
-    t = got["tags"]
+    t = {}
+    for part in got["tags"].values():
+        for sym, tags in part.items():
+            t.setdefault(sym, []).extend(tags)
     assert t["AGSTRA"] == ["GSM 0", "insolvency", "BZ series", "band 5%"] and t["AAATECH"] == ["ASM I"]
     assert t["GLFL"] == ["ASM IV", "ASM short-term II"] and t["21STCENMGM"] == ["ESM I"] and t["PLDG"] == ["pledge watch", "leaves F&O"]
     assert t["KAYNES"] == ["F&O ban"] and t["AMBUJACEM"] == ["F&O ban"] and t["LGHL"] == ["band 10%"] and "ZTWO" not in t and "FILL1" not in t
@@ -64,18 +68,22 @@ def test_the_watch_lists_read_as_nse_prints_them(nse):
 @pytest.mark.parametrize("name,bad,parts", [
     ("sec_list.csv", None, 3), ("sec_list.csv", "Symbol,Series,Security Name,Band,Remarks\nA,EQ,A,5,-\n", 3),
     ("fo_secban.csv", None, 3), ("fo_secban.csv", "Securities in Ban For Trade Date 22-DEC-2026:\n1,OLDBAN\n", 3),
-    ("combineoi_22122026.zip", b"not a zip", 3), ("combineoi_22122026.zip", None, 3)])
+    ("combineoi_22122026.zip", b"not a zip", 3), ("combineoi_22122026.zip", None, 3), ("sec_list.csv", "renamed", 3), ("combineoi_22122026.zip", "renamed", 3)])
 def test_a_missing_part_is_missing_not_empty(nse, name, bad, parts):
+    if bad == "renamed":                                                     # a changed column costs its own part only
+        bad = nse.files[name].replace(",Band,", ",Price Band,") if name == "sec_list.csv" else _zip("Date, NSE Symbol, MWPL, Future Equivalent\r\n22-DEC-2026,TCS,1000,95\r\n")
     nse.files[name] = bad
     got = ND.surveillance(DAY, nse.get)
-    assert len(got["parts"]) == parts and "OLDBAN" not in got["tags"] and (got["ban_day"] == "") == (name == "fo_secban.csv")
+    assert len(got["parts"]) == parts and "OLDBAN" not in str(got["tags"]) and (got["ban_day"] == "") == (name == "fo_secban.csv")
 
 
-@pytest.mark.parametrize("bad", [None, "<html>no</html>", "\n".join([HEAD, _reg("ONE")]), "keep"])
+@pytest.mark.parametrize("bad", [None, "<html>no</html>", "\n".join([HEAD, _reg("ONE")]), "keep", "renamed"])
 def test_a_wrong_watch_file_gives_nothing(nse, bad):
     text = nse.files["REG1_IND221226.csv"]
-    nse.files["REG1_IND221226.csv"] = text.replace(",ESM,", ",NEW,").replace("Status", "ESM status") if bad == "keep" else bad
+    nse.files["REG1_IND221226.csv"] = (text.replace(",ESM,", ",NEW,").replace("Status", "ESM status") if bad == "keep"
+                                       else text.replace("Symbol", "SYMBOL", 1) if bad == "renamed" else bad)
     assert ND.surveillance(DAY, nse.get) is None
+    assert ND.surveillance(DAY, nse.get, have=("watch lists", "price bands"))["parts"] == ["F&O ban", "position limits"]           # a held part is not asked for
 
 
 def test_the_deals_of_the_day_row_for_row(nse):
@@ -121,11 +129,13 @@ def world(monkeypatch, nse):
     monkeypatch.setattr(db, "save_nse_day", save)
     monkeypatch.setattr(db, "load_nse_days", lambda feed, limit, strict=False: [v for k, v in sorted(w.store.items(), key=lambda x: x[0][1], reverse=True) if k[0] == feed][:limit])
     monkeypatch.setattr(db, "save_settings", lambda d, doc_id="settings": w.settings.update(d))
+    monkeypatch.setattr(db, "load_settings", lambda doc_id="settings": dict(w.settings))
+    monkeypatch.setattr(db, "load_settings_strict", lambda doc_id="settings": dict(w.settings))
     monkeypatch.setattr(state, "portfolio", lambda: w.p)
     monkeypatch.setattr(nse_files, "_CACHE", {})
     monkeypatch.setattr(nse_files, "_today", lambda: TODAY)
     get = lambda url: (w.asked.append(url.rsplit("/", 1)[-1]), nse.get(url))[1]                                    # noqa: E731
-    w.src = SimpleNamespace(surveillance=lambda d: ND.surveillance(d, get), deals=lambda: ND.deals(get),
+    w.src = SimpleNamespace(surveillance=lambda d, have=(): ND.surveillance(d, get, have), deals=lambda: ND.deals(get),
                             short_selling=lambda d: ND.short_selling(d, get), participant_trades=lambda d: ND.participant_trades(d, get))
     w.run = lambda where="21:20", today=DAY: nse_files.run(where, today, w.src)
     XP.set_deals_reader(None)
@@ -139,8 +149,8 @@ def test_one_evening_is_stored_once(world):
     assert sorted(world.store) == [("deals", "2026-12-22"), ("shorts", "2026-12-21"), ("tags", "2026-12-22"), ("trades", "2026-12-22")]
     assert rep["days"] == {"tags": "2026-12-22", "deals": "2026-12-22", "shorts": "2026-12-21", "trades": "2026-12-22"} == world.settings[nse_files.REPORT_KEY]["days"]
     world.asked.clear()
-    assert world.run()["saved"] == [] and not any("REG1" in x or "_22122026" in x for x in world.asked)
-    assert world.run("08:40", TODAY)["saved"] == [] and world.p.decision_journal == []
+    assert world.run()["saved"] == [] and not any("REG1" in x or "_22122026" in x or x in ("sec_list.csv", "fo_secban.csv") for x in world.asked)
+    assert world.run("08:40", TODAY)["saved"] == world.run("12:40", TODAY)["saved"] == [] and world.p.decision_journal == []
 
 
 def test_a_file_that_was_still_growing_is_read_again(world, nse):
@@ -154,27 +164,78 @@ def test_a_file_that_was_still_growing_is_read_again(world, nse):
     assert world.run()["saved"] == [] and len(world.store[("deals", "2026-12-22")]["rows"]) == 3
 
 
-def test_a_poorer_or_older_list_replaces_nothing(world, nse):
-    nse.files["fo_secban.csv"] = None
-    world.run("19:50")
-    nse.files["sec_list.csv"] = None
-    assert not any(x.startswith("tags") for x in world.run()["saved"]) and len(world.store[("tags", "2026-12-22")]["parts"]) == 3
+def test_a_late_part_joins_the_ones_held(world, nse):
+    """19:50: three parts, today's ban list still there. 21:20: tomorrow's ban list, but the band file does not answer."""
+    ban, bands = nse.files["fo_secban.csv"], nse.files["sec_list.csv"]
+    nse.files["fo_secban.csv"] = "Securities in Ban For Trade Date 22-DEC-2026:\n1,OLDBAN\n"
+    rep = world.run("19:50")
+    assert rep["tags_missing"] == ["F&O ban"]
+    nse.files["fo_secban.csv"], nse.files["sec_list.csv"] = ban, None
+    assert "tags 2026-12-22" in world.run()["saved"]
+    doc = world.store[("tags", "2026-12-22")]
+    assert doc["parts"] == list(ND.PARTS) and doc["ban_day"] == "2026-12-23" and doc["tags"]["price bands"]["LGHL"] == ["band 10%"] and doc["limits"]["TCS"] == 9.5
+    assert [x["text"] for x in nse_files.tags_for(["KAYNES.NS"])["KAYNES.NS"]] == ["F&O ban"] and bands
     old = nse.files.pop("REG1_IND221226.csv")
     nse.files["REG1_IND211226.csv"] = old                                          # tonight's list no longer answers: yesterday's is not taken
     assert not any(x.startswith("tags") for x in world.run()["saved"]) and ("tags", "2026-12-21") not in world.store
+
+
+def test_one_changed_file_costs_only_itself(world, nse, monkeypatch):
+    nse.files["fao_participant_vol_22122026.csv"] = nse.files["fao_participant_vol_22122026.csv"].replace("Option Stock Put Short", "Option Stock Put Shorts")
+    cleared = []
+    monkeypatch.setattr(XP, "forget_deals", lambda: cleared.append(1))
+    rep = world.run()
+    assert rep["failed"] == ["trades"] and {k[0] for k in world.store} == {"deals", "tags", "shorts"} and cleared == [1]
+    row = {r["key"]: r for r in nse_files.source_rows(world.settings, datetime(2026, 12, 22, 22))}
+    assert "could not be read at the last look" in row["nse_trades"]["error"] and row["nse_deals"]["status"] == "STORED" and row["nse_deals"]["error"] == ""
+    monkeypatch.setattr(world.src, "surveillance", lambda d, have=(): 1 / 0)
+    world.store.clear()
+    assert world.run()["failed"] == ["tags", "trades"] and ("deals", "2026-12-22") in world.store
 
 
 def test_the_morning_run_takes_last_evenings_files(world):
     assert "tags 2026-12-22" in world.run("08:40", TODAY)["saved"] and world.p.decision_journal == []
 
 
-def test_a_lost_day_of_deals_is_said_once_it_is_lost(world, nse):
-    nse.files["bulk.csv"] = None
+def test_a_lost_day_of_deals_is_said_once_and_why(world, nse, monkeypatch):
+    bulk = nse.files.pop("bulk.csv")
     world.run()
-    assert world.p.decision_journal == []
     world.run("08:40", TODAY)
+    assert world.p.decision_journal == []                                          # the midday run may still get it
+    world.run("12:40", TODAY)
     line = world.p.decision_journal[-1]
-    assert line["action"] == "DATA_REFRESH_NSE_FILES" and "deals of 2026-12-22 were not received" in line["why"]
+    assert line["action"] == "DATA_REFRESH_NSE_FILES" and "deals of 2026-12-22 were not received, and NSE" in line["why"]
+    nse.files["bulk.csv"] = bulk
+    save = db.save_nse_day
+    monkeypatch.setattr(db, "save_nse_day", lambda feed, doc: False if feed == "deals" else save(feed, doc))
+    world.run("12:40", TODAY)
+    assert "were received but the database did not store them" in world.p.decision_journal[-1]["why"]
+    monkeypatch.setattr(db, "save_nse_day", save)
+    monkeypatch.setattr(world.src, "deals", lambda: 1 / 0)
+    world.run("12:40", TODAY)
+    assert "could not be read (the file may have changed)" in world.p.decision_journal[-1]["why"] and len(world.p.decision_journal) == 3
+
+
+def test_a_holiday_the_list_lacks_is_no_lost_day(world, nse):
+    """Friday 18 Dec has no file of any kind, Thursday and Monday have theirs."""
+    from trading.corporate_actions import recent_sessions
+    name = "fao_participant_vol_%s.csv"
+    text = nse.files[name % "22122026"]
+    for d, t in (("21122026", "Dec 21"), ("17122026", "Dec 17"), ("16122026", "Dec 16")):
+        nse.files[name % d] = text.replace("Dec 22", t)
+    assert recent_sessions(DAY, 4)[2] == "2026-12-18"
+    assert world.run("19:50")["no_session"] == [] and world.run("21:20")["no_session"] == ["2026-12-18"]           # twice, not once
+    world.store[("deals", "2026-12-17")] = {"day": "2026-12-17", "rows": [], "feed": "deals"}
+    nse_files._CACHE.clear()
+    world.settings[nse_files.REPORT_KEY]["no_session"].insert(0, "2026-12-01")        # before the first stored day nothing is claimed
+    assert [d["day"] for d in nse_files.stored_deals()] == ["2026-12-17", "2026-12-18", "2026-12-22"]
+    world.settings[nse_files.REPORT_KEY]["no_session"].remove("2026-12-01")
+    nse.files[name % "18122026"] = text.replace("Dec 22", "Dec 18")                 # it was a session after all
+    assert world.run()["no_session"] == []
+    world.store.clear(); world.settings.clear()
+    nse.files.clear()
+    nse_files.run("12:40", date(2026, 12, 21), world.src)                                                       # Monday: Friday had no file at all
+    assert world.p.decision_journal == []
 
 
 def test_it_never_raises_and_claims_nothing(world, monkeypatch):
@@ -183,7 +244,12 @@ def test_it_never_raises_and_claims_nothing(world, monkeypatch):
     assert rep["saved"] == [] and rep["days"]["deals"] == "" and len(rep["refused"]) == 4
     monkeypatch.setattr(db, "load_nse_days", lambda feed, limit, strict=False: 1 / 0 if strict else [])
     assert world.run() == {}                                                        # a failed read is not an empty store
+    nse_files._CACHE.clear()
+    assert nse_files.stock_facts("KAYNES.NS") is None
+    with pytest.raises(ZeroDivisionError):
+        nse_files.stored_deals()
     monkeypatch.setattr(db, "load_nse_days", lambda *a, **k: 1 / 0)
+    nse_files._CACHE.clear()
     assert nse_files.tags_for(["KAYNES.NS"]) == {} and nse_files.stock_facts("KAYNES.NS") is None and nse_files.group_trades() is None
     monkeypatch.setattr(db, "is_connected", lambda: False)
     assert world.run() == {}
@@ -215,10 +281,33 @@ def test_the_stock_card_and_the_pages_render_it(world, monkeypatch):
     src = templates.env.loader.get_source(templates.env, "chart.html")[0]
     body = src[src.index("{% if nse_facts %}"):src.index("{% for n in card.notes %}")]
     page = templates.env.from_string(body).render(nse_facts=f, card=card)
-    assert "9.5% of the limit" in page and "<b>SELL</b> 1,000 at ₹3,000.50 · FUND, ONE" in page and "none of the watch lists" in page
+    assert "9.5% of the limit" in page and "<b>SELL</b> 1,000 at ₹3,000.50 · FUND, ONE" in page
+    assert "none of the watch lists, no price band under 20%, no F&amp;O ban." in page and "Not known today" not in page
     for name in ("scan.html", "positions.html"):
         s = templates.env.loader.get_source(templates.env, name)[0]
         assert 'import nse_tags as nse_tag_list' in s and "nse_tag_list((nse_tags or {}).get(" in s
+
+
+def test_the_card_never_says_none_of_a_list_it_does_not_have(world, nse, monkeypatch):
+    nse.files["fo_secban.csv"], nse.files["sec_list.csv"] = None, None
+    world.run()
+    from web.templating import templates
+    src = templates.env.loader.get_source(templates.env, "chart.html")[0]
+    body = src[src.index("{% if nse_facts %}"):src.index("{% for n in card.notes %}")]
+    draw = lambda t: " ".join(re.sub(r"<[^>]+>", " ", templates.env.from_string(body).render(nse_facts=nse_files.stock_facts(t))).split())       # noqa: E731
+    text = draw("KAYNES.NS")
+    assert "none of the watch lists. Not known today: price bands, F&amp;O ban." in text and "no F&amp;O ban" not in text and "no price band" not in text
+    row = {r["key"]: r for r in nse_files.source_rows(world.settings, datetime(2026, 12, 22, 22))}["nse_tags"]
+    assert row["status"] == "PARTIAL" and row["error"] == "Not received for 2026-12-22: price bands, F&O ban."
+    assert "insolvency" in draw("AGSTRA.NS") and "none of the watch lists" not in draw("AGSTRA.NS")
+
+
+def test_yesterdays_ban_list_says_nothing_about_today(world, monkeypatch):
+    world.run()
+    assert "F&O ban" not in nse_files.stock_facts("KAYNES.NS")["missing"] and "no F&O ban" not in nse_files.stock_facts("KAYNES.NS")["none_of"]
+    monkeypatch.setattr(nse_files, "_today", lambda: date(2026, 12, 24))
+    f = nse_files.stock_facts("KAYNES.NS")
+    assert f["missing"] == ["F&O ban"] and f["tags"] == [] and f["none_of"] == ["none of the watch lists", "no price band under 20%"]
 
 
 def test_the_real_pages_carry_it(world, monkeypatch):
@@ -256,6 +345,12 @@ def test_the_register_shows_bought_sold_and_held(world):
     got = R._fii_trades(pwoi)
     assert got["day"] == "2026-12-22" and got["rows"][0] == {"what": "index futures", "bought": 13283, "sold": 17864, "net": -4581, "long": 46137, "short": 150807}
     assert R._fii_trades(pwoi.assign(date="2026-12-21"))["rows"][0]["long"] is None and R._fii_trades(None)["held"] is False
+
+
+def test_four_looks_a_day_are_booked():
+    import inspect
+    from web import scheduler
+    assert "for _nh, _nm in ((8, 40), (12, 40), (19, 50), (21, 20)):" in inspect.getsource(scheduler.start_if_enabled) and nse_files.LAST_CHANCE == "12:40"
 
 
 def test_the_sources_page_names_status_and_reader(world):
@@ -317,7 +412,7 @@ def test_the_register_says_how_far_the_count_is(world):
     assert RV._cover_note(XP.deal_summary("TCS")) == ""
 
 
-def test_the_past_and_a_failed_read_stay_as_they_were(world):
+def test_the_past_and_a_failed_read_stay_as_they_were(world, monkeypatch):
     old = XP.PanelSet(["TCS.NS"], sources=("deals",))
     before = old.externals_at("TCS.NS", pd.Timestamp("2026-07-31"))
     _deal_world(_sessions(20))
@@ -329,6 +424,28 @@ def test_the_past_and_a_failed_read_stay_as_they_were(world):
     XP.set_deals_reader(half)
     XP.forget_deals()
     assert _read().deals_cover is None and XP._deal_days == set()
+    _deal_world(_sessions(20))
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(XP.time, "monotonic", lambda: clock["t"])
+    good = XP._DEALS_READER
+    XP.set_deals_reader(half); XP.forget_deals(); _read()
+    XP.set_deals_reader(good)                                                          # the database is back
+    assert _read() and XP._deal_days == set()                                          # not asked on every page
+    clock["t"] += 601
+    assert XP.deal_summary("TCS")["asof"] == "2026-12-22" and len(XP._deal_days) == 20
+
+
+def test_threads_wait_for_the_whole_answer(world):
+    import threading
+    calls, go = [], threading.Event()
+    def slow():
+        calls.append(1); go.wait(5)
+        return [{"day": d, "rows": []} for d in _sessions(20)]
+    XP.set_deals_reader(slow); XP.forget_deals()
+    out = []
+    ts = [threading.Thread(target=lambda: out.append((XP._load_deals() is not None, len(XP._deal_days)))) for _ in range(4)]
+    [t.start() for t in ts]; go.set(); [t.join(5) for t in ts]
+    assert calls == [1] and out == [(True, 20)] * 4
 
 
 def test_a_new_day_reaches_the_next_reader(world):
