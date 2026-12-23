@@ -3298,12 +3298,40 @@ class TradingEngine:
                                     t_m, close, leg))
         before = de.protection(pos)
         pos.target_price = round(float(t_m), 2)
-        de.amendment(pos, before, "VALUATION_REMARK", now, portfolio=self.portfolio, details={"month": month})
+        # Row S28 (EXR-11): the sale mark follows the NEWEST judgement. A
+        # month judged "down" whose sale could not happen (no executable
+        # quote, the exit switched off) used to keep its mark for ever, so a
+        # later month that judged the target healthy still sold the holding.
+        # Only a real comparison may remove it: a month that compared nothing
+        # (a split straddles it, or no close and no price at all), one whose
+        # close may be on another share basis (a split or bonus still waiting
+        # for its price check), one whose newest stored bar is from an earlier
+        # month (it may be the very close that set the mark), and every early
+        # return above leave the mark exactly as it is.
+        judged = not straddle and VE.num(close) is not None
+        old_bar = bool(judged and ref_day is not None
+                       and (ref_day.year, ref_day.month) != (me.year, me.month))
+        marked_by = str(vt.get("exit_due_month") or "") if vt.get("exit_due") else None
+        ca_open = _ca.unresolved(pos)
+        cleared = (judged and not down and marked_by is not None
+                   and not ca_open and not old_bar)
+        de.amendment(pos, before, "VALUATION_REMARK", now, portfolio=self.portfolio,
+                     details={"month": month, **({"exit_due_cleared": True} if cleared else {})})
         vt["remarks"] = rows[-VE.REMARKS_CAP:]
         vt["last_remark_month"] = month
         if down:
             vt["exit_due"] = True
+            vt["exit_due_month"] = month
+        elif cleared:
+            vt["exit_due"] = False
+            vt.pop("exit_due_month", None)
         pos.val_target = vt
+        # what the target was really compared with (review of 23 Dec: a live
+        # price used after the wait was called the month-end close)
+        against = "" if not judged else (
+            f"this pass's price {close:,.2f} (no close of {me_iso} is stored)" if ref_day is None else
+            f"the {ref_day.isoformat()} close {close:,.2f}"
+            + ("" if ref_day == me else f" (the last one stored on or before {me_iso})"))
         self.portfolio.decision_journal.append({
             "ts": now.isoformat(), "action": "VALUATION_REMARK",
             "ticker": pos.ticker, "month": month, "month_end": me_iso,
@@ -3312,7 +3340,8 @@ class TradingEngine:
             "sector_leg": leg, "beta": beta if beta is not None else 1.0,
             "beta_source": "record" if beta is not None else "fallback_1",
             "close": None if close is None else round(close, 2),
-            "close_source": close_src, "exit_due": bool(down),
+            "close_source": close_src, "close_day": None if ref_day is None or not judged else ref_day.isoformat(),
+            "exit_due": bool(vt.get("exit_due")),
             "why": (f"{month} closed: target {old:,.2f} -> {pos.target_price:,.2f} "
                     f"(Sensex {sm * 100:+.2f}%, {leg} {sc * 100:+.2f}%, beta "
                     f"{beta if beta is not None else 1.0:.2f}). "
@@ -3323,9 +3352,31 @@ class TradingEngine:
                        "may still be on the old per-share basis. The judgement "
                        "resumes next month."
                        if straddle else
-                       f"At or below the {me_iso} close {close:,.2f} — exits on "
+                       f"At or below {against} — exits on "
                        "the next in-session pass (VAL_TARGET_DOWN)."
-                       if down else "Above the month-end close — held.")
+                       if down else
+                       f"Not judged this month: no close of {me_iso} is stored "
+                       "and no price came in, so there was nothing to compare "
+                       "the target with. The judgement resumes next month."
+                       if not judged else f"Above {against} — held.")
+                    + ((f" The sale mark set {('for ' + marked_by) if marked_by else 'by an earlier month'} "
+                        "is removed: that sale never happened and this newer "
+                        "judgement says hold.") if cleared else "")
+                    + ((f" The sale mark set {('for ' + marked_by) if marked_by else 'by an earlier month'} "
+                        "stays: this month compared nothing, so it still sells "
+                        "on the next in-session pass with a price.")
+                       if not judged and marked_by is not None else
+                       f" The sale mark set {('for ' + marked_by) if marked_by else 'by an earlier month'} "
+                       "stays: a split or bonus on this stock is still being "
+                       "checked, so this month's close may be on another "
+                       "share basis. It still sells on the next in-session "
+                       "pass with a price."
+                       if judged and not down and marked_by is not None and ca_open else
+                       f" The sale mark set {('for ' + marked_by) if marked_by else 'by an earlier month'} "
+                       f"stays: the stock has no stored close in {month}, so there "
+                       "is no newer price that says hold. It still sells on the "
+                       "next in-session pass with a price."
+                       if judged and not down and marked_by is not None and old_bar else "")
                     + ((" CHECK THIS TARGET: it was set on or right after a split "
                         f"or bonus ({', '.join(suspect)}) from a valuation dated "
                         "before it, so it may be on the old per-share price. It "
@@ -3334,7 +3385,10 @@ class TradingEngine:
                         "the position.") if suspect else "")),
             **({"judgement": "skipped_corporate_action",
                 "corporate_actions": [c.get("key") for c in straddle]}
-               if straddle else {}),
+               if straddle else {} if judged else
+               {"judgement": "skipped_no_close"}),
+            **({"exit_due_cleared": True, "exit_due_was_set_for": marked_by or None}
+               if cleared else {}),
             **({"check": "target_set_right_after_corporate_action",
                 "set_after": suspect} if suspect else {}),
         })
