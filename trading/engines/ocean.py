@@ -221,9 +221,13 @@ def crash_guard_market(vix_close: Optional[pd.Series],
             return False, "vix_knife_unverifiable"
     try:
         from trading import internals
-        fresh = internals.is_fresh(damage_store)
+        age = internals.freshness(damage_store)
+        fresh = age == "fresh"
         evidence.record("ocean_damage", damage_store, {"fresh": True, "q90_cluster": False},
-                        state="unavailable" if not fresh or (damage_store or {}).get("q90_cluster") is None else "failed" if damage_store.get("q90_cluster") else "passed")
+                        state="unavailable" if not fresh or (damage_store or {}).get("q90_cluster") is None else "failed" if damage_store.get("q90_cluster") else "passed",
+                        reason=("the reading is dated after today (row S39)" if age == "future" else ""))
+        if age == "future":
+            return False, "damage_reading_dated_in_future"
         if not fresh:
             return False, "damage_reading_missing_or_stale"
         q90_cluster = damage_store.get("q90_cluster")

@@ -124,6 +124,9 @@ def test_survival_reads_the_store_not_yahoo(monkeypatch):
 
 # ---------------------------------------------------------------- end to end
 
+# Row S39 review (22 Dec): frames are dated by date.today(), the clock a test's
+# freeze controls (pandas' own clock is not frozen), so a frozen test never gets
+# history - and a damage reading - dated after its own today.
 def _crash_frame(n=320):
     """Deep crash then a 2-day turn: ~40% under the 200DMA, weekly RSI
     low, climax volume 5 days ago, last bar reclaims the prior high
@@ -138,7 +141,7 @@ def _crash_frame(n=320):
     low = close * 0.988
     vol = np.full(n, 1e6)
     vol[-5] = 6e6                            # climax day inside last 5
-    idx = pd.bdate_range(end=pd.Timestamp.today().normalize(), periods=n)
+    idx = pd.bdate_range(end=pd.Timestamp(date.today()), periods=n)
     return pd.DataFrame({"Open": close, "High": high, "Low": low,
                          "Close": close, "Volume": vol}, index=idx)
 
@@ -156,7 +159,7 @@ def eng(tmp_path, monkeypatch):
     for i, t in enumerate(names[:-1]):
         stepsf = 1 + 0.4 / 320 + rng.normal(0, 0.004, 320)
         c = 100 * np.cumprod(stepsf)
-        idx = pd.bdate_range(end=pd.Timestamp.today().normalize(), periods=320)
+        idx = pd.bdate_range(end=pd.Timestamp(date.today()), periods=320)
         frames[t] = pd.DataFrame({"Open": c, "High": c * 1.01, "Low": c * 0.99,
                                   "Close": c, "Volume": np.full(320, 5e6)},
                                  index=idx)

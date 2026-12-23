@@ -1456,6 +1456,13 @@ def market_view(panel: dict[str, pd.DataFrame],
             dmg_static = int((tail.tail(10) > 21.3).sum()) >= 5
             dmg_q90 = int((tail.tail(10) > q90).sum()) >= 5
             dmg_src = " [page panel — no fresh canonical store]"
+            try:
+                from trading import internals as _itn2
+                if _itn2.freshness(damage_store) == "future":     # row S39: say why
+                    dmg_src = (" [page panel — the stored reading is dated after today "
+                               f"({(damage_store or {}).get('asof')}) and was not used]")
+            except Exception:                                     # noqa: BLE001
+                pass
     if dmg_static is None:
         out["FII-08"] = _na("FII-08", "panel too small for the damage series")
         out["FII-09"] = _na("FII-09", "panel too small for the damage series")

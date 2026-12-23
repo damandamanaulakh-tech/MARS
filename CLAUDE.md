@@ -14,6 +14,14 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **23 DEC 05:26 IST (read first; supersedes the 03:55 bullet below for "what is live"). MAIN = `25cc36f` = S31
+  (PR #271, NEW-26: a 14:30 rotation the app slept through or a restart killed catches up at the 14:35 / 14:45 /
+  14:55 checks, only the unfinished segments; from 15:00 it is skipped for the day and the journal says so),
+  LIVE 05:26 IST 23 Dec** (`/healthz build_commit`, save 05:26:27 IST, write_error None, pending 0;
+  `/healthz rotation.afternoon` and `rotation.running_now` exist only from this build). Queue after it, one PR
+  at a time: S39 -> S46 -> S53. **S53 WAITS FOR THE OWNER'S WORD**: asked 23 Dec ~04:35 IST "Ship S53 after S46
+  once all 12 checks pass?" - no answer yet; do not ship it without one (its change list was shown ~04:00 IST).
+  The session container restarted again at ~05:23 IST 23 Dec; the scratchpad stack survived (`old_tips.txt`).
 - **23 DEC 03:55 IST (read first; supersedes the 02:20 bullet below for "what is live"). MAIN = `774ea59` = S30
   (PR #270, NEW-25 / NEW-06: scan price fetch limited to 10 minutes, morning top-up to 25; the exit check waits
   up to 810 s behind a single scan), LIVE 03:55 IST 23 Dec** (`/healthz build_commit`, save 03:55:11 IST,
