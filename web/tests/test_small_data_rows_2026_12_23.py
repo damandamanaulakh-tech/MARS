@@ -461,10 +461,18 @@ def test_the_scheduler_reports_every_job(mem):
 
 
 # ------------------------------------------------------------ D36: unused files
+def test_every_file_a_frozen_study_reads_is_unchanged():
+    """CI's combined-research job refuses a changed one an hour later; here it shows at once."""
+    import hashlib
+    import json
+    files = json.loads((ROOT / "research/combined_2026_11_17/runtime-assets.json").read_text())["files"]
+    assert len(files) > 400
+    assert [n for n, want in files.items() if hashlib.sha256((ROOT / n).read_bytes()).hexdigest() != want["sha256"]] == []
+
+
 def test_every_unread_file_is_labelled():
-    text = (ROOT / "data/README.md").read_text()
-    part = text[text.index("## Research only"):]
-    names = re.findall(r"^\| `([^`]+)`", part, re.M)
+    text = (ROOT / "data/RESEARCH_ONLY.md").read_text()
+    names = re.findall(r"^\| `([^`]+)`", text, re.M)
     assert len(names) == 8 and all((ROOT / "data" / n).exists() for n in names)
     code = "".join(p.read_text() for d in ("trading", "web") for p in (ROOT / d).rglob("*.py") if "tests" not in p.parts)
     assert [n for n in names if n in code] == []

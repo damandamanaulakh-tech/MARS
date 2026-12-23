@@ -19,7 +19,7 @@ MARS Upgrade Table rows D5, D22, D24, D34, D36, D42 and D43: approved. 23 Dec 20
   days before the day asked for is DATA_NEEDED, not that day's yield.
 - **D5, memory.** /healthz lists for each background job its memory at the start, the highest, at the end and which jobs ran beside it, the biggest rise first. A job that
   rises by 50 MB or more writes a warning to the server log, and one each further 100 MB while it runs, so a job cut off by a restart is named.
-- **D36, unused files.** `data/README.md` labels the eight files no part of the app reads, and says where the app gets the same thing today.
+- **D36, unused files.** `data/RESEARCH_ONLY.md` labels the eight files no part of the app reads, and says where the app gets the same thing today.
 
 ## Money impact
 
@@ -43,10 +43,12 @@ counted as a success; an error for the new year hid last year's inflation; two s
 
 ## Tests
 
-- `web/tests/test_small_data_rows_2026_12_23.py` (27). Mutation check: 66 of 66 guards caught.
+- `web/tests/test_small_data_rows_2026_12_23.py` (28). Mutation check: 66 of 66 guards caught.
 - The full suite found a race before release: the scheduler announces a job's start after handing it over, so a quick job could end first and stay
   listed as running. Such a job is now recorded once and never left running.
 - The full suite after the review fixes hung in two old tests that run threads in line: the memory looker now uses its own thread class.
 - An old test gave the market-feeds job a hundredth of a second and failed on a busy machine; it now has room.
 - Four older test files now expect eleven series, with real saved FRED files and the ministry's answer.
-- Full suite: 5,846 passed, 0 failed.
+- Full suite: 5,847 passed, 0 failed.
+- First push stopped by CI: the labels stood in `data/README.md`, a file the frozen study of 17 November keeps a fingerprint of. They have their own file now;
+  no other row changes a file of that study.

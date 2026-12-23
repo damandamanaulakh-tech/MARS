@@ -6686,7 +6686,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "web/tests/test_small_data_rows_2026_12_23.py (27); mutation check 66 of 66; independent review: 10 points fixed, 2 refuted. Full suite 5,846 passed.",
+    "test_result": "web/tests/test_small_data_rows_2026_12_23.py (28); mutation check 66 of 66; independent review: 10 points fixed, 2 refuted. Full suite 5,847 passed.",
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""
