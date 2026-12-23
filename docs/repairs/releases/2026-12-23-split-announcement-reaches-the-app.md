@@ -102,3 +102,11 @@ inside an exit check. Until then the behaviour for that case is unchanged: the s
   yesterday's list named; nothing said when every holding answered; the jobs, the store, the health page.
 - Mutation check: 54 of 54 guards caught.
 - Full local suite: 5,565 passed, none failed.
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#278 squash-merged 16:32 IST 23 Dec 2026 under the owner's standing go of 23 Dec ("Keep shipping the pending
+approved"). All 12 CI checks passed on 466420e; market closed, both rotations complete, write_error None, pending exports 0. Main =
+`150e110299a5925066ed067f5371b844cbc2b899`. Live 16:34 IST: `/healthz` `build_commit` = `150e110299a5925066ed067f5371b844cbc2b899`, book save confirmed 16:33:50 IST by the new process,
+write_error None, pending exports 0. Still to see: tomorrow's `/healthz corporate_actions` with the day's list read before the first exit check, and
+the next split or bonus of a held stock.
