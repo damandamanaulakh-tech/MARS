@@ -1,0 +1,343 @@
+"""Row D27 (23 Dec 2026): a daily bar for every listed stock from NSE's evening
+file, never mixed across a split - and a morning top-up that calls a stock
+refreshed only when the database confirmed it."""
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pandas as pd
+import pytest
+from fastapi.testclient import TestClient
+
+from trading import corporate_actions as tca
+from trading import data_refresh as dr
+from trading.history_store import SHORT_DOC_BARS, top_up_history
+from web import db, nse_bars, resource_feed, scheduler, state
+from web.tests.test_corporate_actions_jobs_review_2026_10_21 import _pos
+
+DAYS = ["2026-12-16", "2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22"]       # five sessions to Tue 22 Dec
+TUE = date(2026, 12, 22)
+
+
+class Ohlcv:
+    """The operations the evening step asks of the store, on plain dicts."""
+    def __init__(self, docs): self.docs, self.fail, self.calls = docs, set(), 0
+
+    def find(self, q, proj):
+        assert proj["upstox_end"] == 1 and proj["candles"] == {"$slice": -1}
+        return [{**d, "candles": d["candles"][-1:]} for d in self.docs.values()]
+
+    def find_one(self, q, proj=None): return self.docs.get(q["_id"])
+
+    def bulk_write(self, ops, ordered):
+        assert ordered is False
+        self.calls += 1; mod = ups = 0
+        for op in ops:
+            q, u = op._filter, op._doc; d = self.docs.get(q["_id"])
+            if q["_id"] in self.fail:
+                continue
+            if "$setOnInsert" in u:
+                if d is None:
+                    self.docs[q["_id"]] = {"_id": q["_id"], **u["$setOnInsert"]}; ups += 1
+                continue
+            if d is None or d["end"] != q["end"]:
+                continue
+            d["candles"].append(u["$push"]["candles"]); d["n"] += u["$inc"]["n"]; d.update(u["$set"]); mod += 1
+        return SimpleNamespace(modified_count=mod, upserted_count=ups)
+
+
+def _doc(t, end, close, **kw):
+    return {"_id": t, "ticker": t, "candles": [["2026-12-01", 1, 1, 1, 1, 1], [end, close, close, close, close, 5]],
+            "n": 2, "start": "2026-12-01", "end": end, **kw}
+
+
+@pytest.fixture
+def world(monkeypatch):
+    """Three listed stocks nobody scans, NSE's files for the last sessions."""
+    docs = {t: _doc(t, "2026-12-21", c) for t, c in (("AAA.NS", 100.0), ("BBB.NS", 50.0), ("CCC.NS", 10.0))}
+    box = SimpleNamespace(col=Ohlcv(docs), docs=docs, files={"2026-12-22": {
+        "AAA": [101, 103, 99, 102, 1000, 100.0], "BBB": [50, 51, 49, 50.5, 10, 50.0], "CCC": [10, 11, 9, 10.5, 7, 10.0]}},
+        settings={}, asked=[])
+    monkeypatch.setattr(db, "_CONNECTED", True)
+    monkeypatch.setattr(db, "_DB", SimpleNamespace(ohlcv=box.col))
+    monkeypatch.setattr(db, "is_connected", lambda: True)
+    monkeypatch.setattr(db, "load_settings", lambda doc_id="default": dict(box.settings))
+    monkeypatch.setattr(db, "save_settings", lambda d, doc_id="default": box.settings.update(d) or True)
+    monkeypatch.setattr("trading.universes.load_full_universe", lambda *a, **k: ["AAA.NS", "BBB.NS", "CCC.NS", "SCAN.NS"])
+    monkeypatch.setattr(tca, "_WINDOW", {})
+    p = state.portfolio()
+    monkeypatch.setattr(p, "save", lambda *a, **k: None)
+    monkeypatch.setattr(p, "positions", {})
+    monkeypatch.setattr(state.cfg(), "custom_universe", ("SCAN.NS",))
+    monkeypatch.setattr(p, "decision_journal", [])          # nothing leaks into a later test's journal
+    box.p, box.n0 = p, 0
+
+    def fetch(day):
+        box.asked.append(day.isoformat())
+        rows = box.files.get(day.isoformat())
+        return rows and {"date": day.isoformat(), "rows": rows}
+    box.run = lambda today=TUE: nse_bars.run("19:40", today=today, fetch=fetch)
+    return box
+
+
+def _split(sym, ex):
+    tca._WINDOW = {"day": tca._ist_date(datetime.now(timezone.utc)).isoformat(), "at": "", "from": "", "to": "", "rows": [],
+                   "by_symbol": {sym: [{"symbol": sym, "exDate": ex, "subject": "Bonus 1:10"}]}}
+
+
+# ---- the file
+
+HEAD = ("SYMBOL, SERIES, DATE1, PREV_CLOSE, OPEN_PRICE, HIGH_PRICE, LOW_PRICE, LAST_PRICE, CLOSE_PRICE, AVG_PRICE, "
+        "TTL_TRD_QNTY, TURNOVER_LACS, NO_OF_TRADES, DELIV_QTY, DELIV_PER\n")
+
+
+def _line(sym="M&M", series="EQ", day="22-Dec-2026", prev="99", o="100", h="104", l="98", c="103"):
+    return f"{sym}, {series}, {day}, {prev}, {o}, {h}, {l}, {c}, {c}, 101, 5000, 1, 2, 3, 4\n"
+
+
+def test_the_price_file_is_read_by_column_name_and_only_for_its_own_day(monkeypatch):
+    text = HEAD + _line() + _line(series="BE", c="1", h="2", l="1") + _line("GSEC", "GS") + _line("OLD", day="21-Dec-2026") + _line("ZERO", c="0", l="0")
+    monkeypatch.setattr(dr, "_archive_get", lambda url, timeout=20: text)
+    got = dr.fetch_price_day(TUE)
+    assert got == {"date": "2026-12-22", "rows": {"M&M": [100, 104, 98, 103, 5000, 99]}}
+    monkeypatch.setattr(dr, "_archive_get", lambda url, timeout=20: HEAD + _line(series="BE", c="1", h="2", l="1", o="1") + _line())
+    assert dr.fetch_price_day(TUE)["rows"]["M&M"][3] == 103                     # the EQ row, whichever comes first
+    for bad in (None, "<html>not published</html>", HEAD, HEAD.replace("PREV_CLOSE", "X") + _line()):
+        monkeypatch.setattr(dr, "_archive_get", lambda url, timeout=20, b=bad: b)
+        assert dr.fetch_price_day(TUE) is None
+
+
+# ---- the evening step
+
+def test_every_stock_gets_its_bar_and_the_store_remembers_who_gave_it(world):
+    rep = world.run()
+    assert rep["added"] == 3 and rep["day"] == "2026-12-22" and rep["behind"] == 0
+    d = world.docs["AAA.NS"]
+    assert d["candles"][-1] == ["2026-12-22", 101, 103, 99, 102, 1000] and d["n"] == 3 and d["end"] == "2026-12-22"
+    assert d["upstox_end"] == "2026-12-21"
+    assert world.asked == DAYS and world.p.decision_journal[world.n0:][-1]["action"] == "DATA_REFRESH_NSE_BARS"
+    n = len(world.p.decision_journal)
+    assert world.run()["added"] == 0 and d["n"] == 3 and len(world.p.decision_journal) == n      # a second run adds nothing
+
+
+def test_a_missed_evening_is_made_up_day_by_day(world):
+    world.docs["AAA.NS"].update(end="2026-12-18", candles=[["2026-12-18", 90, 90, 90, 90, 1]])
+    world.files["2026-12-21"] = {"AAA": [95, 101, 95, 100, 9, 90.0]}
+    world.run()
+    d = world.docs["AAA.NS"]
+    assert [c[0] for c in d["candles"]] == ["2026-12-18", "2026-12-21", "2026-12-22"] and d["upstox_end"] == "2026-12-18"
+
+
+def test_a_gap_is_never_bridged(world):
+    world.docs["AAA.NS"].update(end="2026-12-18", candles=[["2026-12-18", 90, 90, 90, 90, 1]])     # Monday's file is missing
+    world.docs["BBB.NS"].update(end="2026-12-14", candles=[["2026-12-14", 50, 50, 50, 50, 1]])     # over a week behind
+    rep = world.run()
+    assert world.docs["AAA.NS"]["end"] == "2026-12-18" and "AAA" in rep["other"]
+    assert world.docs["BBB.NS"]["end"] == "2026-12-14" and rep["behind"] == 2 and rep["missing"] == DAYS[:4]
+
+
+def test_no_bar_across_a_split_or_a_move_only_a_split_makes(world):
+    _split("AAA", "22-Dec-2026")                                   # 1:10 - the price alone would not show it
+    world.files["2026-12-22"]["BBB"] = [25, 26, 24, 25, 9, 50.0]     # halved, nothing announced
+    rep = world.run()
+    assert rep["action"] == ["AAA"] and rep["other"] == ["BBB"] and rep["added"] == 1
+    assert world.docs["AAA.NS"]["end"] == world.docs["BBB.NS"]["end"] == "2026-12-21"
+    _split("AAA", "21-Dec-2026")                                   # already in the stored bars: not between the two
+    assert world.run()["added"] == 1 and world.docs["AAA.NS"]["end"] == "2026-12-22"
+
+
+def test_a_demerger_is_left_alone_too(world):
+    _split("AAA", "22-Dec-2026")
+    tca._WINDOW["by_symbol"]["AAA"][0]["subject"] = "Demerger"
+    assert world.run()["action"] == ["AAA"]
+
+
+def test_the_stocks_the_app_uses_are_not_touched(world, monkeypatch):
+    world.p.positions["AAA.NS"] = _pos(ticker="AAA.NS")
+    monkeypatch.setattr(state.cfg(), "custom_universe", ("BBB.NS",))
+    monkeypatch.setattr("trading.breadth.study_panel", lambda: ["CCC.NS"])
+    assert world.run()["added"] == 0 and {d["end"] for d in world.docs.values()} == {"2026-12-21"}
+
+
+def test_a_new_listing_gets_its_first_bar_and_the_weekly_pull_still_asks_for_it(world):
+    del world.docs["CCC.NS"]
+    rep = world.run()
+    d = world.docs["CCC.NS"]
+    assert rep["new"] == 1 and d["candles"] == [["2026-12-22", 10, 11, 9, 10.5, 7]] and d["upstox_end"] == ""
+    out = top_up_history(None, {"CCC.NS": "k"}, load_doc=world.docs.get, save_doc=lambda x: None, today=TUE)
+    assert out["skipped_fresh"] == 0
+
+
+def test_a_bar_the_database_did_not_take_is_said_and_tried_again(world):
+    world.col.fail = {"AAA.NS"}
+    rep = world.run()
+    assert rep["refused"] == 1 and "1 not confirmed by the database" in world.p.decision_journal[world.n0:][-1]["why"]
+    world.col.fail = set()
+    assert world.run()["added"] == 1
+
+
+def test_a_pull_that_landed_in_between_is_not_overwritten(world, monkeypatch):
+    stream = db.history_tails
+
+    def tails(n):
+        out = [dict(d) for d in stream(n)]
+        world.docs["AAA.NS"].update(end="2026-12-22", candles=[["2026-12-22", 1, 1, 1, 1, 1]])
+        return out
+    monkeypatch.setattr(db, "history_tails", tails)
+    assert world.run()["refused"] == 1 and len(world.docs["AAA.NS"]["candles"]) == 1
+
+
+def test_it_never_raises_and_says_nothing_without_a_file_or_a_database(world, monkeypatch):
+    world.files.clear()
+    assert world.run()["day"] == "" and len(world.p.decision_journal) == world.n0
+    monkeypatch.setattr(db, "history_tails", lambda n: 1 / 0)
+    assert world.run() == {}
+    monkeypatch.setattr(db, "is_connected", lambda: False)
+    assert world.run() == {}
+
+
+def test_the_job_keeps_to_trading_days(monkeypatch):
+    ran = []
+    monkeypatch.setattr(nse_bars, "run", ran.append)
+    for open_day in (False, True):
+        monkeypatch.setattr("trading.calendars.is_trading_day", lambda *a, o=open_day: o)
+        scheduler._nse_evening_bars("19:40")
+    assert ran == ["19:40"]
+
+
+# ---- Upstox's bars stay the ones a pull judges freshness by
+
+def _frame(n, end=TUE):
+    return pd.DataFrame({"Open": 1.0, "High": 1.0, "Low": 1.0, "Close": 1.0, "Volume": 1}, index=pd.bdate_range(end=end, periods=n))
+
+
+def _pull(doc, monkeypatch, frame=None, save=None):
+    asked = []
+    monkeypatch.setattr("trading.history_store.download_ticker_history",
+                        lambda b, k, years, today: asked.append(years) or (_frame(5) if frame is None else frame))
+    saved = []
+    out = top_up_history(None, {"A.NS": "k"}, load_doc=lambda t: doc, save_doc=save or saved.append, today=TUE)
+    return out, asked, saved
+
+
+def _long(n=SHORT_DOC_BARS, **kw):
+    return {"_id": "A.NS", "candles": [["2026-12-22", 1, 1, 1, 1, 1]] * n, "end": "2026-12-22", **kw}
+
+
+def test_a_history_kept_up_by_nses_file_is_still_pulled_from_upstox(monkeypatch):
+    assert _pull(_long(), monkeypatch)[1] == []
+    out, asked, saved = _pull(_long(upstox_end="2026-12-11"), monkeypatch)
+    assert asked == [1] and out["ok"] == 1 and "upstox_end" not in saved[0]          # the pull replaces NSE's bars
+
+
+def test_a_short_history_is_asked_for_two_years_once_even_when_it_is_recent(monkeypatch):
+    out, asked, saved = _pull(_long(SHORT_DOC_BARS - 1), monkeypatch)
+    assert asked == [2] and saved[0]["asked_2y"] is True
+    assert _pull(_long(20, asked_2y=True), monkeypatch)[1] == []                       # a new listing has no older bars
+    _, asked, saved = _pull(_long(20, asked_2y=True, end="2026-12-01"), monkeypatch)
+    assert asked == [1] and saved[0]["asked_2y"] is True
+    assert "asked_2y" not in _pull(_long(end="2026-12-01"), monkeypatch)[2][0]
+
+
+def test_a_save_the_database_did_not_confirm_is_a_failed_name(monkeypatch):
+    out, _, _ = _pull(None, monkeypatch, save=lambda d: False)
+    assert (out["ok"], out["failed"], out["failed_tickers"]) == (0, 1, ["A.NS"])
+    out, _, _ = _pull(None, monkeypatch, frame=pd.DataFrame())
+    assert out["failed_tickers"] == ["A.NS"]
+    monkeypatch.setattr(db, "save_history_doc", lambda doc: False)
+    landed = set()
+    assert scheduler._landing_save(landed)({"_id": "A.NS"}) is False and not landed
+
+
+# ---- the morning top-up
+
+@pytest.fixture
+def morning(world, monkeypatch):
+    """The real top-up over four names: one holding fails, one has no key."""
+    world.p.positions["HELD.NS"] = _pos(ticker="HELD.NS")
+    monkeypatch.setattr(state.cfg(), "custom_universe", ("GOOD.NS", "GONE.NS", "BAD.NS"))
+    monkeypatch.setattr("trading.breadth.study_panel", lambda: [])
+    monkeypatch.setattr("trading.data.history_broker", lambda: object())
+    monkeypatch.setattr("trading.brokers.upstox_instruments.to_instrument_keys", lambda names: {t: t for t in names if t != "GONE.NS"})
+    box = SimpleNamespace(bad={"HELD.NS", "BAD.NS"}, runs=[], w=world, limit=[])
+
+    def pull(broker, keys, **k):
+        box.runs.append(list(keys)); box.limit.append(k["time_budget_s"])
+        failed = [t for t in keys if t in box.bad]
+        return {"ok": len(keys) - len(failed), "skipped_fresh": 0, "failed": len(failed), "total": len(keys), "remaining": 0,
+                "stopped": "", "failed_tickers": failed, "remaining_tickers": [], "elapsed_s": 1}
+    monkeypatch.setattr("trading.history_store.top_up_history", pull)
+    return box
+
+
+def test_the_failures_are_named_holdings_first_and_asked_once_more(morning):
+    scheduler._topup_once_today("08:30")
+    why = morning.w.p.decision_journal[-1]["why"]
+    assert "Not refreshed or not saved: HELD: HELD; BAD." in why and "asked once more" in why
+    assert "1 name(s) have no Upstox key today" in why and "GONE" in why
+    morning.bad = {"BAD.NS"}
+    scheduler._topup_once_today("09:20")
+    assert morning.runs[1] == ["HELD.NS", "BAD.NS"] and morning.limit == [scheduler.DAILY_TOPUP_LIMIT_S, 300.0]
+    assert "second try" in morning.w.p.decision_journal[-1]["why"]
+    scheduler._topup_once_today("09:20")
+    assert len(morning.runs) == 2                                                  # once, not at every call
+
+
+def test_a_clean_morning_is_not_tried_again(morning, monkeypatch):
+    morning.bad = set()
+    monkeypatch.setattr(state.cfg(), "custom_universe", ("GOOD.NS",))
+    n = len(morning.w.p.decision_journal)
+    scheduler._topup_once_today("08:30"); scheduler._topup_once_today("09:20")
+    assert len(morning.runs) == 1 and len(morning.w.p.decision_journal) == n
+    morning.w.settings[scheduler.TOPUP_REPORT_KEY].update(failed=["GOOD.NS"], day="2020-01-01")
+    scheduler._topup_once_today("09:20")
+    assert len(morning.runs) == 1                                                  # another day's failures are not today's
+
+
+# ---- the pages
+
+def _rows(world, monkeypatch, at=datetime(2026, 12, 23, 5, 0, tzinfo=timezone.utc)):
+    return {r["key"]: r for r in resource_feed._daily_price_rows(at)}
+
+
+def test_the_sources_page_says_who_has_no_price(morning, monkeypatch):
+    got = _rows(morning.w, monkeypatch)
+    assert got["daily_prices"]["status"] == got["nse_daily_bars"]["status"] == "DATA_NEEDED"
+    scheduler._topup_once_today("08:30")
+    rep = morning.w.settings[scheduler.TOPUP_REPORT_KEY]; rep["day"] = "2026-12-23"
+    row = _rows(morning.w, monkeypatch)["daily_prices"]
+    assert row["status"] == "PARTIAL" and "HELD: HELD; BAD" in row["error"] and "No Upstox key" in row["error"] and "GONE" in row["error"]
+    rep["day"] = "2026-12-22"
+    assert _rows(morning.w, monkeypatch)["daily_prices"]["status"] == "STALE"
+    assert _rows(morning.w, monkeypatch, datetime(2026, 12, 23, 2, 0, tzinfo=timezone.utc))["daily_prices"]["status"] == "PARTIAL"   # 07:30: not due yet
+    rep.update(day="2026-12-23", refreshed=0, fresh=0)
+    assert _rows(morning.w, monkeypatch)["daily_prices"]["status"] == "FAILED"
+    rep.update(refreshed=3, failed=[], no_key=[], not_reached=0)
+    assert _rows(morning.w, monkeypatch)["daily_prices"]["status"] == "STORED"
+    monkeypatch.setattr(db, "is_connected", lambda: False)
+    assert {r["status"] for r in _rows(morning.w, monkeypatch).values()} == {"UNKNOWN"}
+
+
+def test_the_sources_page_says_how_old_nses_file_is(world, monkeypatch):
+    world.run()
+    row = _rows(world, monkeypatch)["nse_daily_bars"]
+    assert row["status"] == "STORED" and row["as_of"] == "2026-12-22" and "3 bar(s) added" in row["reason"]
+    late = datetime(2026, 12, 24, 5, 0, tzinfo=timezone.utc)
+    assert _rows(world, monkeypatch, late)["nse_daily_bars"]["status"] == "STALE"
+    world.settings[nse_bars.REPORT_KEY]["refused"] = 2
+    row = _rows(world, monkeypatch)["nse_daily_bars"]
+    assert row["status"] == "PARTIAL" and "2 bar(s) were not confirmed" in row["error"]
+
+
+def test_the_chart_says_where_the_last_bars_came_from(monkeypatch):
+    from web import auth
+    from web.main import app
+    from web.routes import chart_routes
+    monkeypatch.setattr(auth, "current_user", lambda r: {"email": "o", "role": "owner", "name": "o"})
+    monkeypatch.setattr(chart_routes, "load_ohlcv", lambda t, tail=0: _frame(60))
+    for ends, want in (({"end": "2026-12-22", "upstox_end": "2026-12-18"}, "Bars after 2026-12-18 come from NSE"),
+                       ({"end": "2026-12-22", "upstox_end": ""}, "These bars come from NSE"), ({"end": "2026-12-22"}, None)):
+        monkeypatch.setattr(db, "history_ends", lambda t, e=ends: e)
+        body = " ".join(TestClient(app).get("/chart/TCS").text.split())
+        assert (want in body) if want else ("data-bar-source" not in body)

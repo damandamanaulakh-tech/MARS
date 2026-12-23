@@ -148,6 +148,7 @@ def top_up_history(broker, ticker_to_key: dict[str, str],
     fresh").
     """
     ok = skipped = failed = 0
+    failed_names: list = []
     remaining = 0
     fresh_cutoff = (today - timedelta(days=fresh_within_days)).isoformat()
     started = time.monotonic()
@@ -173,7 +174,13 @@ def top_up_history(broker, ticker_to_key: dict[str, str],
             break
         try:
             doc = load_doc(ticker)
-            if doc and doc.get("end") and doc["end"] >= fresh_cutoff:
+            # Row D27: the last bar UPSTOX gave (bars after it are from NSE's
+            # evening file and are replaced here); and a doc still too short is
+            # not "fresh" until two years were asked for once - a new listing
+            # then simply has no older bars.
+            end = (doc or {}).get("upstox_end", (doc or {}).get("end"))
+            asked = bool((doc or {}).get("asked_2y"))
+            if end and end >= fresh_cutoff and (asked or len(doc.get("candles") or []) >= SHORT_DOC_BARS):
                 skipped += 1
                 continue
             # AUDIT S-10 (2026-10-02): a NEW name used to get one 366-day
@@ -181,11 +188,12 @@ def top_up_history(broker, ticker_to_key: dict[str, str],
             # sat out of the momentum pass until weeks of top-ups had
             # accumulated. A new or still-short doc gets two windows; an
             # established one keeps the cheap one-window refresh.
-            short = (not doc) or len(doc.get("candles") or []) < SHORT_DOC_BARS
+            short = (not doc) or (not asked and len(doc.get("candles") or []) < SHORT_DOC_BARS)
             new = download_ticker_history(broker, key,
                                           years=2 if short else 1, today=today)
             if new is None or new.empty:
                 failed += 1
+                failed_names.append(ticker)
                 continue
             old = records_to_df(doc) if doc else None
             merged = new if old is None else pd.concat([old, new])
@@ -204,14 +212,22 @@ def top_up_history(broker, ticker_to_key: dict[str, str],
                     log.warning("history basis check failed for %s: %s", ticker, e)
                     if basis:
                         raise
-            save_doc(df_to_records(ticker, merged, basis=basis))
+            rec = df_to_records(ticker, merged, basis=basis)
+            if short or asked:
+                rec["asked_2y"] = True
+            # row D27: a save the database did not confirm is a failed name
+            if save_doc(rec) is False:
+                failed += 1
+                failed_names.append(ticker)
+                continue
             ok += 1
         except Exception as e:
             log.warning("weekly top-up failed for %s: %s", ticker, e)
             failed += 1
+            failed_names.append(ticker)
     return {"ok": ok, "skipped_fresh": skipped, "failed": failed,
             "total": len(ticker_to_key), "remaining": remaining,
-            "stopped": stopped,
+            "stopped": stopped, "failed_tickers": failed_names,
             # row S30: WHICH names a bounded run did not reach, in order, so
             # the daily top-up can start with them next time and name them
             "remaining_tickers": ([t for t, _ in items[len(items) - remaining:]]

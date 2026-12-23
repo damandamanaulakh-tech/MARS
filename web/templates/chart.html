@@ -113,6 +113,11 @@
   <div class="p-3 lg:p-4 overflow-x-auto">
     <div class="min-w-[720px]">{{ svg | safe }}</div>
   </div>
+  {% if nse_after %}
+  <div class="px-4 lg:px-6 py-2 border-t border-line text-xs text-ink-faint" data-bar-source="nse">
+    {% if nse_after == 'the first bar' %}These bars come{% else %}Bars after {{ nse_after }} come{% endif %} from NSE's end-of-day file, as traded; the weekly Upstox pull replaces them.
+  </div>
+  {% endif %}
 </div>
 
 <div class="bg-white border border-line">

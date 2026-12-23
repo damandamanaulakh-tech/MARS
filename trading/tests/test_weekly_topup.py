@@ -48,7 +48,7 @@ def test_topup_merges_and_never_truncates_the_store():
 
 def test_topup_skips_already_fresh_tickers():
     old = _frame("2026-01-01", 146)                # ends 2026-07-23 (fresh: >= today-4d)
-    store = {"Y.NS": df_to_records("Y.NS", old)}
+    store = {"Y.NS": {**df_to_records("Y.NS", old), "asked_2y": True}}   # row D27: 146 bars are all it has
     broker = _Broker(_frame("2026-07-01", 20))
 
     summ = top_up_history(

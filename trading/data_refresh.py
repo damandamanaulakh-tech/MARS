@@ -660,6 +660,9 @@ _PWOI_COLS = {
 }
 
 
+_PRICE_SERIES = {"EQ": 0, "BE": 1, "BZ": 2}
+
+
 def _archive_get(url: str, timeout: float = 20.0) -> Optional[str]:
     """GET an nsearchives file. None on any failure — never raises."""
     try:
@@ -720,6 +723,42 @@ def fetch_delivery_day(day) -> Optional[dict]:
     if not rows:
         return None
     return {"date": day.isoformat(), "rows": rows}
+
+
+def fetch_price_day(day) -> Optional[dict]:
+    """Row D27: the prices in the same file, as traded:
+    {date, rows: {SYMBOL: [open, high, low, close, volume, previous close]}}.
+    None when the day is absent or the body is not the real file. Of a symbol
+    listed in several series the EQ row counts, then BE, then BZ."""
+    text = _archive_get(f"{_NSE_ARCHIVE}/products/content/"
+                        f"sec_bhavdata_full_{_ddmmyyyy(day)}.csv")
+    lines = (text or "").splitlines()
+    if not lines or not lines[0].lstrip().upper().startswith("SYMBOL"):
+        return None
+    head = [c.strip().upper() for c in lines[0].split(",")]
+    want = ("OPEN_PRICE", "HIGH_PRICE", "LOW_PRICE", "CLOSE_PRICE", "TTL_TRD_QNTY", "PREV_CLOSE")
+    try:
+        sym_at, ser_at, day_at = head.index("SYMBOL"), head.index("SERIES"), head.index("DATE1")
+        at = [head.index(c) for c in want]
+    except ValueError:
+        log.warning("price file for %s is missing a column we need: %s", day, head)
+        return None
+    rows, rank = {}, {}
+    for line in lines[1:]:
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) != len(head) or parts[day_at].upper() != day.strftime("%d-%b-%Y").upper():
+            continue                        # a file of another day is not this day
+        series = _PRICE_SERIES.get(parts[ser_at].upper())
+        sym = parts[sym_at].upper()
+        if series is None or not sym or series >= rank.get(sym, 9):
+            continue
+        try:
+            vals = [float(parts[i]) for i in at]
+        except (TypeError, ValueError):
+            continue
+        if min(vals[:4]) > 0 and vals[5] > 0 and vals[1] >= vals[2]:
+            rows[sym], rank[sym] = vals, series
+    return {"date": day.isoformat(), "rows": rows} if rows else None
 
 
 def fetch_participant_oi_day(day) -> list:

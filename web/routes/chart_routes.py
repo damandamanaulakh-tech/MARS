@@ -75,9 +75,20 @@ def chart_page(request: Request, ticker: str):
     except Exception:
         log.exception("stock card failed for %s", ticker)
 
+    # Row D27: bars after `upstox_end` came from NSE's evening file.
+    nse_after = None
+    try:
+        from .. import db
+        ends = db.history_ends(ticker) if svg else {}
+        if "upstox_end" in ends and str(ends.get("end") or "") > str(ends["upstox_end"]):
+            nse_after = ends["upstox_end"] or "the first bar"
+    except Exception:
+        log.exception("bar source of %s", ticker)
+
     return templates.TemplateResponse(
         request, "chart.html",
         {
+            "nse_after": nse_after,
             "user": auth.current_user(request),
             "active": "scan",
             "ticker": ticker,

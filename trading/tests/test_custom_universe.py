@@ -259,7 +259,8 @@ def test_daily_freshness_retops_a_doc_the_weekly_pass_would_skip():
                     "candles": [[(today - timedelta(days=2)).isoformat(),
                                  1, 1, 1, 1, 0]],
                     "start": (today - timedelta(days=2)).isoformat(),
-                    "end": (today - timedelta(days=2)).isoformat()}
+                    "end": (today - timedelta(days=2)).isoformat(),
+                    "asked_2y": True}       # row D27: a short doc is fresh once two years were asked for
     saved = []
     # weekly tolerance (4d): a 2-day-old doc reads fresh — skipped
     s1 = top_up_history(_B(), {"X.NS": "k"}, lambda t: dict(two_days_old),
