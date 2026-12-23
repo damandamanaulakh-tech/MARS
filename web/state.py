@@ -1566,6 +1566,9 @@ def _bootstrap() -> None:
         _tdata.set_history_store(db.history_docs)
         from .scheduler import keep_scan_downloads
         _tdata.set_history_saver(keep_scan_downloads)          # row D29
+        from trading import external_panels as _panels
+        from .nse_files import stored_deals
+        _panels.set_deals_reader(stored_deals)                 # row D31
     except Exception:
         log.exception("history store reader attach failed")
 

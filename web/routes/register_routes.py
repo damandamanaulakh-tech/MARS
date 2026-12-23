@@ -48,6 +48,31 @@ def _load_panel() -> tuple[dict, dict]:
     return panel, sector_map
 
 
+_HELD = {"index futures": "fut_idx", "stock futures": "fut_stk", "index calls": "opt_idx_call",
+         "index puts": "opt_idx_put", "stock calls": "opt_stk_call", "stock puts": "opt_stk_put"}
+
+
+def _fii_trades(pwoi) -> dict | None:
+    """Row D45: what foreign investors bought and sold in futures and options on
+    the newest stored day, beside what they held at its end (same day only)."""
+    from .. import nse_files
+    got = nse_files.group_trades("FII")
+    if not got:
+        return None
+    held = {}
+    try:
+        day = pwoi[(pwoi["client_type"] == "FII") & (pwoi["date"].astype(str).str[:10] == got["day"])]
+        held = day.iloc[-1].to_dict() if len(day) else {}
+    except Exception:
+        log.exception("register: FII holdings of %s", got["day"])
+    rows = []
+    for what, bought, sold in got["rows"]:
+        long, short = (held.get(f"{_HELD.get(what)}_{side}") for side in ("long", "short"))
+        rows.append({"what": what, "bought": bought, "sold": sold, "net": bought - sold,
+                     "long": None if long != long else long, "short": None if short != short else short})
+    return {"day": got["day"], "rows": rows, "held": bool(held)}
+
+
 def _rows_for(readings: dict) -> list[dict]:
     from trading.register_v4 import REGISTRY_BY_ID
     out = []
@@ -239,6 +264,7 @@ def register_page(request: Request, ticker: str = ""):
             "user": user, "active": "register",
             "precomputed": precomputed,
             "market_rows": market_rows,
+            "fii_trades": _fii_trades(inputs.get("pwoi")),
             "stock_rows": stock_rows,
             "ticker": t, "stock_err": stock_err,
             "have": sorted(rv.AM07_HAVE.items()),

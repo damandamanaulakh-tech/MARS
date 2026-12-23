@@ -10,7 +10,7 @@ from datetime import datetime
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from .. import auth, market_gate, sector_labels, state
+from .. import auth, market_gate, nse_files, sector_labels, state
 from ..templating import templates
 from trading import decision_evidence as de, quote_evidence as qe
 from trading.paper import PaperPosition
@@ -433,6 +433,7 @@ def positions_view(
             "user": auth.current_user(request),
             "active": "positions",
             "rows": rows,
+            "nse_tags": nse_files.tags_for([r["ticker"] for r in rows]),
             "legend": legend,
             "totals": totals,
             "quotes_live": quotes_live,

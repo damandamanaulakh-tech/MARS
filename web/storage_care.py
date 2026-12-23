@@ -50,6 +50,7 @@ RULES = {
     "fundamentals": ("Company figures", ALWAYS, "Refreshed in place; barely grows."),
     "delivery_daily": ("NSE delivery figures, a document a day", ALWAYS, "About 0.1 MB a day; the past is not published again for ever."),
     "pwoi_daily": ("Participant open interest", ALWAYS, "Tiny."), "fii_daily": ("FII and DII flows", ALWAYS, "Tiny."),
+    "nse_daily": ("NSE's evening files: watch lists, deals, short selling", ALWAYS, "About 0.1 MB a day; past deals are not published again."),
     "macro_daily": ("Rates, currency and index ratios", ALWAYS, "Tiny."), "index_daily": ("Index closes", ALWAYS, "Tiny."),
     "sector_index": ("Sector index closes", ALWAYS, "Tiny."), "index_constituents": ("Monthly index member lists", ALWAYS, "The past lists cannot be fetched later."),
     "corporate_actions": ("Splits, bonuses and dividends", ALWAYS, "Holdings are restated from it."),

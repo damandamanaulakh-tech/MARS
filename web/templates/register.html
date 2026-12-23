@@ -86,6 +86,16 @@
 </div>
 {% endif %}
 {{ rows_table(market_rows, "Market-level items — PX panic signatures · FII/derivatives stack · VIX · breadth (committed data, as-of latest stored bar)") }}
+{% if fii_trades %}
+<div class="bg-white border border-line mb-8 overflow-x-auto" data-fii-trades="{{ fii_trades.day }}">
+  <div class="px-4 py-3 border-b border-line"><b>Foreign investors in futures and options, {{ fii_trades.day }}</b> <span class="text-xs text-ink-faint">contracts, from NSE's evening files; display only</span></div>
+  <table class="w-full text-sm">
+    <thead class="text-[10px] tracking-widest text-ink-faint uppercase border-b border-line"><tr><th class="text-left px-4 py-2">What</th><th class="text-right px-4 py-2">Bought</th><th class="text-right px-4 py-2">Sold</th><th class="text-right px-4 py-2">Net</th><th class="text-right px-4 py-2">Held long</th><th class="text-right px-4 py-2">Held short</th></tr></thead>
+    <tbody>{% for r in fii_trades.rows %}<tr class="border-b border-line last:border-0 tabular-nums"><td class="px-4 py-2">{{ r.what | capitalize }}</td><td class="px-4 py-2 text-right">{{ r.bought | inr(0) }}</td><td class="px-4 py-2 text-right">{{ r.sold | inr(0) }}</td><td class="px-4 py-2 text-right {% if r.net < 0 %}text-rose-700{% else %}text-emerald-700{% endif %}">{{ r.net | inr(0) }}</td><td class="px-4 py-2 text-right">{% if r.long is not none %}{{ r.long | inr(0) }}{% else %}—{% endif %}</td><td class="px-4 py-2 text-right">{% if r.short is not none %}{{ r.short | inr(0) }}{% else %}—{% endif %}</td></tr>{% endfor %}</tbody>
+  </table>
+  {% if not fii_trades.held %}<p class="px-4 py-2 text-xs text-ink-faint">What they held that day is not stored yet.</p>{% endif %}
+</div>
+{% endif %}
 
 <!-- the U/S audit rows: their build vs this build -->
 <div class="bg-white border border-line mb-8">

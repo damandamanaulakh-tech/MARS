@@ -6606,5 +6606,33 @@
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""
+  },
+  {
+    "id": "NEW-36",
+    "priority": "P3",
+    "area": "Data",
+    "finding": "NSE's watch lists, price bands, F&O ban, position limits, short selling and daily participant trades are on no screen; bulk and block deals stop in August in a capped file, so two triggers never compute; no page says which rule uses a source.",
+    "impact": "DISPLAY: a holding under surveillance or in a ban is not marked; two display triggers stay DATA_NEEDED.",
+    "source_severity": "LOW",
+    "source_status": "Upgrade table rows D1, D31, D32, D45 (approved)",
+    "updated_state": "LOCAL_TESTED",
+    "review_note": "",
+    "draft_state": "BUILT",
+    "proposed_fix": "Fetch NSE's evening files, store a record a day, show tags on Scan, Positions and the stock card, count uncapped deals, and add a used-by column.",
+    "effort": "M",
+    "source_evidence": "docs/repairs/releases/2026-12-23-nse-evening-files.md",
+    "source_origin": "MARS Upgrade Table rows D1, D31, D32, D45",
+    "owner_decision": "Rows D1, D31, D32, D45 approved; 23 Dec 2026: Keep shipping the pending approved.",
+    "owner_note": "",
+    "current_evidence": "docs/repairs/releases/2026-12-23-nse-evening-files.md",
+    "related_id": "NEW-35",
+    "acceptance": "The evening after it ships the stored day's stages, ban list, deals and short-selling quantities equal NSE's files; the tags show with their date; three weeks later the two deal triggers compute.",
+    "workflow": "IN_PROGRESS",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "web/tests/test_nse_files_2026_12_23.py (32); mutation check 52 of 52. Full suite pending.",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": ""
   }
 ]
