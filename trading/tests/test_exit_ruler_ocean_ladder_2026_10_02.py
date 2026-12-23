@@ -292,9 +292,13 @@ def test_the_peak_moves_with_a_capital_change(tmp_path):
     cfg = Config(state_dir=str(tmp_path))
     p = Portfolio.fresh(cfg)
     p.dd_peak_equity = p.capital_base + 20_00_000
+    before = p.equity({}) / p.dd_peak_equity
     cfg.starting_capital = p.capital_base - 1_00_00_000      # cut capital 1 Cr
     p.sync_capital(cfg)
-    assert p.dd_peak_equity == pytest.approx(cfg.starting_capital + 20_00_000)
+    # Row S24 (23 Dec 2026): the peak is scaled with the book, not moved by the
+    # same rupees (which made this -3.8% read as -4.8%): 5.20 Cr x 4/5 = 4.16 Cr.
+    assert p.dd_peak_equity == pytest.approx(4_16_00_000)
+    assert p.equity({}) / p.dd_peak_equity == pytest.approx(before)
 
 
 def test_the_cut_level_is_mirrored_to_mongo_both_ways():

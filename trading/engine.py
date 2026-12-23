@@ -7460,8 +7460,9 @@ class TradingEngine:
            for good. When the book is empty and the level halts entries, the
            peak resets to today's equity (journaled DRAWDOWN_PEAK_RESET).
         3. A Starting-Capital change moved cash but not the peak, so it read
-           as a drawdown (or a hidden cushion). paper.sync_capital now moves
-           the peak by the same amount.
+           as a drawdown (or a hidden cushion). paper.sync_capital scales
+           the peak with the book (row S24, 23 Dec 2026: by the same share,
+           not the same rupees - the levels here are percentages).
         Returns the tickers the cut closed."""
         from .risk_v2 import DEEP_SELL_STEPS, DRAWDOWN_LEVELS
         order = ["normal"] + [name for _, name, _, _ in DRAWDOWN_LEVELS]
