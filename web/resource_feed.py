@@ -169,6 +169,9 @@ def resource_view(now: datetime | None = None) -> dict:
             item["status"] = attempt["status"]
         if attempt.get("persisted") is False:
             item["status"] = "NOT_STORED"
+    sector_row = _sector_lists_row(now)
+    if sector_row:
+        sources.append(sector_row)
     from trading.quote_router import status as quote_status
     quote = quote_status(getattr(getattr(state, "_ENGINE", None), "broker", None))
     sources.append({"key": "upstox", "name": "NSE / BSE prices and option chains", "url": "https://upstox.com/developer/api-documentation/",
@@ -240,3 +243,58 @@ def resource_view(now: datetime | None = None) -> dict:
             warnings.insert(0, error)
     return {"sources": sources, "notices": sorted(notices, key=lambda x: x.get("published_at", ""), reverse=True)[:160],
             "updated_at": max((s.get("last_attempt", "") for s in sources), default=""), "warnings": warnings}
+
+
+def _ist(value: str) -> str:
+    """A stored UTC stamp as an India date and time; the raw text if unreadable."""
+    try:
+        from .clock import to_ist
+        return to_ist(value) or str(value)
+    except Exception:
+        return str(value)
+
+
+def _sector_lists_row(now: datetime) -> dict | None:
+    """Row D37: the NSE lists that say which stocks are sector peers (the
+    danger layer's sector check reads them). A list that stops answering keeps
+    its last copy, so the page must say that it failed and since when. No
+    network: the stored snapshot only. A fault here costs this one row."""
+    try:
+        from trading import sector_identity as si
+        info = si.health(si.snapshot(), now)
+    except Exception:
+        return None
+    failing = info["failing"]
+    oldest_age = _age_hours(info["oldest_observation"], now)
+    limit_h = si.MAX_AGE_DAYS * 24
+    if not info["held"]:
+        status = "DATA_NEEDED"
+    elif info["attempted"] and len(failing) == info["total"]:
+        status = "FAILED"
+    elif failing or info["never_observed"]:
+        status = "PARTIAL"
+    elif oldest_age is None or oldest_age < 0 or oldest_age > limit_h:
+        status = "STALE"
+    else:
+        status = "STORED"
+    parts = []
+    for row in failing:
+        why = f"HTTP {row['http_status']}" if row.get("http_status") else (row.get("error_type") or "no answer")
+        kept = (f"still using the list read {_ist(row['observed_at'])}" if row["observed_at"]
+                else "no earlier copy is held")
+        parts.append(f"{row['name']}: refresh failed since {_ist(row['failed_since'])} ({why}); {kept}")
+    reason = f"{info['held']} of {info['total']} official lists held."
+    never = [n for n in info["never_observed"] if n not in {r["name"] for r in failing}]
+    if never:
+        reason += " Never read: " + ", ".join(never) + "."
+    if not info["attempted"]:
+        reason += " No refresh has been saved yet; these are the lists shipped with the app."
+    return {"key": "sector_lists", "name": "NSE sector membership lists (sector peers for the danger check)",
+            "url": si.URLS["Total Market"],
+            "kind": "Market data", "status": status,
+            "as_of": info["oldest_observation"], "last_attempt": info["last_attempt"],
+            "last_success": info["oldest_observation"] if not failing else "",
+            "error": ". ".join(parts), "reason": reason,
+            "remedy": ("Automatic refresh at 08:50, 12:50 and 16:50 IST and at start-up. A list that fails keeps its last "
+                       f"copy and is tried again at the next slot; a copy older than {si.MAX_AGE_DAYS} days is not used "
+                       "for new decisions (the sector check then abstains for those stocks).")}

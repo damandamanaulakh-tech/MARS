@@ -32,6 +32,13 @@ URLS = {name: 'https://archives.nseindia.com/content/indices/' + file for name, 
 # NSE's legacy archive mirror does not publish this newly launched basket.
 URLS['Cement'] = 'https://www.niftyindices.com/IndexConstituent/' + FILES['Cement']
 SEED = Path(__file__).resolve().parents[1] / 'data' / 'sector_identity_snapshot.json'
+# Row D37 (23 Dec 2026). One probe of every list from the app's own client:
+# archives.nseindia.com answers 200 with NO redirect, so redirects stay off
+# (a moved address then fails by name, see `failed_since`). niftyindices.com
+# (the Cement list) never answers a client that sends no browser User-Agent:
+# the read ran to its time limit on every attempt and answered in under a
+# second with this header. The other NSE fetchers already send one.
+HEADERS = {'User-Agent': 'Mozilla/5.0', 'Accept': 'text/csv,*/*'}
 _reader = None
 
 
@@ -100,7 +107,8 @@ def refresh(previous, now=None, fetcher=None):
         else:
             import httpx
             # Stream with an explicit size ceiling (Content-Length is not trusted).
-            with httpx.stream('GET', URLS[name], timeout=8.0, follow_redirects=False) as response:
+            with httpx.stream('GET', URLS[name], timeout=8.0, follow_redirects=False,
+                              headers=HEADERS) as response:
                 response.raise_for_status()
                 chunks, size = [], 0
                 for chunk in response.iter_bytes():
@@ -110,6 +118,7 @@ def refresh(previous, now=None, fetcher=None):
                     chunks.append(chunk)
                 raw = b''.join(chunks)
         return parse(raw, name, now)
+    before = (previous or {}).get('attempts') or {}
     attempts = {}
     with ThreadPoolExecutor(max_workers=4, thread_name_prefix='sector-identity') as pool:
         futures = {pool.submit(one, name): name for name in URLS}
@@ -120,9 +129,51 @@ def refresh(previous, now=None, fetcher=None):
                 attempts[name] = {'status': 'observed', 'at': now.isoformat(), 'count': sources[name]['count']}
             except Exception as exc:
                 attempts[name] = {'status': 'unavailable', 'at': now.isoformat(), 'error_type': type(exc).__name__,
-                                  'retained_observation': sources.get(name, {}).get('observed_at')}
+                                  'retained_observation': sources.get(name, {}).get('observed_at'),
+                                  'failed_since': failed_since(before.get(name), now)}
+                status = getattr(getattr(exc, 'response', None), 'status_code', None)
+                if isinstance(status, int):
+                    # 301 / 302 here means the address moved (redirects are off).
+                    attempts[name]['http_status'] = status
     out['attempts'] = attempts
     return out
+
+
+def failed_since(previous_attempt, now=None):
+    """When this run of failures began: the first failed attempt since the
+    last good one. A record written before row D37 carries no start, so its
+    own time is the earliest failure known."""
+    if isinstance(previous_attempt, dict) and previous_attempt.get('status') == 'unavailable':
+        earlier = previous_attempt.get('failed_since') or previous_attempt.get('at')
+        if isinstance(earlier, str) and earlier:
+            return earlier
+    return utc(now).isoformat()
+
+
+def health(data, now=None):
+    """What the data pages print about the lists. No network, no store read:
+    the caller hands in the snapshot it already holds."""
+    data = data if isinstance(data, dict) else {}
+    sources = data.get('sources') if isinstance(data.get('sources'), dict) else {}
+    attempts = data.get('attempts') if isinstance(data.get('attempts'), dict) else {}
+    rows = []
+    for name in FILES:
+        seen = sources.get(name) if isinstance(sources.get(name), dict) else {}
+        attempt = attempts.get(name) if isinstance(attempts.get(name), dict) else {}
+        failing = attempt.get('status') == 'unavailable'
+        rows.append({'name': name, 'url': URLS[name], 'observed_at': seen.get('observed_at') or '',
+                     'count': seen.get('count'), 'last_attempt': attempt.get('at') or '',
+                     'failing': failing,
+                     'failed_since': (attempt.get('failed_since') or attempt.get('at') or '') if failing else '',
+                     'error_type': (attempt.get('error_type') or '') if failing else '',
+                     'http_status': attempt.get('http_status') if failing else None})
+    failing = [r for r in rows if r['failing']]
+    held = [r for r in rows if r['observed_at']]
+    return {'rows': rows, 'total': len(FILES), 'held': len(held), 'failing': failing,
+            'never_observed': [r['name'] for r in rows if not r['observed_at']],
+            'oldest_observation': min((r['observed_at'] for r in held), default=''),
+            'last_attempt': max((r['last_attempt'] for r in rows), default=''),
+            'attempted': bool(attempts)}
 
 
 def resolve(ticker, data, now=None, *, configured_label=None, instrument_isin=None):
