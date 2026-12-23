@@ -314,6 +314,15 @@ def start_if_enabled() -> None:
                        run_date=startup_catchup_run_date(
                            ist, _td(seconds=RESTATED_RELABEL_DELAY_S)),
                        id="restated_reason_relabel")
+        # Row S53 (owner 22 Dec 2026): the one-time stop reset. Fifteen
+        # minutes after start-up (it reads the archived journal: never on the
+        # start-up path), and a standing 16:05 IST slot in case the retries
+        # ran out - a no-op once the order is stamped on the book.
+        _SCHED.add_job(stop_reset_job, "date",
+                       run_date=startup_catchup_run_date(ist, _td(seconds=STOP_RESET_DELAY_S)),
+                       id="stop_reset")
+        _SCHED.add_job(stop_reset_job, "cron", day_of_week="mon-fri", hour=16, minute=5,
+                       id="stop_reset_slot")
 
     if os.environ.get("SB_SCHEDULER_NO_START") == "1":
         # TEST-ONLY (2026-10-22). The web test suite boots the app, and the
@@ -1888,6 +1897,100 @@ def restated_reason_relabel(attempt: int = 1) -> dict:
     log.info("row S6 relabel: %d relabelled, %d already, %d not found (of %d lines)",
              len(out["relabelled"]), len(out["already"]), len(out["missing"]), out["lines"])
     return {"status": "done", **out}
+
+
+# Row S53 one-time step (see stop_reset_job).
+STOP_RESET_DELAY_S = 900              # 15 minutes after start-up, off the start-up path
+STOP_RESET_RETRY_S = 900              # could not run: again in 15 minutes
+STOP_RESET_TRIES = 8                  # ... up to 2 hours; then the 16:05 slot or the next start-up
+
+
+def _retry_stop_reset(attempt: int) -> bool:
+    if attempt >= STOP_RESET_TRIES or _SCHED is None:
+        return False
+    from datetime import timedelta as _td
+    from pytz import timezone
+    _SCHED.add_job(stop_reset_job, "date", kwargs={"attempt": attempt + 1},
+                   run_date=startup_catchup_run_date(
+                       timezone("Asia/Kolkata"), _td(seconds=STOP_RESET_RETRY_S)),
+                   id="stop_reset", replace_existing=True)
+    return True
+
+
+def stop_reset_job(attempt: int = 1) -> dict:
+    """Row S53 (owner 22 Dec 2026: "Add a reset row"): ONE TIME, the stops the
+    old danger code narrowed below the width accepted at the buy are moved
+    back DOWN to the entry-width leash (rule: trading/stop_reset.py; apply:
+    web/stop_reset_apply.py). Runs on the live book only (loaded from the
+    database), never on a test book or a JSON-only run. The whole danger
+    journal since the oldest tightened holding was bought is read STRICTLY
+    (memory, overflow file, archive) off every lock; a read that fails means
+    "not read" and the job tries again in 15 minutes (8 tries), at 16:05 IST
+    on weekdays and at the next start-up. The changes and the "done"
+    mark live on the book and are saved together. No stop is raised, so the
+    step cannot cause a sale."""
+    from datetime import datetime as _dt
+    from datetime import timedelta as _td
+
+    from trading import stop_reset as sr
+    from trading.engine import _CA_LOCK
+    from trading.modes import MODE_LOCK_WAIT_S, ModeBusy, holding_mode_lock
+
+    from . import db, state, stop_reset_apply, trade_audit
+
+    def again(status: str, **extra) -> dict:
+        retried = _retry_stop_reset(attempt)
+        log.warning("row S53 stop reset not run (%s, try %d)%s", status, attempt,
+                    " - tried again in 15 minutes" if retried else " - tried again at 16:05 IST or the next start-up")
+        return {"status": status, "attempt": attempt, "retry": retried, **extra}
+
+    if not db.mongo_expected():
+        return {"status": "no_database_configured"}
+    p = state.portfolio()
+    if (getattr(p, "owner_orders", None) or {}).get(sr.ORDER_ID):
+        return {"status": "done_before"}
+    if not db.is_connected():
+        return again("no_database")
+    if not getattr(p, "_durable_book_loaded", False) or db.recovered_pending():
+        return again("book_not_durable")
+    lines = []
+    ram = list(p.decision_journal or [])
+    bought = [sr.entered_at(pos) for pos in list(p.positions.values()) if sr.is_candidate(pos)]
+    if bought:
+        # the day before the oldest buy, as bare text: every time stamp on a
+        # journal line starts with its UTC date; the rule cuts exactly
+        since = "" if any(t is None for t in bought) else (min(bought) - _td(days=1)).date().isoformat()
+        try:
+            spill = _journal_spill_lines(p)
+            archived = db.find_journal_archive_lines(sr.ACTIONS, since=since)
+        except Exception as exc:                            # noqa: BLE001
+            return again("journal_unread", error=type(exc).__name__)
+        lines = list(archived) + spill + ram
+    try:
+        with trade_audit.APPLY_LOCK:
+            with holding_mode_lock(timeout=MODE_LOCK_WAIT_S), _CA_LOCK:
+                if (getattr(p, "owner_orders", None) or {}).get(sr.ORDER_ID):
+                    return {"status": "done_before"}
+                # Lines written since the first read (a tighten during it) are
+                # read again from memory; the rule drops the copies. Review 1:
+                # that is only complete while the newest line of the FIRST read
+                # is still in memory - a save that moved it out may have moved
+                # a newer danger line out with it, into an archive read before
+                # the line existed. Then nothing is judged: tried again.
+                now_ram = list(p.decision_journal or [])
+                if ram and not any(row is ram[-1] for row in now_ram):
+                    moved = True
+                else:
+                    moved = False
+                    out = stop_reset_apply.apply(p, lines + now_ram, _dt.utcnow())
+                    saved = bool(p.save())
+    except ModeBusy:
+        return again("busy")
+    if moved:
+        return again("journal_moved")
+    log.info("row S53 stop reset: %d reset, %d listed, %d unchanged%s", len(out["reset"]),
+             len(out["listed"]), out["unaffected"], "" if saved else " (book save not confirmed yet)")
+    return {"status": "done" if saved else "done_save_pending", **out}
 
 
 def _recheck_restated_relabel(live: list, again) -> dict:

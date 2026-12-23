@@ -323,6 +323,17 @@ def healthz() -> dict:
                                            True))
     except Exception:
         pass
+    # Row S53: did the one-time stop reset run? Counts only (no names), read
+    # from memory, own guard (probe path).
+    stop_reset = None
+    try:
+        _rec = (getattr(state.portfolio(), "owner_orders", None) or {}).get("stop_reset_2026_12_22")
+        stop_reset = ({"state": _rec.get("state"), "at": _rec.get("at"),
+                       "reset": len(_rec.get("reset") or []), "listed": len(_rec.get("listed") or []),
+                       "unaffected": _rec.get("unaffected")}
+                      if isinstance(_rec, dict) else {"state": "not_run"})
+    except Exception:
+        pass
     # OWNER'S PENDING LIST 2026-12-01 (row P13): which build is live, readable
     # without a login. Render's own build variable; a value that is not a git
     # commit id prints null, never a guess. Own guard: this is the probe path.
@@ -339,6 +350,7 @@ def healthz() -> dict:
             "intraday_buying": intraday_buying,
             "daily_kill_switch": daily_kill_switch,
             "drawdown_deep_steps": drawdown_deep_steps,
+            "stop_reset": stop_reset,
             "build_commit": build_commit,
             "memory": memory, "mongo": mongo,
             # audit M-3: structure only (key names / types / list lengths)

@@ -718,7 +718,7 @@ def relabel_archived_trade(trade_id: str) -> dict:
 
 
 def find_journal_archive_lines(actions, limit: int = 20000,
-                               max_time_ms: int = 180000) -> list:
+                               max_time_ms: int = 180000, since: str = "") -> list:
     """Archived journal lines whose top-level `action` (an envelope field of
     the packed archive format, so it is queryable) is one of `actions`,
     oldest first. Raises when Mongo is down, the read fails or times out, or
@@ -730,7 +730,12 @@ def find_journal_archive_lines(actions, limit: int = 20000,
         raise RuntimeError("journal_archive_unavailable")
     from .journal_storage import decoded
     wanted = [actions] if isinstance(actions, str) else list(actions)
-    cur = (_DB.journal_archive.find({"action": {"$in": wanted}})
+    query = {"action": {"$in": wanted}}
+    if since:
+        # row S53: `ts` is ISO text on every line (the index is on it), so a
+        # date-only bound ("2026-11-30") cuts the scan; the caller cuts exactly
+        query["ts"] = {"$gte": str(since)}
+    cur = (_DB.journal_archive.find(query)
            .sort([("ts", 1), ("_id", 1)]).limit(int(limit) + 1)
            .max_time_ms(int(max_time_ms)))
     rows = [decoded(r) for r in cur]

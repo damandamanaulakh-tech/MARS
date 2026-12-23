@@ -80,6 +80,7 @@ AMENDMENT_WORDS = {
     "RETAG_EXITS": "boot retag reset the levels to the segment preset",
     "OWNER_LEVELS": "you set the levels",
     "PYRAMID_ADD": "a pyramid add changed the position",
+    "STOP_RESET": "the one-time stop reset of 22 Dec moved the stop down to the entry-width leash",
 }
 
 # Verdicts, plain words on the page.
