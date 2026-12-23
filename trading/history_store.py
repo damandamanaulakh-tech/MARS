@@ -28,12 +28,20 @@ log = logging.getLogger(__name__)
 
 
 def download_ticker_history(broker, instrument_key: str, years: int,
-                            today: date) -> Optional[pd.DataFrame]:
+                            today: date, top_up: bool = False) -> Optional[pd.DataFrame]:
     """Pull `years` of daily candles for one instrument, paginating 365d at a
-    time (Upstox caps the range per call). Returns a deduped ascending frame."""
+    time (Upstox caps the range per call). Returns a deduped ascending frame.
+
+    `top_up` (row D27): the daily / weekly top-up. No request is repeated on the
+    spot (its failed names get their own second try), a refused NEWEST year
+    raises, and a refused OLDER year is left for the next top-up: the newer one
+    is returned with attrs["complete"] = False."""
     if broker is None or not instrument_key:
         return None
-    frames = []
+    # a refusal must raise to be told from "no candles"; a client without that
+    # call keeps answering None for both
+    ask = getattr(broker, "ask_daily_candles", None) or broker.get_daily_candles
+    frames, complete = [], True
     end = today
     for _ in range(years):
         start = end - timedelta(days=366)
@@ -44,11 +52,16 @@ def download_ticker_history(broker, instrument_key: str, years: int,
         # as complete. One retry; a second failure RAISES so the caller
         # counts this ticker as failed instead of saving a hole.
         try:
-            df = broker.get_daily_candles(
-                instrument_key, start.isoformat(), end.isoformat())
-        except Exception:
-            df = broker.get_daily_candles(
-                instrument_key, start.isoformat(), end.isoformat())
+            df = ask(instrument_key, start.isoformat(), end.isoformat())
+        except Exception as e:
+            if not top_up:
+                df = ask(instrument_key, start.isoformat(), end.isoformat())
+            elif not frames:
+                raise
+            else:
+                log.warning("older year of %s not answered: %s", instrument_key, e)
+                complete = False
+                break
         if df is not None and not df.empty:
             frames.append(df)
         elif frames:
@@ -58,6 +71,7 @@ def download_ticker_history(broker, instrument_key: str, years: int,
         return None
     out = pd.concat(frames)
     out = out[~out.index.duplicated(keep="last")].sort_index()
+    out.attrs["complete"] = complete
     return out
 
 
@@ -189,8 +203,8 @@ def top_up_history(broker, ticker_to_key: dict[str, str],
             # accumulated. A new or still-short doc gets two windows; an
             # established one keeps the cheap one-window refresh.
             short = (not doc) or (not asked and len(doc.get("candles") or []) < SHORT_DOC_BARS)
-            new = download_ticker_history(broker, key,
-                                          years=2 if short else 1, today=today)
+            new = download_ticker_history(broker, key, years=2 if short else 1,
+                                          today=today, top_up=True)
             if new is None or new.empty:
                 failed += 1
                 failed_names.append(ticker)
@@ -198,6 +212,7 @@ def top_up_history(broker, ticker_to_key: dict[str, str],
             old = records_to_df(doc) if doc else None
             merged = new if old is None else pd.concat([old, new])
             merged = merged[~merged.index.duplicated(keep="last")].sort_index()
+            answered, given = new.attrs.get("complete", True), new.index[-1].strftime("%Y-%m-%d")
             basis = (doc or {}).get("basis")
             if normalize is not None:
                 # row S22: one share basis before the save (the stamp keeps
@@ -213,8 +228,13 @@ def top_up_history(broker, ticker_to_key: dict[str, str],
                     if basis:
                         raise
             rec = df_to_records(ticker, merged, basis=basis)
-            if short or asked:
+            if asked or (short and answered):
                 rec["asked_2y"] = True
+            if "upstox_end" in (doc or {}):
+                # NSE's bars that this answer did not reach stay marked as NSE's
+                given = max(given, str(doc["upstox_end"] or ""))
+                if given < rec["end"]:
+                    rec["upstox_end"] = given
             # row D27: a save the database did not confirm is a failed name
             if save_doc(rec) is False:
                 failed += 1

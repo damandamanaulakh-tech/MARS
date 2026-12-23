@@ -5279,7 +5279,19 @@ def _topup_names(names, held, limit: int = 20) -> str:
     return "; ".join(x for x in (f"HELD: {s(h)}" if h else "", s(rest) if rest else "") if x)
 
 
-def _daily_universe_topup(only=None) -> bool:
+def _merged_topup_report(rep: dict, before) -> dict:
+    """The second try fills in the morning's report, it does not replace it: what
+    the first run did not reach is still not reached (row D27, review)."""
+    old = dict(before or {})
+    if not rep["retry"] or old.get("day") != rep["day"]:
+        return rep
+    old.update(retry=True, at=rep["at"], failed=rep["failed"], no_key=rep["no_key"],
+               refreshed=int(old.get("refreshed") or 0) + rep["refreshed"], fresh=int(old.get("fresh") or 0) + rep["fresh"],
+               second_try={k: rep[k] for k in ("asked", "refreshed", "fresh")})
+    return old
+
+
+def _daily_universe_topup(only=None, second_try_follows: bool = False) -> bool:
     """Merge fresh daily candles into the Mongo store for the scanned
     universe + held names, so the 09:20 scan reads yesterday's close from the
     store instead of the network. Runs at 08:30 and, if that did not
@@ -5337,6 +5349,7 @@ def _daily_universe_topup(only=None) -> bool:
                                    + sorted(study_panel()) + carry + sorted(scope)))
         if only is not None:                    # row D27: the one retry of this morning's failures
             names = [t for t in names if t in set(only)]
+        limit = DAILY_TOPUP_LIMIT_S if only is None else TOPUP_RETRY_LIMIT_S
         keys = to_instrument_keys(names)
         no_key = [t for t in names if t not in keys]
         basis_lines: list = []
@@ -5350,29 +5363,33 @@ def _daily_universe_topup(only=None) -> bool:
             save_doc=_landing_save(landed),
             today=date.today(),
             fresh_within_days=1,
-            time_budget_s=DAILY_TOPUP_LIMIT_S if only is None else TOPUP_RETRY_LIMIT_S,
+            time_budget_s=limit,
             normalize=_history_basis_normalizer("daily_topup", basis_lines),
         )
         _journal_basis_lines(eng.portfolio, basis_lines, landed)
         log.info("[daily-topup] custom universe: %s", summ)
         left = list(summ.get("remaining_tickers") or [])
         failed = list(summ.get("failed_tickers") or [])
-        if only is None:
-            _save_topup_carry(left)
+        _save_topup_carry(left if only is None else list(dict.fromkeys(carry + left)))
+        from trading.corporate_actions import recent_sessions
+        done = recent_sessions(date.today(), 2)
         _save_topup_report({
             "day": date.today().isoformat(), "at": _dt.utcnow().isoformat(), "retry": only is not None,
+            # the last session that was over when this ran: the day its bars go up to
+            "prices_to": next((d for d in done if d < date.today().isoformat()), ""),
             "asked": len(names), "refreshed": summ.get("ok", 0), "fresh": summ.get("skipped_fresh", 0),
-            "failed": (failed + (left if only is not None else []))[:200], "no_key": no_key[:200],
-            "not_reached": len(left), "held_failed": [t for t in failed + no_key + left if t in held_set][:60]})
+            "failed": failed + (left if only is not None else []), "no_key": no_key,
+            "not_reached": len(left) if only is None else 0})
         stopped = summ.get("stopped") == "time_budget" and left
-        if summ.get("failed") or stopped or no_key:
+        if summ.get("failed") or stopped or no_key or only is not None:
             what = "Daily top-up for the custom universe" if only is None else "Daily top-up, second try of the names that failed"
             why = (f"{what}: {summ.get('ok', 0)} "
                    f"refreshed, {summ.get('skipped_fresh', 0)} already fresh, "
                    f"{summ.get('failed', 0)} FAILED of {summ.get('total', 0)}.")
             if failed:
                 why += (f" Not refreshed or not saved: {_topup_names(failed, held_set)}."
-                        + (" They are asked once more before the 09:20 scan." if only is None else ""))
+                        + (" They are asked once more before the 09:20 scan, for at most five minutes."
+                           if second_try_follows else ""))
             if no_key:
                 why += (f" {len(no_key)} name(s) have no Upstox key today (renamed, delisted or moved to another "
                         f"series) and get no price from it: {_topup_names(no_key, held_set)}.")
@@ -5381,7 +5398,7 @@ def _daily_universe_topup(only=None) -> bool:
             if stopped:
                 shown = [str(t).replace(".NS", "") for t in left[:30]]
                 more = len(left) - len(shown)
-                why += (f" STOPPED at the {int(DAILY_TOPUP_LIMIT_S // 60)}-minute "
+                why += (f" STOPPED at the {int(limit // 60)}-minute "
                         f"limit with {len(left)} name(s) not refreshed this "
                         f"morning: {', '.join(shown)}"
                         + (f" and {more} more" if more > 0 else "")
@@ -5428,11 +5445,12 @@ def _topup_carry() -> list:
 
 
 def _save_topup_report(rep: dict) -> None:
-    """What the last top-up did, for the 09:20 retry and the sources page."""
+    """What this morning's top-up did, for the 09:20 retry and the sources page."""
     try:
         from . import db
         if db.is_connected():
-            db.save_settings({TOPUP_REPORT_KEY: rep}, doc_id="data_refresh")
+            before = db.load_settings(doc_id="data_refresh").get(TOPUP_REPORT_KEY) if rep["retry"] else None
+            db.save_settings({TOPUP_REPORT_KEY: _merged_topup_report(rep, before)}, doc_id="data_refresh")
     except Exception:                                          # noqa: BLE001
         log.exception("[daily-topup] could not record the report")
 
@@ -5476,7 +5494,7 @@ def _topup_once_today(where: str) -> None:
                 return
         except Exception:
             log.exception("[%s] daily top-up ledger", where)
-        if _daily_universe_topup():
+        if _daily_universe_topup(second_try_follows=where == "08:30"):
             try:
                 db.save_settings({DAILY_TOPUP_KEY: today},
                                  doc_id="data_refresh")

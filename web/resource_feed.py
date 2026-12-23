@@ -262,7 +262,10 @@ def _daily_price_rows(now: datetime) -> list:
     try:
         from trading.corporate_actions import recent_sessions
         from . import db, nse_bars, scheduler, state
-        led = db.load_settings(doc_id="data_refresh") if db.is_connected() else None
+        try:                                            # a failed read is not "nothing stored yet"
+            led = db.load_settings_strict(doc_id="data_refresh")
+        except Exception:                               # noqa: BLE001
+            led = None
         ist = now + timedelta(hours=5, minutes=30) if now.tzinfo is None else now.astimezone(timezone(timedelta(hours=5, minutes=30)))
         sessions = recent_sessions(ist.date(), 2)
         held = set(state.portfolio().positions)
@@ -284,23 +287,28 @@ def _daily_price_rows(now: datetime) -> list:
         bad.append(f"{rep['not_reached']} name(s) not reached inside the time limit")
     out.append({"key": "daily_prices", "name": "Daily prices of the stocks the app scans and holds",
                 "url": "https://upstox.com/developer/api-documentation/v3/get-historical-candle-data", "kind": "Market data",
-                "status": status, "as_of": rep.get("day") or "", "last_attempt": rep.get("at") or "",
-                "last_success": rep.get("at") if rep and status in ("STORED", "PARTIAL") else "", "error": ". ".join(bad),
+                "status": status, "as_of": rep.get("prices_to") or "", "last_attempt": rep.get("at") or "",
+                "last_success": rep.get("at") if rep.get("refreshed") or rep.get("fresh") else "", "error": ". ".join(bad),
                 "reason": ("The database could not be read just now." if led is None else
                            "No top-up has reported yet." if not rep else
                            f"{rep.get('refreshed', 0)} refreshed, {rep.get('fresh', 0)} already fresh of {rep.get('asked', 0)} asked"
-                           + (" (the second try of the names that had failed)" if rep.get("retry") else "") + "."),
-                "remedy": "Automatic at 08:30; the names that failed are asked once more before the 09:20 scan. "
+                           + (f", {rep['second_try']['refreshed']} of them at the second try" if rep.get("second_try") else "") + "."),
+                "remedy": "Automatic at 08:30; names that failed then are asked once more before the 09:20 scan. "
                           "A holding with no key cannot be priced: check it on Positions."})
     rep = (led or {}).get(nse_bars.REPORT_KEY) or {}
-    late = bool(rep.get("day")) and str(rep["day"]) < sessions[1]
+    # the last session's file is owed once the 21:10 run is over
+    due = sessions[0] if sessions[0] != ist.date().isoformat() or (ist.hour, ist.minute) >= (21, 20) else sessions[1]
+    late = bool(rep.get("day")) and str(rep["day"]) < due
+    bad = [f"{rep['refused']} bar(s) were not confirmed by the database"] if rep.get("refused") else []
+    if rep.get("missing"):
+        bad.append(f"NSE gave no file for {', '.join(rep['missing'])}")
     out.append({"key": "nse_daily_bars", "name": "Daily prices of the other listed stocks (NSE's evening file)",
                 "url": "https://www.nseindia.com/all-reports", "kind": "Market data",
                 "status": ("UNKNOWN" if led is None else "DATA_NEEDED" if not rep.get("day") else "STALE" if late else
                            "PARTIAL" if rep.get("refused") else "STORED"),
                 "as_of": rep.get("day") or "", "last_attempt": rep.get("at") or "",
-                "last_success": rep.get("at") if rep.get("day") else "",
-                "error": f"{rep['refused']} bar(s) were not confirmed by the database" if rep.get("refused") else "",
+                "last_success": rep.get("last_ok") or "",
+                "error": ". ".join(bad),
                 "reason": ("The database could not be read just now." if led is None else
                            "No evening file has been stored yet." if not rep.get("day") else
                            f"{rep.get('added', 0)} bar(s) added at the last run"

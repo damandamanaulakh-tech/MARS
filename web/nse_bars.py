@@ -76,8 +76,12 @@ def _run(where, today, fetch) -> dict:
     listed = {t for t in load_full_universe()} - leave
     rep = {"at": datetime.utcnow().isoformat(), "day": "", "added": 0, "new": 0, "refused": 0,
            "action": set(), "other": set(), "missing": []}
+    shown: set = set()
     for iso in days:
-        want = [t for t, (end, *_) in held.items() if t not in leave and first <= end < iso]
+        # a day whose file is missing is never stepped over: a stock that closed
+        # unchanged would pass the previous-close test with that day left out
+        gap = max(rep["missing"], default="")
+        want = [t for t, (end, *_) in held.items() if t not in leave and max(first, gap) <= end < iso]
         got = fetch(date.fromisoformat(iso))
         if not got:
             rep["missing"].append(iso)
@@ -109,8 +113,13 @@ def _run(where, today, fetch) -> dict:
             held[t] = [iso, bar[4], up]
         for t, bar in new:
             held[t] = [iso, bar[4], ""]
-        rep["day"] = iso
-    rep["behind"] = sum(1 for t, (end, *_) in held.items() if t not in leave and rep["day"] and end < rep["day"])
+        rep["day"], shown = iso, set(rows)
+    # listed stocks that traded on the last day read and still lack it
+    rep["behind"] = sum(1 for t in listed if t in held and held[t][0] < rep["day"] and t[:-3] in shown)
+    rep["last_ok"] = rep["at"] if rep["day"] else ""
+    if not rep["day"]:                                      # NSE answered nothing: what was stored before still stands
+        old = (db.load_settings(doc_id="data_refresh") or {}).get(REPORT_KEY) or {}
+        rep.update({k: old.get(k) or rep[k] for k in ("day", "last_ok", "behind")})
     rep["action"], rep["other"] = sorted(rep["action"]), sorted(rep["other"])
     db.save_settings({REPORT_KEY: {**rep, "action": rep["action"][:60], "other": rep["other"][:60]}},
                      doc_id="data_refresh")

@@ -177,7 +177,7 @@ def test_0920_does_not_start_a_second_25_minutes_after_a_stopped_0830(wired, mon
              "stopped": "time_budget", "remaining_tickers": [f"L{i}.NS" for i in range(11)]})
     calls = []
     real = scheduler._daily_universe_topup
-    monkeypatch.setattr(scheduler, "_daily_universe_topup", lambda: calls.append(1) or real())
+    monkeypatch.setattr(scheduler, "_daily_universe_topup", lambda **k: calls.append(1) or real())
     scheduler._morning_topup_job()                                # 08:30 stops at the limit
     assert st.doc[scheduler.DAILY_TOPUP_KEY] == date.today().isoformat()
     scheduler._topup_once_today("09:20")
@@ -196,7 +196,7 @@ def test_top_up_history_lists_the_names_it_did_not_reach(monkeypatch):
     clock = {"t": 0.0}
     monkeypatch.setattr(time, "monotonic", lambda: clock["t"])
 
-    def fake_download(broker, key, years, today):
+    def fake_download(broker, key, years, today, **kw):
         clock["t"] += 400.0                                       # 400 s a name
         idx = pd.bdate_range(end=pd.Timestamp(today), periods=3)
         return pd.DataFrame({"Open": 1.0, "High": 1.0, "Low": 1.0, "Close": 1.0,

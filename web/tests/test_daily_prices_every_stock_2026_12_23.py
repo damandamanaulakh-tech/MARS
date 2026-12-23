@@ -63,6 +63,7 @@ def world(monkeypatch):
     monkeypatch.setattr(db, "_DB", SimpleNamespace(ohlcv=box.col))
     monkeypatch.setattr(db, "is_connected", lambda: True)
     monkeypatch.setattr(db, "load_settings", lambda doc_id="default": dict(box.settings))
+    monkeypatch.setattr(db, "load_settings_strict", lambda doc_id="default": dict(box.settings))
     monkeypatch.setattr(db, "save_settings", lambda d, doc_id="default": box.settings.update(d) or True)
     monkeypatch.setattr("trading.universes.load_full_universe", lambda *a, **k: ["AAA.NS", "BBB.NS", "CCC.NS", "SCAN.NS"])
     monkeypatch.setattr(tca, "_WINDOW", {})
@@ -133,8 +134,46 @@ def test_a_gap_is_never_bridged(world):
     world.docs["AAA.NS"].update(end="2026-12-18", candles=[["2026-12-18", 90, 90, 90, 90, 1]])     # Monday's file is missing
     world.docs["BBB.NS"].update(end="2026-12-14", candles=[["2026-12-14", 50, 50, 50, 50, 1]])     # over a week behind
     rep = world.run()
-    assert world.docs["AAA.NS"]["end"] == "2026-12-18" and "AAA" in rep["other"]
-    assert world.docs["BBB.NS"]["end"] == "2026-12-14" and rep["behind"] == 2 and rep["missing"] == DAYS[:4]
+    assert world.docs["AAA.NS"]["end"] == "2026-12-18" and rep["missing"] == DAYS[:4]
+    assert world.docs["BBB.NS"]["end"] == "2026-12-14" and rep["behind"] == 2
+    world.files["2026-12-21"] = {"AAA": [95, 101, 95, 100, 9, 91.0]}                               # its previous close is not the stored one
+    assert "AAA" in world.run()["other"] and world.docs["AAA.NS"]["end"] == "2026-12-18"
+
+
+def test_a_stock_more_than_a_week_behind_waits_for_the_pull(world):
+    """Every file is there and the price did not move, but days before them are missing."""
+    world.docs["BBB.NS"] = _doc("BBB.NS", "2026-12-14", 50.0)
+    for day in DAYS:
+        world.files[day] = {"BBB": [50, 51, 49, 50, 9, 50.0]}
+    assert world.run()["added"] == 0 and world.docs["BBB.NS"]["end"] == "2026-12-14"
+
+
+def test_a_missing_day_is_not_stepped_over_when_the_price_did_not_move(world):
+    """Closed at 100 on Friday and again on Monday; Monday's file comes late."""
+    world.docs["AAA.NS"].update(end="2026-12-18", candles=[["2026-12-18", 100, 100, 100, 100, 1]])
+    assert world.run()["added"] == 2 and world.docs["AAA.NS"]["end"] == "2026-12-18"
+    world.files["2026-12-21"] = {"AAA": [100, 104, 97, 100, 9, 100.0]}
+    world.run()
+    assert [c[0] for c in world.docs["AAA.NS"]["candles"]] == ["2026-12-18", "2026-12-21", "2026-12-22"]
+
+
+def test_only_listed_stocks_that_traded_count_as_waiting(world):
+    world.docs["OLD.NS"] = _doc("OLD.NS", "2026-03-02", 9.0)                                       # delisted: no pull will ever fill it
+    world.docs["BBB.NS"], world.docs["CCC.NS"] = _doc("BBB.NS", "2026-03-02", 9.0), _doc("CCC.NS", "2026-03-02", 9.0)
+    del world.files["2026-12-22"]["CCC"]                                                          # did not trade that day
+    world.docs["SCAN.NS"] = _doc("SCAN.NS", "2026-03-02", 9.0)                                     # the morning top-up's, not the weekly pull's
+    world.files["2026-12-22"]["SCAN"] = world.files["2026-12-22"]["BBB"]
+    assert world.run()["behind"] == 1
+
+
+def test_an_evening_without_an_answer_keeps_what_was_stored(world, monkeypatch):
+    world.run()
+    ok = world.settings[nse_bars.REPORT_KEY]["last_ok"]
+    world.files.clear()
+    world.run(date(2026, 12, 23))
+    row = _rows(world, monkeypatch, datetime(2026, 12, 23, 14, 30, tzinfo=timezone.utc))["nse_daily_bars"]
+    assert row["status"] == "STORED" and row["as_of"] == "2026-12-22" and row["last_success"] == ok
+    assert row["last_attempt"] != ok and "NSE gave no file for" in row["error"] and "2026-12-23" in row["error"]
 
 
 def test_no_bar_across_a_split_or_a_move_only_a_split_makes(world):
@@ -215,7 +254,7 @@ def _frame(n, end=TUE):
 def _pull(doc, monkeypatch, frame=None, save=None):
     asked = []
     monkeypatch.setattr("trading.history_store.download_ticker_history",
-                        lambda b, k, years, today: asked.append(years) or (_frame(5) if frame is None else frame))
+                        lambda b, k, years, today, top_up: asked.append(years) or (_frame(5) if frame is None else frame))
     saved = []
     out = top_up_history(None, {"A.NS": "k"}, load_doc=lambda t: doc, save_doc=save or saved.append, today=TUE)
     return out, asked, saved
@@ -229,6 +268,79 @@ def test_a_history_kept_up_by_nses_file_is_still_pulled_from_upstox(monkeypatch)
     assert _pull(_long(), monkeypatch)[1] == []
     out, asked, saved = _pull(_long(upstox_end="2026-12-11"), monkeypatch)
     assert asked == [1] and out["ok"] == 1 and "upstox_end" not in saved[0]          # the pull replaces NSE's bars
+    # Upstox's answer stops before NSE's bars: those stay marked, and are asked for again
+    for mark, want in (("2026-12-11", "2026-12-15"), ("", "2026-12-15"), ("2026-12-17", "2026-12-17")):
+        saved = _pull(_long(upstox_end=mark), monkeypatch, frame=_frame(5, date(2026, 12, 15)))[2]
+        assert saved[0]["end"] == "2026-12-22" and saved[0]["upstox_end"] == want
+        assert _pull({**saved[0], "candles": _long()["candles"]}, monkeypatch)[1] == [1]
+    assert "upstox_end" not in _pull(_long(end="2026-12-01"), monkeypatch, frame=_frame(5, date(2026, 12, 15)))[2][0]
+
+
+def _client(answers):
+    """The real Upstox client over canned replies, newest year first."""
+    import httpx
+    from trading.brokers.upstox import UpstoxClient
+    c = UpstoxClient.__new__(UpstoxClient)
+    c.access_token = None
+    asked = []
+
+    def get(url, headers=None, timeout=0):
+        a = answers[len(asked)] if len(asked) < len(answers) else []
+        asked.append(url)
+        if a == "timeout":
+            raise httpx.ReadTimeout("slow")
+        code = a if isinstance(a, int) else 200
+        rows = [] if isinstance(a, int) else [[f"{d}T00:00:00+05:30", 1, 1, 1, 1, 1, 0] for d in a]
+        return httpx.Response(code, json={"data": {"candles": rows}}, request=httpx.Request("GET", url))
+    return c, asked, get
+
+
+YEAR1, YEAR0 = ["2026-12-22", "2026-12-21"], ["2025-12-18"]
+
+
+@pytest.mark.parametrize("answers,ok,bars,asked_2y", [
+    ([YEAR1, YEAR0], 1, 3, True), ([YEAR1, []], 1, 2, True),                        # answered, or nothing before the listing
+    ([YEAR1, "timeout"], 1, 2, None), ([YEAR1, 429], 1, 2, None),                   # refused: asked for again next time
+    (["timeout", YEAR0], 0, 0, None), ([503, YEAR0], 0, 0, None)])                  # no newest year: a failed name, not an old one
+def test_a_refused_year_is_not_an_empty_one(monkeypatch, answers, ok, bars, asked_2y):
+    c, asked, get = _client(answers)
+    monkeypatch.setattr("trading.brokers.upstox.httpx.get", get)
+    saved = []
+    out = top_up_history(c, {"A.NS": "k"}, load_doc=lambda t: None, save_doc=saved.append, today=TUE)
+    assert out["ok"] == ok and out["failed_tickers"] == ([] if ok else ["A.NS"])
+    assert [d["n"] for d in saved] == ([bars] if ok else []) and (not ok or saved[0].get("asked_2y") == asked_2y)
+    assert len(asked) == (2 if ok else 1)                                           # nothing is repeated on the spot
+
+
+def test_a_full_download_repeats_a_refused_year_and_never_saves_a_hole(monkeypatch):
+    from trading.history_store import download_ticker_history
+    c, asked, get = _client([YEAR1, "timeout", YEAR0, []])
+    monkeypatch.setattr("trading.brokers.upstox.httpx.get", get)
+    assert len(download_ticker_history(c, "k", 5, TUE)) == 3 and len(asked) == 4
+    c, asked, get = _client([YEAR1, "timeout", 503])
+    monkeypatch.setattr("trading.brokers.upstox.httpx.get", get)
+    with pytest.raises(Exception):
+        download_ticker_history(c, "k", 5, TUE)
+    c, asked, get = _client(["timeout"])
+    monkeypatch.setattr("trading.brokers.upstox.httpx.get", get)
+    assert c.get_daily_candles("k", "a", "b") is None                               # every other caller still reads None
+
+
+def test_a_rule_reads_only_the_days_upstox_gave(monkeypatch):
+    from trading import data
+    days = [d.strftime("%Y-%m-%d") for d in pd.bdate_range(end=pd.Timestamp.today().normalize(), periods=6)]
+    doc = lambda **k: {"ticker": "A.NS", "candles": [[d, 1, 1, 1, 1, 1] for d in days], "end": days[-1], **k}      # noqa: E731
+    box = {}
+    monkeypatch.setattr(data, "_HISTORY_STORE", lambda names, rows: {"A.NS": box["doc"]})
+    for k, n in (({}, 6), ({"upstox_end": days[-1]}, 6), ({"upstox_end": days[3]}, 4), ({"upstox_end": ""}, None), ({"upstox_end": "2020-01-01"}, None)):
+        box["doc"] = doc(**k)
+        got = data._from_store(["A.NS"], "2y")
+        assert (len(got["A.NS"]) if got else None) == n, k
+    seen = {}
+    monkeypatch.setattr(db, "_CONNECTED", True)
+    monkeypatch.setattr(db, "_DB", SimpleNamespace(ohlcv=SimpleNamespace(find=lambda q, proj: seen.update(proj) or [])))
+    db.history_docs(["A.NS"], 5)
+    assert seen.get("upstox_end") == 1                                              # the mark reaches that reader
 
 
 def test_a_short_history_is_asked_for_two_years_once_even_when_it_is_recent(monkeypatch):
@@ -260,13 +372,14 @@ def morning(world, monkeypatch):
     monkeypatch.setattr("trading.breadth.study_panel", lambda: [])
     monkeypatch.setattr("trading.data.history_broker", lambda: object())
     monkeypatch.setattr("trading.brokers.upstox_instruments.to_instrument_keys", lambda names: {t: t for t in names if t != "GONE.NS"})
-    box = SimpleNamespace(bad={"HELD.NS", "BAD.NS"}, runs=[], w=world, limit=[])
+    box = SimpleNamespace(bad={"HELD.NS", "BAD.NS"}, left=set(), runs=[], w=world, limit=[])
 
     def pull(broker, keys, **k):
         box.runs.append(list(keys)); box.limit.append(k["time_budget_s"])
-        failed = [t for t in keys if t in box.bad]
-        return {"ok": len(keys) - len(failed), "skipped_fresh": 0, "failed": len(failed), "total": len(keys), "remaining": 0,
-                "stopped": "", "failed_tickers": failed, "remaining_tickers": [], "elapsed_s": 1}
+        left = [t for t in keys if t in box.left]
+        failed = [t for t in keys if t in box.bad and t not in left]
+        return {"ok": len(keys) - len(failed) - len(left), "skipped_fresh": 0, "failed": len(failed), "total": len(keys), "remaining": len(left),
+                "stopped": "time_budget" if left else "", "failed_tickers": failed, "remaining_tickers": left, "elapsed_s": 1}
     monkeypatch.setattr("trading.history_store.top_up_history", pull)
     return box
 
@@ -282,6 +395,46 @@ def test_the_failures_are_named_holdings_first_and_asked_once_more(morning):
     assert "second try" in morning.w.p.decision_journal[-1]["why"]
     scheduler._topup_once_today("09:20")
     assert len(morning.runs) == 2                                                  # once, not at every call
+
+
+def test_the_second_try_adds_to_the_mornings_report(morning, monkeypatch):
+    """What the 08:30 run never reached is still not reached after it."""
+    monkeypatch.setattr(state.cfg(), "custom_universe", ("GOOD.NS", "GONE.NS", "BAD.NS", "LATE.NS"))
+    morning.left = {"LATE.NS"}
+    scheduler._topup_once_today("08:30")
+    morning.bad = set()
+    scheduler._topup_once_today("09:20")
+    rep = morning.w.settings[scheduler.TOPUP_REPORT_KEY]
+    assert (rep["asked"], rep["refreshed"], rep["not_reached"], rep["failed"]) == (5, 3, 1, []) and rep["no_key"] == ["GONE.NS"]
+    rep["day"] = "2026-12-23"
+    row = _rows(morning.w, monkeypatch)["daily_prices"]
+    assert row["status"] == "PARTIAL" and "1 name(s) not reached" in row["error"] and "2 of them at the second try" in row["reason"]
+    assert "2 refreshed" in morning.w.p.decision_journal[-1]["why"]                 # a second try that worked is said too
+
+
+def test_every_failed_stock_is_asked_again_and_the_limit_is_the_real_one(morning, monkeypatch):
+    many = tuple(f"N{i:04d}.NS" for i in range(1000))
+    monkeypatch.setattr(state.cfg(), "custom_universe", many)
+    morning.bad = set(many) | {"HELD.NS"}
+    scheduler._topup_once_today("08:30")
+    assert "and 980 more" in morning.w.p.decision_journal[-1]["why"]
+    morning.bad, morning.left = set(), set(many[950:])
+    scheduler._topup_once_today("09:20")
+    assert len(morning.runs[1]) == 1001
+    why = morning.w.p.decision_journal[-1]["why"]
+    assert "STOPPED at the 5-minute limit with 50 name(s)" in why
+    assert set(morning.w.settings[scheduler.DAILY_TOPUP_CARRY_KEY]) == set(many[950:])                   # tomorrow they go early, as it says
+    rep = morning.w.settings[scheduler.TOPUP_REPORT_KEY]
+    assert len(rep["failed"]) == 50 and rep["not_reached"] == 0                                          # counted once
+    morning.w.settings.pop(scheduler.TOPUP_REPORT_KEY)                                                    # the morning's report was lost
+    scheduler._daily_universe_topup(only=list(many[940:]))
+    rep = morning.w.settings[scheduler.TOPUP_REPORT_KEY]
+    assert len(rep["failed"]) == 50 and rep["not_reached"] == 0
+
+
+def test_no_second_try_is_promised_when_none_follows(morning):
+    scheduler._topup_once_today("09:20")                                             # the app slept through 08:30
+    assert len(morning.runs) == 1 and "asked once more" not in morning.w.p.decision_journal[-1]["why"]
 
 
 def test_a_clean_morning_is_not_tried_again(morning, monkeypatch):
@@ -315,7 +468,12 @@ def test_the_sources_page_says_who_has_no_price(morning, monkeypatch):
     assert _rows(morning.w, monkeypatch)["daily_prices"]["status"] == "FAILED"
     rep.update(refreshed=3, failed=[], no_key=[], not_reached=0)
     assert _rows(morning.w, monkeypatch)["daily_prices"]["status"] == "STORED"
-    monkeypatch.setattr(db, "is_connected", lambda: False)
+    rep["prices_to"] = "2026-12-22"
+    row = _rows(morning.w, monkeypatch)["daily_prices"]
+    assert row["as_of"] == "2026-12-22" and row["last_success"] == rep["at"]         # the day of the prices, not of the run
+    rep["day"] = "2026-12-21"
+    assert _rows(morning.w, monkeypatch)["daily_prices"]["last_success"] == rep["at"]                    # stale, and still when it last worked
+    monkeypatch.setattr(db, "load_settings_strict", lambda doc_id="default": 1 / 0)                      # connected, but the read failed
     assert {r["status"] for r in _rows(morning.w, monkeypatch).values()} == {"UNKNOWN"}
 
 
@@ -323,8 +481,11 @@ def test_the_sources_page_says_how_old_nses_file_is(world, monkeypatch):
     world.run()
     row = _rows(world, monkeypatch)["nse_daily_bars"]
     assert row["status"] == "STORED" and row["as_of"] == "2026-12-22" and "3 bar(s) added" in row["reason"]
-    late = datetime(2026, 12, 24, 5, 0, tzinfo=timezone.utc)
-    assert _rows(world, monkeypatch, late)["nse_daily_bars"]["status"] == "STALE"
+    at = lambda d, h, m=0: _rows(world, monkeypatch, datetime(2026, 12, d, h, m, tzinfo=timezone.utc))["nse_daily_bars"]["status"]      # noqa: E731
+    assert at(24, 5) == "STALE" and at(23, 15) == "STORED" and at(23, 15, 55) == "STALE"                 # owed once the 21:10 run is over
+    world.settings[nse_bars.REPORT_KEY]["day"] = "2026-12-17"                                              # Friday's file never came
+    assert at(19, 5) == at(20, 5) == "STALE"                                                              # the weekend does not hide it
+    world.settings[nse_bars.REPORT_KEY].update(day="2026-12-22", missing=[])
     world.settings[nse_bars.REPORT_KEY]["refused"] = 2
     row = _rows(world, monkeypatch)["nse_daily_bars"]
     assert row["status"] == "PARTIAL" and "2 bar(s) were not confirmed" in row["error"]
