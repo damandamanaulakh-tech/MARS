@@ -21,9 +21,9 @@
     "acceptance": "Reproduce the stated failure on pinned current main, confirm actual caller and prerequisites, implement the specified fix, then demonstrate failing-before/passing-after behavior and unchanged valid behavior. Check every subclaim in compound rows.",
     "workflow": "PARTIAL_RUNTIME_VERIFIED_PERMANENT_RETENTION_PENDING",
     "assignee": "",
-    "fix_commit": "87285df71a7cebe6b62c01636aac0eaef5afcd9b",
-    "test_result": "20 November PR225 merged as 87285df71a7cebe6b62c01636aac0eaef5afcd9b; all 3539 canonical CI tests and six jobs pass, zero test skips. Both original and attribution reproductions match; current deployment, owner HTTP exports, durable saves, same-version restart and code transition verified. Future performance remains pending. CI: https://github.com/damandamanaulakh-tech/MARS/actions/runs/44706052095",
-    "deployment_revision": "87285df71a7cebe6b62c01636aac0eaef5afcd9b",
+    "fix_commit": "fa47f989c88e3a7860badc25a75a651ee93ff66c",
+    "test_result": "20 November PR225 merged as 87285df71a7cebe6b62c01636aac0eaef5afcd9b; all 3539 canonical CI tests and six jobs pass, zero test skips. Both original and attribution reproductions match; current deployment, owner HTTP exports, durable saves, same-version restart and code transition verified. Future performance remains pending. CI: https://github.com/damandamanaulakh-tech/MARS/actions/runs/44706052095. D11 shipped: PR #282 head 4f99ce7, all 12 CI checks passed; live 23 Dec 21:54 IST. The keep-rules wait for the owner.",
+    "deployment_revision": "fa47f989c88e3a7860badc25a75a651ee93ff66c",
     "source_sheet": "Flaws",
     "source_row": 5
   },
@@ -6574,7 +6574,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "web/tests/test_stock_lists_2026_12_23.py (26); mutation check 54 of 54; independent review, 8 points, all fixed. Full suite pending.",
+    "test_result": "web/tests/test_stock_lists_2026_12_23.py (26); mutation check 54 of 54; independent review, 8 points, all fixed. Full local suite 5,721 passed.",
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""

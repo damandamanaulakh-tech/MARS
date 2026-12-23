@@ -50,4 +50,4 @@ are display (trigger T12W_0102, two register rows).
 - Independent review (one reader on this batch, then a skeptic): eight points, each reproduced, all fixed: the shipped list could
   drop recent listings; the restored list hid a re-listed holding's owed history; "no options" was remembered for one run only;
   one failed answer skipped a holding; three wrong reasons; a partial list; a silent lost copy; the purge button's list.
-- Full suite pending.
+- Full local suite 5,721 passed, none failed.

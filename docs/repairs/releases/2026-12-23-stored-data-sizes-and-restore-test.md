@@ -65,3 +65,11 @@ making the test check no journal line; decision records and older books left out
 
 - `web/tests/test_storage_care_2026_12_23.py` (21). Mutation check: 39 of 39 guards caught.
 - Full local suite 5,695 passed, none failed.
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#282 squash-merged 21:52 IST 23 Dec 2026 under the owner's standing go of 23 Dec ("Keep shipping the pending
+approved"). All 12 CI checks passed on 4f99ce7; full local suite 5,695 passed; market closed, both rotations complete, no job running,
+write_error None, pending exports 0. Main = `fa47f989c88e3a7860badc25a75a651ee93ff66c`. Live 21:54 IST: `/healthz` `build_commit` = `fa47f989c88e3a7860badc25a75a651ee93ff66c`,
+book save confirmed 21:54:08 IST by the new process, write_error None, pending exports 0. Still to see: the first sizes read on the live
+database, and the first restore test. The keep-rules wait for the owner's approval; nothing is deleted before that.
