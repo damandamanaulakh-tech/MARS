@@ -304,7 +304,7 @@
 <div class="bg-white border border-line mb-6" data-market-gap="market_gap_marker">
   <div class="px-4 lg:px-6 py-3 border-b border-line flex flex-wrap items-baseline justify-between gap-2">
     <div class="font-bold">Market vs stocks</div>
-    <div class="text-xs {% if market_gap.stale %}text-amber-700{% else %}text-ink-faint{% endif %}">closes to {{ market_gap.asof_label or market_gap.asof }} — the last completed session the scan read{% if market_gap.stale %} — {% if market_gap.age_days is not none %}{{ market_gap.age_days }} days old{% else %}date unreadable{% endif %}, read with care{% endif %} · describes what happened, not a forecast</div>
+    <div class="text-xs {% if market_gap.stale %}text-amber-700{% else %}text-ink-faint{% endif %}">closes to {{ market_gap.asof_label or market_gap.asof }} — the newest day the index and at least half of the stocks have{% if market_gap.stale %} — {% if market_gap.age_days is not none %}{{ market_gap.age_days }} days old{% else %}date unreadable{% endif %}, read with care{% endif %} · describes what happened, not a forecast</div>
   </div>
   <div class="px-4 lg:px-6 py-3 text-sm">
     {% set h = market_gap.headline %}

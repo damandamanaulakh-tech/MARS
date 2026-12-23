@@ -768,9 +768,11 @@ def fetch_gold(client, last_iso: str = "", today: Optional[date] = None) -> list
     """Daily closes of the gold fund after `last_iso` (Upstox's public candles)."""
     today = today or _today_ist()
     frm = date.fromisoformat(last_iso[:10]) + timedelta(days=1) if last_iso else today - timedelta(days=400)
-    if client is None or frm > today:
+    if frm > today:
         return []
-    df = client.get_daily_candles(GOLD_KEY, frm.isoformat(), today.isoformat())
+    if client is None:
+        raise RuntimeError("no Upstox client")
+    df = client.ask_daily_candles(GOLD_KEY, frm.isoformat(), today.isoformat())       # a refusal raises: it is not "nothing new"
     fetched = datetime.now(IST).isoformat(timespec="seconds")
     return [{"series": "gold_etf", "date": d.date().isoformat(), "value": float(c),
              "source": "Upstox daily candle, GOLDBEES", "url": OTHER_SERIES["gold_etf"][1], "fetched": fetched}
@@ -784,10 +786,17 @@ def fetch_cpi(today: Optional[date] = None, timeout: float = 15.0) -> list[dict]
     import httpx
     today = today or _today_ist()
     fetched, out = datetime.now(IST).isoformat(timespec="seconds"), []
-    for year in ([today.year - 1] if today.month <= 3 else []) + [today.year]:
-        r = httpx.get(CPI_URL.format(year=year), timeout=timeout, follow_redirects=True)
-        r.raise_for_status()
-        for x in r.json().get("data") or []:
+    years = ([today.year - 1] if today.month <= 3 else []) + [today.year]
+    fault = None
+    for year in years:                                     # a new year has no figure until mid-February
+        try:
+            r = httpx.get(CPI_URL.format(year=year), timeout=timeout, follow_redirects=True)
+            r.raise_for_status()
+            rows = r.json().get("data") or []
+        except Exception as e:                             # noqa: BLE001
+            fault = e
+            continue
+        for x in rows:
             v = _num(x.get("inflation"))
             if (x.get("state"), x.get("sector"), x.get("division")) != ("All India", "Combined", "CPI (General)") \
                     or x.get("month") not in _MONTHS or v is None:
@@ -795,6 +804,8 @@ def fetch_cpi(today: Optional[date] = None, timeout: float = 15.0) -> list[dict]
             out.append({"series": "india_cpi", "date": f"{int(x['year'])}-{_MONTHS.index(x['month']) + 1:02d}-01", "value": v,
                         "index": _num(x.get("index")), "source": "Ministry of Statistics, CPI (2024 = 100), all India",
                         "url": OTHER_SERIES["india_cpi"][1], "fetched": fetched})
+    if fault and not out:
+        raise fault
     return sorted(out, key=lambda x: x["date"])
 
 

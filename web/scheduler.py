@@ -34,6 +34,12 @@ log = logging.getLogger(__name__)
 _SCHED = None
 
 
+def _job_memory_mask() -> int:
+    """Start, end, error, and a run that came too late and was skipped (row D5)."""
+    from apscheduler.events import EVENT_JOB_MISSED, EVENT_JOB_SUBMITTED
+    return _job_end_mask() | EVENT_JOB_SUBMITTED | EVENT_JOB_MISSED
+
+
 def _job_end_mask() -> int:
     from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED
     return EVENT_JOB_EXECUTED | EVENT_JOB_ERROR
@@ -98,9 +104,8 @@ def start_if_enabled() -> None:
     # this the 512 MiB box ratcheted up job after job (353 MiB held after
     # the 09:20 rotation, 494 after 14:30) and Render killed it at 10:09 IST.
     # Row D5: first in the list, so a job's end is read before its memory is given back.
-    from apscheduler.events import EVENT_JOB_SUBMITTED
     from . import job_memory
-    _SCHED.add_listener(job_memory.listen, _job_end_mask() | EVENT_JOB_SUBMITTED)
+    _SCHED.add_listener(job_memory.listen, _job_memory_mask())
     _SCHED.add_listener(_release_after_job, _job_end_mask())
 
     # XR-071: saving is independent of entry eligibility, market hours and
@@ -453,7 +458,8 @@ def catchup_scan_if_missed(reason: str = "catchup", lock_wait=None) -> bool:
             _CATCHUP_LOCK.release()
 
     try:
-        threading.Thread(target=_catchup_run, daemon=True).start()
+        from . import job_memory                   # row D5: this thread is the work, not the job that starts it
+        threading.Thread(target=job_memory.listed("rotation_catchup", _catchup_run), daemon=True).start()
     except Exception:
         _CATCHUP_LOCK.release()
         raise
@@ -4083,11 +4089,11 @@ def refresh_liquid_universe(where: str = "weekly") -> dict:
         # Row D43: the names the Dashboard's watch list shows ride along too.
         from .market_panels import dashboard_watch_names
         dash = dashboard_watch_names(p, cfg) - held
-        carry = held | ((keep | owner_list | dash) - funds)
+        carry = held | ((keep | owner_list) - funds)
         res = select_liquid_universe(
             db.history_tails(40), target=target,
             blocklist=getattr(cfg, "ticker_blocklist", ()) or (),
-            always_include=sorted(carry),
+            always_include=sorted(carry), also=sorted(dash),
             exclude=funds, listed=(listed := _listed_now()))
         if weekly_step_abandoned():
             return res              # row D10: a late list never replaces a newer one
@@ -4100,7 +4106,7 @@ def refresh_liquid_universe(where: str = "weekly") -> dict:
         # universe with those 83 — the exact "emptied the universe" failure
         # this branch exists to prevent, at 83 instead of 0. "Nothing ranked"
         # = every name in the result got there by rule, none by turnover.
-        ranked_by_store = [t for t in picked if t not in carry]
+        ranked_by_store = [t for t in picked if t not in carry | dash]
         if not ranked_by_store:
             _journal("UNIVERSE_BATCH_FAILED",
                      "Weekly liquidity universe produced NO names — the "
@@ -4166,7 +4172,7 @@ def refresh_liquid_universe(where: str = "weekly") -> dict:
             from trading.paper import UNIVERSE_LEDGER_CAP
             rank_of = {r["ticker"]: (i + 1, r["turnover"])
                        for i, r in enumerate(res.get("ranked") or [])}
-            always_set = carry
+            always_set = carry | dash
             stamp = _dt.utcnow().isoformat()
             rows = []
             for t in added:

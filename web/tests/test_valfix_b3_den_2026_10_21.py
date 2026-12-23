@@ -804,7 +804,7 @@ def test_the_feeds_job_stops_on_its_time_budget_and_names_what_it_skipped(monkey
 
     def slow(series, last_iso="", timeout=30.0):
         calls.append(series)
-        _time.sleep(0.05)                                    # past a 0.01 s budget
+        _time.sleep(0.45)                                    # past the budget, which is wide enough for a busy machine
         return _fixture_fred(series, last_iso)
 
     def nse(timeout=30.0):
@@ -812,12 +812,12 @@ def test_the_feeds_job_stops_on_its_time_budget_and_names_what_it_skipped(monkey
         return json.loads(json.dumps(NSE_PAYLOAD))
     _job(monkeypatch, slow, nse)
     n0 = len(state.portfolio().decision_journal)
-    scheduler._market_feeds_refresh(time_budget_s=0.01)
+    scheduler._market_feeds_refresh(time_budget_s=0.4)
     first, *rest = list(mf.FRED_SERIES.items())
     assert calls == [first[0]] and nse_calls == [1]
     ok = [x["why"] for x in _journal_since(n0) if x["action"] == "MARKET_FEEDS"]
     skipped = ", ".join([f"FRED {fid}" for _s, fid in rest] + ["Gold (GOLDBEES)", "India CPI"])
-    assert len(ok) == 1 and f"STOPPED on the 0.01 s budget: {skipped} skipped — next slot" in ok[0]
+    assert len(ok) == 1 and f"STOPPED on the 0.4 s budget: {skipped} skipped — next slot" in ok[0]
     assert f"FRED {first[1]}; " in ok[0]                       # the one that ran landed
     assert "NSE P/E + P/B" in ok[0]  # domestic data survives slow foreign sources
 
@@ -827,9 +827,9 @@ def test_the_feeds_budget_reads_its_env_and_defaults_to_90_seconds(monkeypatch):
     # after one series
     calls = []
     _job(monkeypatch, lambda series, last_iso="", timeout=30.0: (
-        calls.append(series), __import__("time").sleep(0.05), [])[2],
+        calls.append(series), __import__("time").sleep(0.45), [])[2],
          lambda timeout=30.0: {})
-    monkeypatch.setenv("SB_MARKET_FEEDS_BUDGET_S", "0.01")
+    monkeypatch.setenv("SB_MARKET_FEEDS_BUDGET_S", "0.4")
     scheduler._market_feeds_refresh()
     assert len(calls) == 1
     assert scheduler.MARKET_FEEDS_ASSUMED["budget_s"]["value"] == 90.0

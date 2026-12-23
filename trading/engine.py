@@ -654,11 +654,8 @@ class TradingEngine:
                 "new": regime.regime,
                 "reason": regime.reasoning,
             }
+            entry["said"] = False
             self.portfolio.regime_history.append(entry)
-            if entry["prev"]:                     # row D42: a first reading is not a change
-                self.portfolio.decision_journal.append({
-                    "ts": entry["ts"], "action": "MARKET_STATE_CHANGE", "prev": entry["prev"], "new": entry["new"],
-                    "why": f"{entry['prev'].replace('_', ' ')} -> {entry['new'].replace('_', ' ')}. {entry['reason']}"})
             try:
                 from .alerts import notify_regime_switch
                 notify_regime_switch(
@@ -668,6 +665,8 @@ class TradingEngine:
             except Exception:
                 pass
             self.portfolio.last_regime = regime.regime
+        if regime_trusted and not side_pass:
+            self._say_market_state(regime)
 
         # F2: festival/seasonal context — journaled so the ⚡card and the
         # journal show WHY seasonal names may be moving. Flag only, no alpha.
@@ -5963,6 +5962,23 @@ class TradingEngine:
                 "refused": names[:20], "refused_count": len(names),
                 "why": why,
             })
+
+    def _say_market_state(self, regime) -> None:
+        """Row D42: one journal line (and phone message) for a change of the market
+        state. The stored state can flip and flip back when one feed fails for a pass,
+        so the line compares with the last state that was SAID; the 5-minute pass, which
+        may read half an hour old numbers, says nothing; and a reading without the VIX
+        does not end a panic, the only state the VIX decides."""
+        past = self.portfolio.regime_history
+        said = next((h.get("new") for h in reversed(past) if h.get("said", True)), None)
+        if not past or past[-1].get("new") != regime.regime or said == regime.regime \
+                or (said == "panic" and regime.vix is None):
+            return
+        past[-1]["said"] = True
+        if said:                                  # a first reading is not a change
+            self.portfolio.decision_journal.append({
+                "ts": datetime.utcnow().isoformat(), "action": "MARKET_STATE_CHANGE", "prev": said, "new": regime.regime,
+                "why": f"{said.replace('_', ' ')} -> {regime.regime.replace('_', ' ')}. {regime.reasoning}"})
 
     def _journal_fetch_time_limit(self, cover: dict, side_pass: bool) -> None:
         """Row S30: one SCAN_FETCH_TIME_LIMIT line for a pass whose price

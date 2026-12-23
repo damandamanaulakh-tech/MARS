@@ -503,7 +503,7 @@ def context(ticker: str, target: float, asof: Any,
     rl_in_now = rate_now_pct
     now_src = "typed"
     if rl_in_now is None and r_last is not None:
-        rl_in_now, now_src = r_last[1], f"file {r_last[0].isoformat()}"
+        rl_in_now, now_src = r_last[1], f"reading of {r_last[0].isoformat()}"
     rl = rates_leg(float(target), r_then[1] if r_then else None, rl_in_now,
                    erp_pct, growth_pct, inflation_shift_pp)
     rl["rate_then_date"] = r_then[0].isoformat() if r_then else None
