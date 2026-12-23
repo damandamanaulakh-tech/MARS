@@ -3234,31 +3234,46 @@ def _monthly_constituents_snapshot() -> None:
         return                      # weekly retry; the index job journaled
     month = _date.today().isoformat()[:7]
     try:
-        if db.load_settings(doc_id="data_refresh").get(
-                "constituents_month") == month:
+        ledger = db.load_settings(doc_id="data_refresh") or {}
+        if ledger.get("constituents_month") == month:
             return
         from trading import data_refresh as dr
-        lists = dr.fetch_constituents()
+        # row D7: the lists already stored this month; the month is done only
+        # when every one of them is
+        kept = ledger.get(CONSTITUENTS_SAVED_KEY) or {}
+        have = set(kept.get("lists") or []) if kept.get("month") == month else set()
+        lists = {n: rows for n, rows in dr.fetch_constituents().items() if n not in have}
+        if weekly_step_abandoned():
+            return
+        name = lambda n: n.replace('ind_', '').replace('list', '')     # noqa: E731
+        still = "Still owed this month: " + ", ".join(name(n) for n in dr.CONSTITUENT_LISTS if n not in have)
         if not lists:
             _refresh_journal("DATA_REFRESH_CONSTITUENTS_FAILED",
                              "Monthly constituents snapshot: niftyindices "
-                             "returned nothing usable — will retry next "
-                             "Friday.")
+                             f"returned nothing usable for what is missing. {still} — "
+                             "asked again at the next weekly slot.")
             return
         saved = [n for n, rows in lists.items()
                  if db.save_constituent_snapshot(month, n, rows)]
         if not saved:
             _refresh_journal("DATA_REFRESH_CONSTITUENTS_FAILED",
                              "Monthly constituents snapshot: fetched but "
-                             "Mongo refused the docs.")
+                             f"Mongo refused the docs. {still} — asked again at the next weekly slot.")
             return
-        db.save_settings({"constituents_month": month},
+        if weekly_step_abandoned():
+            return
+        have |= set(saved)
+        owed = [n for n in dr.CONSTITUENT_LISTS if n not in have]
+        db.save_settings({CONSTITUENTS_SAVED_KEY: {"month": month, "lists": sorted(have)},
+                          **({} if owed else {"constituents_month": month})},
                          doc_id="data_refresh")
-        counts = ", ".join(f"{n.replace('ind_', '').replace('list', '')} "
-                           f"{len(lists[n])}" for n in saved)
+        counts = ", ".join(f"{name(n)} {len(lists[n])}" for n in saved)
         _refresh_journal("DATA_REFRESH_CONSTITUENTS",
                          f"Monthly constituents snapshot stored for {month}: "
-                         f"{counts}. The forward PIT record grows.")
+                         f"{counts}."
+                         + (f" STILL OWED this month: {', '.join(name(n) for n in owed)} "
+                            "(not received or not saved) - asked again at the next weekly slot."
+                            if owed else " The forward PIT record grows."))
         log.info("[fri 16:30] constituents snapshot %s: %s", month, saved)
     except Exception as e:
         log.exception("constituents snapshot failed: %s", e)
@@ -3283,6 +3298,8 @@ FUNDAMENTALS_LEFT_KEY = "fundamentals_remaining"   # int; > 0 = block due tomorr
 #: enough that a restart costs at most this many re-fetches, large enough
 #: that the ledger write is not the dominant cost (~50 names ~= 32 s).
 FUNDAMENTALS_BATCH = 50
+#: Row D7: the Nifty lists stored so far this month ({"month", "lists"}).
+CONSTITUENTS_SAVED_KEY = "constituents_saved"
 
 
 def fundamentals_time_budget_s() -> "float | None":
@@ -3294,6 +3311,21 @@ def fundamentals_time_budget_s() -> "float | None":
     except ValueError:
         v = FUNDAMENTALS_BUDGET_S_DEFAULT
     return v if v > 0 else None
+
+
+#: Row D7 review: the count of names still owed when the database refused to
+#: take it (it refuses the count at the same moment as the figures). The end of
+#: the block writes it again with its own stamp, so the block stays due.
+_FUNDAMENTALS_UNSAVED: dict = {}
+
+
+def _save_fundamentals_left(db, left: int, **more) -> bool:
+    ok = db.save_settings({**more, FUNDAMENTALS_LEFT_KEY: int(left)}, doc_id="data_refresh") is not False
+    if ok:
+        _FUNDAMENTALS_UNSAVED.clear()
+    else:
+        _FUNDAMENTALS_UNSAVED["left"] = int(left)
+    return ok
 
 
 def _fundamentals_complete(db, month: str) -> None:
@@ -3373,6 +3405,7 @@ def _monthly_fundamentals_refresh() -> None:
         t0 = _time.monotonic()
         rows_total = n_ok = stored = 0
         attempted, pending = [], []
+        owed, refused = [], 0           # row D7: names whose rows the database did not take
         stopped = None
         while todo:
             if budget:
@@ -3390,19 +3423,42 @@ def _monthly_fundamentals_refresh() -> None:
             attempted += got
             pending += got
             n_ok += res["n_ok"]
+            if weekly_step_abandoned():
+                return                      # row D10: nothing more is written
             if res["rows"]:
                 rows_total += len(res["rows"])
-                stored += db.save_fundamentals_rows(res["rows"])
+                took = db.save_fundamentals_rows(res["rows"])
+                stored += took
+                # a row without a name, field or date is never written, so it is not owed
+                if took < sum(bool(r.get("symbol") and r.get("field") and r.get("as_of"))
+                              for r in res["rows"]):
+                    # Row D7: the database did not take them all and does not
+                    # say which. These names are not done: they are owed, and
+                    # the next run asks again. The rest go on; two refusals in
+                    # a row mean the database, not the rows, and end the run.
+                    # A name the source had nothing for stays in `pending`: it
+                    # was asked, and no row of it was refused.
+                    had = {str(r.get("symbol")) for r in res["rows"]}
+                    owed += [s for s in pending if s in had]
+                    pending = [s for s in pending if s not in had]
+                    refused += 1
+                    _save_fundamentals_left(db, len(todo) + len(owed))
+                    if refused >= 2:
+                        stopped = "store_refused"
+                        break
+                    if res["stopped"]:
+                        stopped = res["stopped"]
+                        break
+                    continue
+                refused = 0
                 # Write progress the moment it exists, before anything else
                 # can end the process. `pending` carries the names attempted
                 # since the last flush, including earlier batches Yahoo
                 # answered nothing for.
                 done |= set(pending)
                 pending = []
-                db.save_settings({FUNDAMENTALS_DONE_KEY: {"month": month,
-                                                          "symbols": sorted(done)},
-                                  FUNDAMENTALS_LEFT_KEY: len(todo)},
-                                 doc_id="data_refresh")
+                _save_fundamentals_left(db, len(todo) + len(owed), **{
+                    FUNDAMENTALS_DONE_KEY: {"month": month, "symbols": sorted(done)}})
             if res["stopped"]:
                 stopped = res["stopped"]
                 break
@@ -3413,7 +3469,7 @@ def _monthly_fundamentals_refresh() -> None:
                 stopped = stopped or "no_progress"
                 todo = list(batch) + todo
                 break
-        left = len(todo)
+        left = len(todo) + len(owed)
         n_ok = min(n_ok, len(attempted))
         res = {"elapsed_s": round(_time.monotonic() - t0, 1), "stopped": stopped}
         rows, n = rows_total, stored
@@ -3431,13 +3487,14 @@ def _monthly_fundamentals_refresh() -> None:
         # The run produced rows, so every name attempted counts as attempted —
         # including any trailing batch Yahoo answered nothing for. Without this
         # flush the month could be stamped complete with a short done list.
+        if weekly_step_abandoned():
+            return
         done |= set(pending)
         pending = []
+        noted = True
         if left:
-            db.save_settings({FUNDAMENTALS_DONE_KEY: {"month": month,
-                                                      "symbols": sorted(done)},
-                              FUNDAMENTALS_LEFT_KEY: left},
-                             doc_id="data_refresh")
+            noted = _save_fundamentals_left(db, left, **{
+                FUNDAMENTALS_DONE_KEY: {"month": month, "symbols": sorted(done)}})
         else:
             _fundamentals_complete(db, month)
         try:
@@ -3453,10 +3510,15 @@ def _monthly_fundamentals_refresh() -> None:
                             f"{rows - n})" if n != rows else "")
                          + f", {n_ok}/{len(attempted)} "
                          f"symbols answered in {res['elapsed_s']}s"
-                         + (f". STOPPED on the {budget_txt} time budget with "
-                            f"{left} name(s) left ({len(done)}/{len(syms)} "
+                         + ((f". The database did not take the rows of {len(owed)} name(s), so they are not "
+                             f"counted as done" if owed else "")
+                            + (f". STOPPED on the {budget_txt} time budget" if stopped == "time_budget"
+                               else ". STOPPED" if todo else "")
+                            + f" with {left} name(s) left ({len(done)}/{len(syms)} "
                             "done this month) — the weekly block runs again "
                             "next trading day and resumes from there."
+                            + ("" if noted else " The database did not take this note either; it is written "
+                               "again when tonight's block ends.")
                             if left else
                             f". Complete: {len(done)}/{len(syms)} names this "
                             "month. /register H/W/X items read the fresh "
@@ -3535,6 +3597,8 @@ def _weekly_nse_archives_refresh() -> None:
 
     docs, absent = [], 0
     for day in dlv_days:
+        if weekly_step_abandoned():
+            break                       # row D10: the days already here are stored below
         doc = dr.fetch_delivery_day(day)
         if doc:
             docs.append(doc)
@@ -3544,12 +3608,16 @@ def _weekly_nse_archives_refresh() -> None:
 
     rows, pwoi_absent = [], 0
     for day in pwoi_days:
+        if weekly_step_abandoned():
+            break
         got = dr.fetch_participant_oi_day(day)
         if got:
             rows.extend(got)
         else:
             pwoi_absent += 1
     saved_pwoi = db.save_pwoi_rows(rows) if rows else 0
+    if weekly_step_abandoned():
+        return              # oldest first, so the next run goes on from the last day stored
 
     left_dlv = len(_archive_days_to_fetch(
         (docs[-1]["date"] if docs else stored_dlv)))
@@ -3732,8 +3800,7 @@ def weekly_block_due(today=None) -> tuple[bool, str]:
     except (TypeError, ValueError):
         fleft = 0
     if fleft > 0:
-        return True, (f"the fundamentals refresh still owes {fleft} name(s) "
-                      f"— it stopped on its time budget, so it resumes today")
+        return True, f"the fundamentals refresh still owes {fleft} name(s), so it resumes today"
     if not last_iso:
         return True, "the weekly data block has no recorded completion yet"
     try:
@@ -3761,9 +3828,12 @@ def _mark_weekly_block_done(remaining: int = 0) -> None:
     from datetime import date as _date
     try:
         from . import db
-        db.save_settings({WEEKLY_BLOCK_KEY: _date.today().isoformat(),
-                          WEEKLY_BLOCK_LEFT_KEY: int(remaining or 0)},
-                         doc_id="data_refresh")
+        owed = ({FUNDAMENTALS_LEFT_KEY: _FUNDAMENTALS_UNSAVED["left"]}
+                if _FUNDAMENTALS_UNSAVED.get("left") else {})     # row D7 review: one write, both land or neither
+        if db.save_settings({WEEKLY_BLOCK_KEY: _date.today().isoformat(),
+                             WEEKLY_BLOCK_LEFT_KEY: int(remaining or 0), **owed},
+                            doc_id="data_refresh") is not False:
+            _FUNDAMENTALS_UNSAVED.clear()
     except Exception:
         log.exception("could not record the weekly block completion")
 
@@ -3877,6 +3947,8 @@ def refresh_liquid_universe(where: str = "weekly") -> dict:
             blocklist=getattr(cfg, "ticker_blocklist", ()) or (),
             always_include=sorted(carry),
             exclude=funds)
+        if weekly_step_abandoned():
+            return res              # row D10: a late list never replaces a newer one
         picked = res["tickers"]
         # THE GUARD MUST READ WHAT THE STORE CONTRIBUTED, not the union.
         # Caught by test_an_empty_result_never_empties_the_universe the day
@@ -4026,8 +4098,9 @@ def refresh_liquid_universe(where: str = "weekly") -> dict:
 #: retrying and hanging again every single evening.
 #:
 #: A Python thread cannot be killed, so a step that overruns is ABANDONED, not
-#: stopped: the block moves on and the orphan finishes late or dies with the
-#: process. Feed writes are idempotent upserts, so a late finish is harmless.
+#: stopped: the block moves on. Row D10 (23 Dec 2026): the orphan reads
+#: weekly_step_abandoned() at its next checkpoint, stops there and records no
+#: completion; one stuck inside a single request ends when that request does.
 #: The caps are therefore generous — they exist to catch a hang, never to cut
 #: short honest work.
 WEEKLY_STEP_TIMEOUT_S = 600.0
@@ -4281,6 +4354,25 @@ def _afternoon_catchup_tick(p, report: dict, now_ist, today: str) -> None:
     threading.Thread(target=_run, daemon=True, name="afternoon-catchup").start()
 
 
+# Row D10: a step that ran past its cap keeps running in its own thread (Python
+# cannot stop it). It carries this flag, reads it at its next checkpoint and
+# stops there; above all it never records a completion the block has moved past.
+_WEEKLY_STEP = threading.local()
+
+
+def weekly_step_abandoned() -> bool:
+    """Was the weekly step running in THIS thread given up on? False anywhere
+    else (a job run by hand, a daily job, a test)."""
+    flag = getattr(_WEEKLY_STEP, "abandoned", None)
+    if flag is None or not flag.is_set():
+        return False
+    if not getattr(_WEEKLY_STEP, "said", False):
+        _WEEKLY_STEP.said = True
+        log.warning("weekly sub-job %s was abandoned: it stops here and records nothing",
+                    getattr(_WEEKLY_STEP, "label", "?"))
+    return True
+
+
 def _run_weekly_step(label: str, fn, journal) -> bool:
     """Run ONE Friday sub-job so its failure cannot take out the others.
 
@@ -4296,13 +4388,17 @@ def _run_weekly_step(label: str, fn, journal) -> bool:
     """
     cap = weekly_step_timeout_s(label)
     outcome: dict = {}
+    abandoned = threading.Event()
 
     def run():
         try:
+            _WEEKLY_STEP.abandoned, _WEEKLY_STEP.label, _WEEKLY_STEP.said = abandoned, label, False
             fn()
             outcome["ok"] = True
         except Exception as e:                  # noqa: BLE001 - isolation
             outcome["error"] = e
+        finally:
+            _WEEKLY_STEP.abandoned = None
 
     try:
         if cap <= 0:
@@ -4313,14 +4409,17 @@ def _run_weekly_step(label: str, fn, journal) -> bool:
             worker.start()
             worker.join(cap)
             if worker.is_alive():
+                abandoned.set()
                 log.warning("weekly sub-job %s did not finish inside %.0fs — "
                             "abandoned so the rest of the block can run",
                             label, cap)
                 journal("DATA_REFRESH_STEP_TIMEOUT",
                         f"Friday data block: {label} did not answer within "
-                        f"{int(cap)}s and was LEFT RUNNING so the other "
+                        f"{int(cap)}s and was given up on so the other "
                         f"weekly feeds and the price pull could go ahead. "
-                        f"Whatever it had already stored is kept. If this "
+                        f"It stops at its next checkpoint; a step without one "
+                        f"finishes late in the background. Neither can mark the "
+                        f"month or this block as done. Whatever it had already stored is kept. If this "
                         f"repeats every week, that feed is the one to fix.")
                 return False
         if "error" in outcome:
@@ -4386,10 +4485,13 @@ def _do_weekly_pull(eng, broker, _journal) -> int:
             today=date.today(),
             time_budget_s=float(os.environ.get("SB_TOPUP_BUDGET_S", "2400")),
             normalize=_history_basis_normalizer("weekly_topup", basis_lines),
+            should_stop=weekly_step_abandoned,
         )
         from . import state as _state
         _journal_basis_lines(_state.portfolio(), basis_lines, landed)
         _left = summ.get("remaining", 0)
+        if weekly_step_abandoned():
+            return _left            # the block has already recorded this pull as unfinished
         _journal("DATA_REFRESH_WEEKLY",
                  f"Weekly OHLCV top-up: {summ['ok']} refreshed, "
                  f"{summ['skipped_fresh']} already fresh, "

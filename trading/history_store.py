@@ -134,7 +134,8 @@ def top_up_history(broker, ticker_to_key: dict[str, str],
                    today: date, fresh_within_days: int = 4,
                    max_fetches: int = 0,
                    time_budget_s: float = 0.0,
-                   normalize: Optional[Callable] = None) -> dict:
+                   normalize: Optional[Callable] = None,
+                   should_stop: Optional[Callable[[], bool]] = None) -> dict:
     """Weekly freshness pass (owner order 2026-07-27: "renewed every week").
 
     For each ticker, download only the RECENT candles (1 paginated year is
@@ -160,6 +161,10 @@ def top_up_history(broker, ticker_to_key: dict[str, str],
         # run always FINISHES: it saves each name as it goes, so the next run
         # skips what is already fresh and carries on from there. Progress
         # becomes incremental instead of all-or-nothing.
+        if should_stop is not None and should_stop():
+            # row D10: the caller has moved on; what is saved stays saved
+            stopped, remaining = "abandoned", len(items) - i
+            break
         if max_fetches and ok + failed >= max_fetches:
             stopped, remaining = "fetch_cap", len(items) - i
             break
