@@ -389,7 +389,22 @@ def sector_panel(limit: int = 16) -> dict:
         return {}
     asof = max((r["asof"] for r in rows), default="")
     return {"rows": rows[:limit], "asof": asof, "n": len(rows),
-            "worst": rows[0], "best": rows[-1]}
+            "worst": rows[0], "best": rows[-1], "fpi": fpi_sector_panel()}
+
+
+def fpi_sector_panel() -> dict:
+    """Row D38: NSDL's newest stored fortnight, most bought first. {} without one."""
+    from trading import fpi_sector
+
+    from . import db
+    doc = (db.load_nse_days(fpi_sector.FEED, 1) or [None])[0]
+    if not doc:
+        return {}
+    a, b = date.fromisoformat(doc["start"]), date.fromisoformat(doc["day"])
+    before = doc.get("before") or {}
+    return {"when": f"{a.day} to {b.day} {b:%b %Y}", "day": doc["day"], "total": doc["total"], "tile": fpi_sector.for_strip(doc),
+            "rows": sorted(({"sector": n, "net": v[0], "held": v[1], "before": before.get(n)} for n, v in doc["sectors"].items()),
+                           key=lambda r: -r["net"])}
 
 
 def coverage_panel() -> dict:

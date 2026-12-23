@@ -162,6 +162,50 @@ def _load_panel(tail: int = _PANEL_TAIL) -> dict[str, pd.DataFrame]:
     return out
 
 
+LIVE_MIN_STOCKS = 100              # fewer stored names is no market to rank a stock in (chosen, not measured)
+LIVE_LATE_DAYS = 10                # a stock whose last bar is older than this beside the others is left out
+LIVE_TTL_S = 1800
+_live: dict = {}
+
+
+def live_prices(names) -> tuple[dict[str, pd.DataFrame], dict]:
+    """Row D35. ({ticker: closes and volumes, the last 420 days}, what they are) for
+    the scan list, from the app's own price store; ({}, why) when it cannot serve.
+    The committed file these screens read before ends on 17 July 2026.
+
+    The day is the newest one at least half of the stocks have: while a refresh
+    runs, a few stocks a day ahead are no market to be ranked in. Asked a hundred
+    names at a time (a stored day takes a hundred times the room of its two numbers).
+    """
+    from .data import history_store
+    from .history_store import records_to_df
+    names = sorted({str(t) for t in names if t})
+    got = dict(_live)
+    if got.get("names") == names and time.monotonic() < got["until"]:
+        return got["frames"], got["info"]
+    reader, frames = history_store(), {}
+    info = {"day": "", "stocks": 0, "asked": len(names), "why": ""}
+    try:
+        for i in range(0, len(names) if reader else 0, 100):
+            for t, doc in (reader(names[i:i + 100], _PANEL_TAIL) or {}).items():
+                df = records_to_df(doc)
+                if df is not None:
+                    df = df[~df.index.duplicated(keep="last")]
+                    frames[t] = pd.DataFrame({"close": df["Close"].astype(float), "volume": df["Volume"].astype(float)},
+                                             index=pd.DatetimeIndex(df.index).normalize())
+    except Exception as e:                                   # noqa: BLE001
+        log.warning("live price panel: %s", e)
+        return {}, {**info, "why": "the price store could not be read"}
+    if len(frames) < LIVE_MIN_STOCKS:
+        return {}, {**info, "why": f"the price store holds {len(frames)} of the {len(names)} stocks asked for"}
+    day = sorted(f.index[-1] for f in frames.values())[len(frames) // 2]
+    frames = {t: f[f.index <= day] for t, f in frames.items()}
+    frames = {t: f for t, f in frames.items() if len(f) and (day - f.index[-1]).days <= LIVE_LATE_DAYS}
+    info.update(day=str(day.date()), stocks=len(frames))
+    _live.update(names=names, frames=frames, info=info, until=time.monotonic() + LIVE_TTL_S)
+    return frames, info
+
+
 def _load_index_close() -> Optional[pd.Series]:
     """Nifty 50 daily close from the committed index file."""
     try:
@@ -646,7 +690,8 @@ class PanelSet:
 
     def __init__(self, tickers: Optional[list[str]] = None,
                  tail: int = _PANEL_TAIL,
-                 sources: tuple[str, ...] = ALL_SOURCES):
+                 sources: tuple[str, ...] = ALL_SOURCES,
+                 prices: Optional[dict[str, pd.DataFrame]] = None):
         # `sources` exists for the danger layer, which needs only the peer
         # panel and the index and runs inside engine.refresh — streaming the
         # 3.5M-row delivery file there would be unacceptable. Everything not
@@ -654,7 +699,7 @@ class PanelSet:
         # than as a quiet zero.
         self.sources_requested = tuple(sources)
         want = set(sources)
-        self.panel = _load_panel(tail) if "panel" in want else {}
+        self.panel = {} if "panel" not in want else _load_panel(tail) if prices is None else prices
         self.smap = _sector_map() if "panel" in want else {}
         self.index_s = _load_index_close() if "index" in want else None
         self.fo = _load_fo_oi() if "fo_oi" in want else {}
@@ -1099,7 +1144,8 @@ PROD_SOURCES: tuple[str, ...] = PanelSet.ALL_SOURCES
 def prepare(tickers: list[str],
             news: Optional[dict[str, dict]] = None,
             chain: Optional[dict] = None,
-            sources: tuple[str, ...] = PanelSet.ALL_SOURCES) -> ExternalData:
+            sources: tuple[str, ...] = PanelSet.ALL_SOURCES,
+            prices: Optional[dict[str, pd.DataFrame]] = None) -> ExternalData:
     """Load every external panel once for this batch of tickers.
 
     Called at the start of a trigger-layer run (scheduler) or for a single
@@ -1112,9 +1158,12 @@ def prepare(tickers: list[str],
     `sources` narrows what is loaded; production callers pass PROD_SOURCES
     (see the note above it). The default stays ALL_SOURCES so research code
     that never named its sources is byte-identical.
+
+    `prices` (row D35) is `live_prices()`: the screens rank a stock in today's
+    market. Without it the committed 191-stock study file is read, as research does.
     """
     tickers = [t for t in dict.fromkeys(tickers) if t]
-    ps = PanelSet(tickers, sources=sources)
+    ps = PanelSet(tickers, sources=sources, prices=prices)
     ed = ExternalData(sources=dict(ps.sources), asof=dict(ps.asof))
     c_rows = (chain or {}).get("rows") or {}
     c_hist = (chain or {}).get("history") or {}

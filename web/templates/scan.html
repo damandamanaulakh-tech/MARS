@@ -211,9 +211,24 @@
         <div class="text-xs text-ink-faint tabular-nums">
           5d {% if s.chg_5d is none %}—{% else %}{{ '%+.1f'|format(s.chg_5d) }}%{% endif %}
         </div>
+        {% if sectors.fpi and s.sector in sectors.fpi.tile %}{% set _f = sectors.fpi.tile[s.sector] %}
+        <div class="text-xs text-ink-faint tabular-nums" data-fpi-tile>Foreign {{ 'bought' if _f >= 0 else 'sold' }} ₹{{ '{:,.0f}'.format(_f|abs) }} Cr</div>{% endif %}
       </div>
       {% endfor %}
     </div>
+    {% if sectors.fpi %}
+    <details class="mt-3 text-sm" data-fpi-sectors>
+      <summary class="cursor-pointer">Foreign money by sector, {{ sectors.fpi.when }}:
+        {{ 'bought' if sectors.fpi.total >= 0 else 'sold' }} ₹{{ '{:,.0f}'.format(sectors.fpi.total|abs) }} Cr of shares in all</summary>
+      <div class="overflow-x-auto"><table class="w-full text-xs mt-2 tabular-nums">
+        <thead><tr class="text-left text-ink-faint"><th class="py-1 pr-3">Sector (NSDL)</th><th class="py-1 pr-3 text-right">These two weeks, ₹ Cr</th><th class="py-1 pr-3 text-right">Two weeks before</th><th class="py-1 text-right">Held at the end</th></tr></thead>
+        <tbody>{% for r in sectors.fpi.rows %}<tr class="border-t border-line/60"><td class="py-1 pr-3">{{ r.sector }}</td>
+          <td class="py-1 pr-3 text-right {{ 'text-red-700' if r.net < 0 else 'text-emerald-700' }}">{{ '{:+,.0f}'.format(r.net) }}</td>
+          <td class="py-1 pr-3 text-right">{% if r.before is none %}—{% else %}{{ '{:+,.0f}'.format(r.before) }}{% endif %}</td>
+          <td class="py-1 text-right">{{ '{:,.0f}'.format(r.held) }}</td></tr>{% endfor %}</tbody></table></div>
+      <p class="text-xs text-ink-faint mt-2">NSDL publishes it every two weeks, some days late; banks are inside Financial Services. Nothing buys or sells on it.</p>
+    </details>
+    {% endif %}
     <p class="text-xs text-ink-faint mt-3">
       Stored daily closes from the public Upstox candle feed. Upstox publishes each day's close late in the
       evening, so the app asks before the scan, after the close and again every hour until 23:40 IST.

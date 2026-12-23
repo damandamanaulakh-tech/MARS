@@ -1296,6 +1296,43 @@ def load_nse_days(feed: str, limit: int, strict: bool = False) -> list:
         return []
 
 
+def save_intraday_day(head: dict, docs: list) -> int:
+    """Row D39: one session's 5-minute bars, a document a stock, then the day's own
+    (the list, what is missing). -1 when the database did not confirm all of it:
+    the day's document goes last, so an unfinished day is asked for again."""
+    if not _CONNECTED or _DB is None:
+        return -1
+    try:
+        from pymongo import ReplaceOne
+        got = _DB.intraday_bars.bulk_write([ReplaceOne({"_id": d["_id"]}, d, upsert=True) for d in docs], ordered=False)
+        if not got.acknowledged or got.matched_count + got.upserted_count != len(docs):
+            return -1
+        key = f"head|{head['day']}"
+        return len(docs) if _DB.intraday_bars.replace_one({"_id": key}, {**head, "_id": key}, upsert=True).acknowledged else -1
+    except Exception as e:
+        log.warning("Mongo save_intraday_day failed: %s", e)
+        return -1
+
+
+def load_intraday_days(limit: int, strict: bool = False) -> list:
+    """The newest `limit` sessions' own documents, newest first."""
+    if not _CONNECTED or _DB is None:
+        if strict:
+            raise RuntimeError("database_unavailable")
+        return []
+    try:
+        return list(_DB.intraday_bars.find({"_id": {"$gte": "head|", "$lt": "head}"}}).sort("_id", -1).limit(int(limit)))
+    except Exception as e:
+        if strict:
+            raise
+        log.warning("Mongo load_intraday_days failed: %s", e)
+        return []
+
+
+def count_intraday_days() -> int:
+    return _DB.intraday_bars.count_documents({"_id": {"$gte": "head|", "$lt": "head}"}}) if _CONNECTED and _DB is not None else 0
+
+
 def update_dii_rows(rows: list) -> int:
     """Merge DII cash legs onto the fii_daily docs (keyed by date) — the
     first LIVE DII source since the NSDL DII archive proved OTP-walled."""
