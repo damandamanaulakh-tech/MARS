@@ -163,6 +163,9 @@ def test_the_size_is_the_one_the_engine_ends_up_with():
     reads = {"A.NS": K.reading(f), "frames": {"A.NS": f}}
     capped = K.picks(e, reads, e.cfg, 5e7, NOW)[0][0]
     assert 150_000 <= capped["value"] < 150_000 + capped["price"]
+    j = frame(100 + 6 * np.sin(np.arange(300)))
+    jumpy = K.picks(e, {"A.NS": K.reading(j), "frames": {"A.NS": j}}, e.cfg, 5e7, NOW)[0][0]
+    assert jumpy["stop"] == e._stop_for({"ticker": "A.NS", "history": j}, jumpy["price"]) < jumpy["price"] * 0.94                         # the wide stop of a jumpy stock, not the plain 5%
     e.portfolio.trades = []
     free = K.picks(e, reads, e.cfg, 5e7, NOW)[0][0]
     assert free["value"] > 1_000_000
@@ -173,7 +176,7 @@ def test_the_size_is_the_one_the_engine_ends_up_with():
     e.portfolio.last_ifr_fire_date = "2026-12-20"
     assert K.limits(e, e.cfg, "nifty200_momentum", 5e7, NOW)[1] == ifr.THROTTLE_MULTIPLIER < 0.95
     assert not [x for x in e.portfolio.decision_journal if "KELLY" in str(x.get("action"))]           # looking writes nothing
-    e.portfolio.trades = lost
+    e.portfolio.trades = lost + [sold(f"W{n}.NS", 100, 95, 0, 3) for n in range(60)]
     assert K.limits(e, e.cfg, "swing", 5e7, NOW)[0] is None                         # the cap is Momentum's alone
 
 
@@ -234,11 +237,18 @@ def test_the_risk_page_card_reads_each_segments_latest_pass():
 # ---------------------------------------------------------------- the pages --
 def test_the_pages_show_it_and_link_to_it(owner, monkeypatch):  # noqa: F811
     from web import db, state
-    p = book([], [held("A.NS", 100, 0, qty=100), held("NONE.NS", 100, 0)])
+    p = book([], [held("A.NS", 80, 0, qty=100), held("NONE.NS", 100, 0), held("U.NS", 100, 0), held("D.NS", 100, 0, qty=100)])
+    p.positions["A.NS"].peak_price, p.positions["U.NS"].stop_price = 105.0, 101.0
+    p.positions["D.NS"].dividends_applied, p.positions["D.NS"].last_mark = [{"key": "k", "ex_date": "2099-01-01"}], {"price": 70.0}
+    p.positions["D.NS"].stop_price = 60.0
+    monkeypatch.setattr(valuation_exit, "ready", lambda: True)
+    monkeypatch.setattr(valuation_exit, "records_for", lambda names: {n: {"sector_index": None} for n in names})
+    monkeypatch.setattr(valuation_exit, "target_from_record", lambda rec, fill, today: (180.0, {"asof": "2026-12-20", "verdict": "attractive", "family": "earnings"}))
+    monkeypatch.setattr(valuation_exit, "share_basis", lambda *a: None)
     p.scan_matrix, p.last_scan_picks = {"mode": "swing", "rows": {}}, [{"ticker": "P.NS", "score": 90.0, "last_close": 100.0}]
     p.rotation_report = {"rotations": [{"passes": {"swing": {"label": "Swing", "ts": "2026-12-23T04:00:00", "skipped": [["below_min_value_150000", 1]], "small": [{"ticker": "Q.NS"}], "picks": 2}}}]}
     f = frame(np.linspace(80, 100, 60), opens=np.linspace(79, 99, 60))
-    docs = {t: {"_id": t, "candles": [[str(d.date()), *map(float, r)] for d, r in zip(f.index, f.to_numpy())]} for t in ("A.NS", "P.NS")}
+    docs = {t: {"_id": t, "candles": [[str(d.date()), *map(float, r)] for d, r in zip(f.index, f.to_numpy())]} for t in ("A.NS", "P.NS", "U.NS", "D.NS")}
     monkeypatch.setattr(db, "history_docs", lambda names, rows=0, strict=False: {n: docs[n] for n in names if n in docs})
     monkeypatch.setattr(state, "portfolio", lambda: p)
     asked = []
@@ -260,6 +270,8 @@ def test_the_pages_show_it_and_link_to_it(owner, monkeypatch):  # noqa: F811
     assert "Q.NS" in card and "refused as too small" in card.lower()
     for mark in ('data-risk-row="A.NS"', 'data-risk-pick="P.NS"', "data-risk-totals", "data-risk-unread", "Must win"):
         assert mark in html, mark
+    assert "1 already under their stop, not counted" in html and "trailing stop</div>" in html and ">valuation</div>" in html
+    assert K.view()["equity"] == pytest.approx(p.cash + 100 * 100 + 100 * 10 + 100 * 10 + 70 * 100)          # the dividend's stock at its last seen price
     assert "data-risk-error" not in html and 'href="/positions/risk"' in owner.get("/positions").text
     K._KEPT.clear()
 
