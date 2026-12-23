@@ -12,16 +12,16 @@
 {% if r.error %}
 <p class="text-sm text-red-700 mt-4" data-risk-error>The figures could not be worked out just now ({{ r.error }}). Open the page again in a minute.</p>
 {% else %}
-<p class="text-xs text-ink-faint mt-1">Worked out {{ r.asof.strftime('%d %b %H:%M') }} IST at each stock's last stored close (a stock bought since then: at your buy price).</p>
+<p class="text-xs text-ink-faint mt-1">Worked out {{ r.asof.strftime('%d %b %H:%M') }} IST at each stock's last stored close (a stock bought since then: at your buy price; one with a split or dividend since then: at the price the app last saw).</p>
 <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mt-4" data-risk-totals>
-  <div class="bg-white border border-line p-4"><div class="text-xs text-ink-soft">If every stop were hit from here</div><div class="font-black text-2xl tabular-nums mt-1">{{ rs(r.total) }}</div><div class="text-xs text-ink-faint">{{ sh(r.total / r.equity) if r.equity > 0 else '—' }} of the book</div></div>
+  <div class="bg-white border border-line p-4"><div class="text-xs text-ink-soft">If every stop were hit from here</div><div class="font-black text-2xl tabular-nums mt-1">{{ rs(r.total) }}</div><div class="text-xs text-ink-faint">{{ sh(r.total / r.equity) if r.equity > 0 else '—' }} of the book{% if r.under %}; {{ r.under }} already under their stop, not counted{% endif %}</div></div>
   <div class="bg-white border border-line p-4"><div class="text-xs text-ink-soft">Holdings that once fell past their stop overnight</div><div class="font-black text-2xl tabular-nums mt-1">{{ r.past }} of {{ r.rows | length }}</div><div class="text-xs text-ink-faint">their worst morning in 2 years was deeper than the stop is now</div></div>
   <div class="bg-white border border-line p-4"><div class="text-xs text-ink-soft">Holdings large for their stock</div><div class="font-black text-2xl tabular-nums mt-1">{{ r.big }} of {{ r.rows | length }}</div><div class="text-xs text-ink-faint">over {{ '%.0f' % (100 * r.limit) }}% of a usual day's trading</div></div>
 </div>
 {% if r.unread %}<p class="text-xs text-amber-800 mt-3" data-risk-unread>No stored prices for {{ r.unread[:8] | join(', ') }}{% if r.unread | length > 8 %} and {{ r.unread | length - 8 }} more{% endif %}.</p>{% endif %}
 
 <section class="bg-white border border-line p-4 lg:p-6 mt-6" id="holdings" data-risk-holdings>
-  <h2 class="font-bold text-lg">Your holdings, largest risk first</h2>
+  <h2 class="font-bold text-lg">Your holdings: any under its stop, then the largest risk first</h2>
   {% if r.rows %}<div class="overflow-x-auto mt-3"><table class="w-full text-sm tabular-nums">
     <thead class="text-[10px] tracking-widest text-ink-faint uppercase border-b border-line"><tr>
       <th class="text-left px-2 py-2">Stock</th><th class="text-right px-2 py-2">Value</th><th class="text-right px-2 py-2" title="Rupees lost from the last stored close down to the stop">At risk</th><th class="text-right px-2 py-2" title="Profit or loss against your buy price if the stop is hit">Result at the stop</th>
@@ -30,26 +30,27 @@
       <td class="text-right px-2 py-2 whitespace-nowrap">{{ rs(x.value) }}</td>
       <td class="text-right px-2 py-2 whitespace-nowrap">{% if x.under %}<span class="text-red-700 font-semibold">under its stop</span>{% else %}{{ rs(x.rupees) }}<div class="text-xs text-ink-faint">{{ sh(x.book, 2) }} of the book</div>{% endif %}</td>
       <td class="text-right px-2 py-2 whitespace-nowrap {% if x.locked >= 0 %}text-emerald-700{% else %}text-red-700{% endif %}">{{ rs(x.locked) }}</td>
-      <td class="text-right px-2 py-2 whitespace-nowrap">{% if x.risk is not none %}{{ sh(x.risk) }} away<div class="text-xs text-ink-faint">{% if x.atrs is not none %}{{ '%.1f' % x.atrs }} daily ranges{% else %}—{% endif %}</div>{% else %}—{% endif %}</td>
+      <td class="text-right px-2 py-2 whitespace-nowrap">{% if x.risk is not none %}{{ sh(x.risk) }} away<div class="text-xs text-ink-faint">{% if x.atrs is not none %}{{ '%.1f' % x.atrs }} daily ranges{% else %}—{% endif %}{% if x.trailing %} · trailing stop{% endif %}</div>{% else %}—{% endif %}</td>
       <td class="text-right px-2 py-2 whitespace-nowrap">{{ win(x) }}</td><td class="text-right px-2 py-2 whitespace-nowrap">{{ gap(x) }}</td><td class="text-right px-2 py-2 whitespace-nowrap">{{ size(x) }}</td></tr>{% endfor %}
     </tbody></table></div>{% else %}<p class="text-sm text-ink-faint mt-2" data-risk-none>Nothing is held.</p>{% endif %}
 </section>
 
 <section class="bg-white border border-line p-4 lg:p-6 mt-6" id="picks" data-risk-picks>
   <h2 class="font-bold text-lg">The last scan's picks ({{ r.segment }})</h2>
-  <p class="text-xs text-ink-soft mt-1 mb-3">{% if r.note %}{{ r.note }}{% else %}Each at the size, stop and target a buy at the stored close would get. Held stocks are left out.{% endif %}</p>
+  <p class="text-xs text-ink-soft mt-1 mb-3">{% if r.note %}{{ r.note }}{% else %}Each at the size, stop and target the app would give a buy at the stored close, if cash and the sector limits allow it. Held stocks are left out.{% if r.vix %} The India VIX size switch is on and is not counted here.{% endif %}{% endif %}</p>
   {% if r.picks %}<div class="overflow-x-auto"><table class="w-full text-sm tabular-nums">
     <thead class="text-[10px] tracking-widest text-ink-faint uppercase border-b border-line"><tr><th class="text-left px-2 py-2">Stock</th><th class="text-right px-2 py-2">Size</th><th class="text-right px-2 py-2">At risk</th><th class="text-right px-2 py-2">Stop is</th><th class="text-right px-2 py-2">Target is</th>
       <th class="text-right px-2 py-2" title="How often such a trade must win to break even after charges, and the reward for one rupee of risk">Must win</th><th class="text-right px-2 py-2" title="Charges and slippage of buying and selling, and how many times the target covers them">Charges</th><th class="text-right px-2 py-2">Worst morning</th><th class="text-right px-2 py-2">Of a day's trading</th></tr></thead><tbody>
     {% for x in r.picks %}<tr class="border-b border-line last:border-0 align-top" data-risk-pick="{{ x.ticker }}"><th scope="row" class="text-left px-2 py-2 font-semibold whitespace-nowrap"><a href="/chart/{{ x.ticker | urlencode }}" class="underline">{{ x.ticker }}</a><div class="font-normal text-xs text-ink-faint">score {{ '%.0f' % x.score if x.score is not none else '—' }}</div></th>
       <td class="text-right px-2 py-2 whitespace-nowrap">{{ rs(x.value) }}</td><td class="text-right px-2 py-2 whitespace-nowrap">{{ rs(x.rupees) }}</td>
-      <td class="text-right px-2 py-2 whitespace-nowrap">{{ sh(x.risk) }}<div class="text-xs text-ink-faint">{% if x.atrs is not none %}{{ '%.1f' % x.atrs }} daily ranges{% else %}—{% endif %}</div></td><td class="text-right px-2 py-2 whitespace-nowrap">{{ sh(x.reward) }}</td>
+      <td class="text-right px-2 py-2 whitespace-nowrap">{{ sh(x.risk) }}<div class="text-xs text-ink-faint">{% if x.atrs is not none %}{{ '%.1f' % x.atrs }} daily ranges{% else %}—{% endif %}</div></td><td class="text-right px-2 py-2 whitespace-nowrap">{{ sh(x.reward) }}{% if x.valued %}<div class="text-xs text-ink-faint">valuation</div>{% endif %}</td>
       <td class="text-right px-2 py-2 whitespace-nowrap">{{ win(x) }}</td><td class="text-right px-2 py-2 whitespace-nowrap">{{ sh(x.cost, 2) }}<div class="text-xs text-ink-faint">{% if x.times is not none %}target {{ '%.0f' % x.times }} times{% else %}—{% endif %}</div></td>
       <td class="text-right px-2 py-2 whitespace-nowrap">{{ gap(x) }}</td><td class="text-right px-2 py-2 whitespace-nowrap">{{ size(x) }}</td></tr>{% endfor %}
     </tbody></table></div>{% elif not r.note %}<p class="text-sm text-ink-faint">No picks to show.</p>{% endif %}
 </section>
 
 <section class="mt-6 text-xs text-ink-soft max-w-3xl"><h2 class="font-bold text-sm text-ink">How it is counted</h2><ul class="list-disc pl-5 mt-2 space-y-1">
+  <li>"Stop is" reads the price the app sells at: the holding's stop, or its trailing stop once that stands higher. A trailing stop tightens further when the score falls; that is not counted.</li>
   <li>"Must win" is the share of trades like this that has to reach the target, the others being stopped, for the whole to come out even. Your real win rates are on the <a href="/trades/report" class="underline">trade report card</a>.</li>
   <li>"Worst morning" is the deepest fall from one day's close to the next opening in the stored prices, 2 years at most. A stop cannot help there: the app sells at the next check, at the price it finds. A move of 30% or more is read as a split and left out.</li>
   <li>Red: a morning deeper than the stop is now, or a size over {{ '%.0f' % (100 * r.limit) }}% of a usual day's trading. Both marks are for display only.</li>

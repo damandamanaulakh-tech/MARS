@@ -7,6 +7,7 @@ reads it."""
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from datetime import datetime, timedelta
@@ -16,7 +17,10 @@ import numpy as np
 from trading import category_budget as cb
 from trading import fees
 from trading import targets as T
+from trading.corporate_actions import applied_after
+from trading.exit_levels import trail_level
 from trading.history_store import records_to_df
+from trading.portfolio_marks import valuation_price
 
 from .trade_report import _num
 
@@ -99,27 +103,77 @@ def read_all(tickers: list) -> dict:
     return out
 
 
-def holdings(portfolio, reads: dict, equity: float, bps: float, today) -> list:
+def stands_at(pos, read: dict) -> tuple:
+    """(price, reading) of a holding: its last stored close, unless that day is before the buy
+    or before a split or dividend the holding has taken since - those closes are on the old
+    basis. Then the price the app last saw for it, and no daily range."""
+    if not read.get("close"):
+        return float(pos.entry_price), read
+    if read["day"] < (pos.entry_date + timedelta(hours=5, minutes=30)).date().isoformat():
+        return float(pos.entry_price), read
+    if applied_after(pos, read["day"]) or any(str(d.get("ex_date") or "")[:10] > read["day"] for d in getattr(pos, "dividends_applied", None) or []):
+        return valuation_price(pos), {**read, "atr": None}
+    return read["close"], read
+
+
+def sells_at(pos, price: float, cfg) -> tuple:
+    """(price, trailing) the app sells this holding at: its stop, or its trailing stop when
+    that stands higher. As trading/exits.check_exit, score fall not counted."""
+    stop = _num(pos.stop_price) or 0.0
+    stop = stop if stop > 0 else float(pos.entry_price) * (1 + float(cfg.stop_loss_pct))
+    trail = trail_level(pos, price, None, cfg, score_available=False) or 0.0
+    return max(stop, trail), trail > stop
+
+
+def holdings(portfolio, reads: dict, equity: float, bps: float, today, rules) -> list:
+    """`rules(pos)` = the exit settings of the segment the holding was bought under."""
     rows = []
     for ticker, pos in list(portfolio.positions.items()):
-        read, bought = reads.get(ticker) or {}, (pos.entry_date + timedelta(hours=5, minutes=30)).date().isoformat()
-        price = read["close"] if read.get("close") and read["day"] >= bought else float(pos.entry_price)
-        mode = getattr(pos, "mode", "") or cb.MOMENTUM
-        row = line(ticker, price, int(pos.qty), _num(pos.stop_price), _num(pos.target_price), read, charges(price, int(pos.qty), mode, ticker, today, bps, both=False), equity)
-        row.update(segment=cb.LABELS.get(cb.category_of(pos), mode), at_buy=price == float(pos.entry_price), locked=int(pos.qty) * ((_num(pos.stop_price) or 0.0) - float(pos.entry_price)))
+        price, read = stands_at(pos, reads.get(ticker) or {})
+        mode, (stop, trailing) = getattr(pos, "mode", "") or cb.MOMENTUM, sells_at(pos, price, rules(pos))
+        row = line(ticker, price, int(pos.qty), stop, _num(pos.target_price), read, charges(price, int(pos.qty), mode, ticker, today, bps, both=False), equity)
+        row.update(segment=cb.LABELS.get(cb.category_of(pos), mode), trailing=trailing, locked=int(pos.qty) * (stop - float(pos.entry_price)))
         rows.append(row)
-    return sorted(rows, key=lambda r: -(r["rupees"] or 0))
+    return sorted(rows, key=lambda r: (not r["under"], -(r["rupees"] or 0)))
 
 
-def picks(portfolio, reads: dict, cfg, equity: float, today, limit: int = 50) -> tuple:
-    """(rows, segment, note). The last pass's picks, each at the size, stop and target a buy
-    at the stored close would get."""
+def limits(engine, cfg, mode: str, equity: float, now) -> tuple:
+    """(cap, share) the engine puts on the size of a scan buy: the measured-Kelly cap in
+    rupees or None, and the crowd-fear / drawdown cut. As engine._plan_entry; reads only."""
+    from trading.ifr import held_throttle_snapshot
+    from trading.measured_kelly import live_clip_pct, measure
+    p, modes, cap = engine.portfolio, tuple(getattr(cfg, "measured_kelly_modes", ()) or ()), None
+    if getattr(cfg, "measured_kelly_enabled", False) and (not modes or mode in modes):
+        mk = measure(p.trades, fraction=float(cfg.kelly_fraction or 0.29), min_trades=int(cfg.measured_kelly_min_trades or 0),
+                     full_confidence=int(cfg.measured_kelly_full_confidence or 300), clip_pct=live_clip_pct(), category=mode if modes else None)
+        cap = engine._measured_kelly_cap_for(mk, cfg, equity)
+    fear = held_throttle_snapshot(now, last_fire_date=p.last_ifr_fire_date, ratio_last_fire_date=p.last_ifr_ratio_fire_date)
+    return cap, min(float(fear.sizing_multiplier), float(getattr(engine.drawdown_gov, "sizing_multiplier", 1.0) or 1.0))
+
+
+def shares(cfg, wanted: float, price: float, cap, share: float) -> int:
+    """Whole shares of one buy: rounded down, up only to reach the smallest trade (risk.can_open)."""
+    from trading.engine import TradingEngine
+    from trading.risk import min_trade_value
+    if wanted <= 0:
+        return 0
+    wanted = min(wanted, cap) if cap is not None else wanted
+    least, qty = min_trade_value(cfg, wanted), int(wanted // price)
+    if qty * price < least:
+        qty = math.ceil(least / price)
+    return TradingEngine._throttled_qty(qty, share, price, float(getattr(cfg, "position_slab_value", 0) or 0))
+
+
+def picks(engine, reads: dict, cfg, equity: float, now, limit: int = 50) -> tuple:
+    """(rows, segment, note). The last pass's picks, each at the size, stop and target the
+    engine gives a buy at the stored close, before the limits of cash and sector."""
     from trading.sizing import position_notional_for
+    portfolio, today = engine.portfolio, (now + timedelta(hours=5, minutes=30)).date()
     mode = (portfolio.scan_matrix or {}).get("mode") or cb.MOMENTUM
     label = cb.LABELS.get(mode, mode)
     if mode == "intraday":
         return [], label, "Intraday's stop and target come from 5-minute prices at the moment of the buy."
-    rows = []
+    rows, (cap, share) = [], limits(engine, cfg, mode, equity, now)
     for pk in (portfolio.last_scan_picks or [])[:limit]:
         t, frame = pk.get("ticker"), reads.get("frames", {}).get(pk.get("ticker"))
         read = reads.get(t) or {}
@@ -127,13 +181,13 @@ def picks(portfolio, reads: dict, cfg, equity: float, today, limit: int = 50) ->
             continue
         price = read["close"]
         size = float(position_notional_for(cfg, equity, score=pk.get("score"), close=frame["Close"].dropna() if frame is not None else None)[0] or 0.0)
-        if size <= 0:
+        qty = shares(cfg, size, price, cap, share)
+        if qty < 1:
             continue
-        qty = max(1, int(-(-size // price)))
-        stop, _ = T.stop_pct_for(mode, price, frame, float(cfg.stop_loss_pct), enabled=bool(getattr(cfg, "atr_stop_enabled", True)))
-        aim, _ = T.target_pct_for(mode, price, frame, float(cfg.take_profit_pct))
-        row = line(t, price, qty, price * (1 + stop), price * (1 + aim), read, charges(price, qty, mode, t, today, cfg.slippage_bps, both=True), equity)
-        rows.append({**row, "score": pk.get("score")})
+        buy = {"ticker": t, "history": frame}               # a copy of its own: the engine notes its reasons on it
+        stop, target = engine._stop_for(buy, price, cfg=cfg), engine._target_for(buy, price, cfg=cfg, now=now)
+        row = line(t, price, qty, stop, target, read, charges(price, qty, mode, t, today, cfg.slippage_bps, both=True), equity)
+        rows.append({**row, "score": pk.get("score"), "valued": (buy.get("target_diag") or {}).get("source") == "valuation"})
     return rows, label, ""
 
 
@@ -143,22 +197,24 @@ _LOCK, _KEPT = threading.Lock(), {}
 def view() -> dict:
     """Both tables, kept for half an hour or until the book or the picks change."""
     from . import db, state
-    p, cfg = state.portfolio(), state.cfg()
-    names = [pk.get("ticker") for pk in (p.last_scan_picks or [])[:50] if pk.get("ticker")]
-    sig = (tuple(sorted((t, x.qty, x.stop_price, x.target_price) for t, x in p.positions.items())), tuple(names), str(p.last_scan))
+    engine = state.engine()
+    p, cfg = engine.portfolio, engine.cfg
+    names, held = [pk.get("ticker") for pk in (p.last_scan_picks or [])[:50] if pk.get("ticker")], dict(p.positions)
+    sig = (tuple(sorted((t, x.qty, x.stop_price or 0, x.target_price or 0, len(getattr(x, "dividends_applied", None) or [])) for t, x in held.items())), tuple(names), str(p.last_scan))
     with _LOCK:
         if _KEPT.get("sig") == sig and time.monotonic() - _KEPT["t"] < KEEP_S:
             return _KEPT["r"]
         try:
-            today = (datetime.utcnow() + timedelta(hours=5, minutes=30)).date()
-            reads = read_all(sorted(p.positions))
+            now = datetime.utcnow()
+            today = (now + timedelta(hours=5, minutes=30)).date()
+            reads = read_all(sorted(held))
             frames = {t: records_to_df(d) for t, d in db.history_docs(names, rows=ROWS, strict=db.mongo_expected()).items()}
             reads.update({t: reading(f) for t, f in frames.items()}, frames=frames)
             mode = (p.scan_matrix or {}).get("mode") or cb.MOMENTUM
-            equity = float(p.cash) + sum(x.qty * ((reads.get(t) or {}).get("close") or x.entry_price) for t, x in p.positions.items())
-            rows = holdings(p, reads, equity, cfg.slippage_bps, today)
-            found, label, note = picks(p, reads, state.engine().mode_cfg(mode), equity, today)
-            r = {"rows": rows, "picks": found, "segment": label, "note": note, "equity": equity, "asof": datetime.utcnow() + timedelta(hours=5, minutes=30),
+            equity = float(p.cash) + sum(x.qty * stands_at(x, reads.get(t) or {})[0] for t, x in held.items())
+            rows = holdings(p, reads, equity, cfg.slippage_bps, today, lambda pos: engine._exit_cfg(pos, cfg))
+            found, label, note = picks(engine, reads, engine.mode_cfg(mode), equity, now)
+            r = {"rows": rows, "picks": found, "segment": label, "note": note, "equity": equity, "asof": now + timedelta(hours=5, minutes=30), "under": sum(x["under"] for x in rows), "vix": bool(getattr(cfg, "vix_sizing_enabled", False)),
                  "total": sum(x["rupees"] or 0 for x in rows), "gap_total": sum(x["gap_rupees"] or 0 for x in rows), "unread": [x["ticker"] for x in rows if not x["day"]],
                  "past": sum(x["gap_past_stop"] for x in rows), "big": sum((x["of_day"] or 0) > BIG for x in rows), "limit": BIG}
         except Exception as e:                                  # noqa: BLE001
