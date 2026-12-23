@@ -1142,7 +1142,7 @@
     "workflow": "PARTIAL_DEPLOYED_HEALTH_VERIFIED_RUNTIME_PENDING",
     "assignee": "Codex",
     "fix_commit": "98a4bfa39462d8a90256c8307e3e5d9579ecaf61",
-    "test_result": "D7+D10, 23 Dec 2026: web/tests/test_monthly_jobs_owed_2026_12_23.py (14); mutation check 22 of 22. Full suite pending. Earlier: 2852 local and CI tests passed, zero skipped. PR194 matching Render revision live and health verified. Four startup feeds persisted 125 items; NSE/SEBI source-date format follow-up under validation. No production trade induced.",
+    "test_result": "D7+D10, 23 Dec 2026: web/tests/test_monthly_jobs_owed_2026_12_23.py (20); mutation check 31 of 31; independent review: 7 points, all fixed. Full suite pending. Earlier: 2852 local and CI tests passed, zero skipped. PR194 matching Render revision live and health verified. Four startup feeds persisted 125 items; NSE/SEBI source-date format follow-up under validation. No production trade induced.",
     "deployment_revision": "1a6a96893f34a87887aabd48ad5232d89fed97f3",
     "source_sheet": "Flaws",
     "source_row": 45
@@ -1842,7 +1842,7 @@
     "workflow": "PARTIAL_MERGED_RUNTIME_PENDING",
     "assignee": "",
     "fix_commit": "e6634c8a80a64e620c93cb5e0f0adfdf4749613d",
-    "test_result": "D7+D10, 23 Dec 2026: web/tests/test_monthly_jobs_owed_2026_12_23.py (14); mutation check 22 of 22. Full suite pending. Earlier: The time-cap half is the OPS-03 repair and its tests (e6634c8, PR #234). The rebuild reorder is not built.",
+    "test_result": "D7+D10, 23 Dec 2026: web/tests/test_monthly_jobs_owed_2026_12_23.py (20); mutation check 31 of 31; independent review: 7 points, all fixed. Full suite pending. Earlier: The time-cap half is the OPS-03 repair and its tests (e6634c8, PR #234). The rebuild reorder is not built.",
     "deployment_revision": "",
     "source_sheet": "Flaws",
     "source_row": 70

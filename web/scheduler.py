@@ -3245,18 +3245,20 @@ def _monthly_constituents_snapshot() -> None:
         lists = {n: rows for n, rows in dr.fetch_constituents().items() if n not in have}
         if weekly_step_abandoned():
             return
+        name = lambda n: n.replace('ind_', '').replace('list', '')     # noqa: E731
+        still = "Still owed this month: " + ", ".join(name(n) for n in dr.CONSTITUENT_LISTS if n not in have)
         if not lists:
             _refresh_journal("DATA_REFRESH_CONSTITUENTS_FAILED",
                              "Monthly constituents snapshot: niftyindices "
-                             "returned nothing usable — will retry next "
-                             "Friday.")
+                             f"returned nothing usable for what is missing. {still} — "
+                             "asked again at the next weekly slot.")
             return
         saved = [n for n, rows in lists.items()
                  if db.save_constituent_snapshot(month, n, rows)]
         if not saved:
             _refresh_journal("DATA_REFRESH_CONSTITUENTS_FAILED",
                              "Monthly constituents snapshot: fetched but "
-                             "Mongo refused the docs.")
+                             f"Mongo refused the docs. {still} — asked again at the next weekly slot.")
             return
         if weekly_step_abandoned():
             return
@@ -3265,7 +3267,6 @@ def _monthly_constituents_snapshot() -> None:
         db.save_settings({CONSTITUENTS_SAVED_KEY: {"month": month, "lists": sorted(have)},
                           **({} if owed else {"constituents_month": month})},
                          doc_id="data_refresh")
-        name = lambda n: n.replace('ind_', '').replace('list', '')     # noqa: E731
         counts = ", ".join(f"{name(n)} {len(lists[n])}" for n in saved)
         _refresh_journal("DATA_REFRESH_CONSTITUENTS",
                          f"Monthly constituents snapshot stored for {month}: "
@@ -3310,6 +3311,21 @@ def fundamentals_time_budget_s() -> "float | None":
     except ValueError:
         v = FUNDAMENTALS_BUDGET_S_DEFAULT
     return v if v > 0 else None
+
+
+#: Row D7 review: the count of names still owed when the database refused to
+#: take it (it refuses the count at the same moment as the figures). The end of
+#: the block writes it again with its own stamp, so the block stays due.
+_FUNDAMENTALS_UNSAVED: dict = {}
+
+
+def _save_fundamentals_left(db, left: int, **more) -> bool:
+    ok = db.save_settings({**more, FUNDAMENTALS_LEFT_KEY: int(left)}, doc_id="data_refresh") is not False
+    if ok:
+        _FUNDAMENTALS_UNSAVED.clear()
+    else:
+        _FUNDAMENTALS_UNSAVED["left"] = int(left)
+    return ok
 
 
 def _fundamentals_complete(db, month: str) -> None:
@@ -3420,10 +3436,13 @@ def _monthly_fundamentals_refresh() -> None:
                     # say which. These names are not done: they are owed, and
                     # the next run asks again. The rest go on; two refusals in
                     # a row mean the database, not the rows, and end the run.
-                    owed += pending
-                    pending = []
+                    # A name the source had nothing for stays in `pending`: it
+                    # was asked, and no row of it was refused.
+                    had = {str(r.get("symbol")) for r in res["rows"]}
+                    owed += [s for s in pending if s in had]
+                    pending = [s for s in pending if s not in had]
                     refused += 1
-                    db.save_settings({FUNDAMENTALS_LEFT_KEY: len(todo) + len(owed)}, doc_id="data_refresh")
+                    _save_fundamentals_left(db, len(todo) + len(owed))
                     if refused >= 2:
                         stopped = "store_refused"
                         break
@@ -3438,10 +3457,8 @@ def _monthly_fundamentals_refresh() -> None:
                 # answered nothing for.
                 done |= set(pending)
                 pending = []
-                db.save_settings({FUNDAMENTALS_DONE_KEY: {"month": month,
-                                                          "symbols": sorted(done)},
-                                  FUNDAMENTALS_LEFT_KEY: len(todo) + len(owed)},
-                                 doc_id="data_refresh")
+                _save_fundamentals_left(db, len(todo) + len(owed), **{
+                    FUNDAMENTALS_DONE_KEY: {"month": month, "symbols": sorted(done)}})
             if res["stopped"]:
                 stopped = res["stopped"]
                 break
@@ -3474,11 +3491,10 @@ def _monthly_fundamentals_refresh() -> None:
             return
         done |= set(pending)
         pending = []
+        noted = True
         if left:
-            db.save_settings({FUNDAMENTALS_DONE_KEY: {"month": month,
-                                                      "symbols": sorted(done)},
-                              FUNDAMENTALS_LEFT_KEY: left},
-                             doc_id="data_refresh")
+            noted = _save_fundamentals_left(db, left, **{
+                FUNDAMENTALS_DONE_KEY: {"month": month, "symbols": sorted(done)}})
         else:
             _fundamentals_complete(db, month)
         try:
@@ -3501,6 +3517,8 @@ def _monthly_fundamentals_refresh() -> None:
                             + f" with {left} name(s) left ({len(done)}/{len(syms)} "
                             "done this month) — the weekly block runs again "
                             "next trading day and resumes from there."
+                            + ("" if noted else " The database did not take this note either; it is written "
+                               "again when tonight's block ends.")
                             if left else
                             f". Complete: {len(done)}/{len(syms)} names this "
                             "month. /register H/W/X items read the fresh "
@@ -3580,7 +3598,7 @@ def _weekly_nse_archives_refresh() -> None:
     docs, absent = [], 0
     for day in dlv_days:
         if weekly_step_abandoned():
-            return
+            break                       # row D10: the days already here are stored below
         doc = dr.fetch_delivery_day(day)
         if doc:
             docs.append(doc)
@@ -3591,13 +3609,15 @@ def _weekly_nse_archives_refresh() -> None:
     rows, pwoi_absent = [], 0
     for day in pwoi_days:
         if weekly_step_abandoned():
-            return
+            break
         got = dr.fetch_participant_oi_day(day)
         if got:
             rows.extend(got)
         else:
             pwoi_absent += 1
     saved_pwoi = db.save_pwoi_rows(rows) if rows else 0
+    if weekly_step_abandoned():
+        return              # oldest first, so the next run goes on from the last day stored
 
     left_dlv = len(_archive_days_to_fetch(
         (docs[-1]["date"] if docs else stored_dlv)))
@@ -3780,8 +3800,7 @@ def weekly_block_due(today=None) -> tuple[bool, str]:
     except (TypeError, ValueError):
         fleft = 0
     if fleft > 0:
-        return True, (f"the fundamentals refresh still owes {fleft} name(s) "
-                      f"— it stopped on its time budget, so it resumes today")
+        return True, f"the fundamentals refresh still owes {fleft} name(s), so it resumes today"
     if not last_iso:
         return True, "the weekly data block has no recorded completion yet"
     try:
@@ -3809,9 +3828,12 @@ def _mark_weekly_block_done(remaining: int = 0) -> None:
     from datetime import date as _date
     try:
         from . import db
-        db.save_settings({WEEKLY_BLOCK_KEY: _date.today().isoformat(),
-                          WEEKLY_BLOCK_LEFT_KEY: int(remaining or 0)},
-                         doc_id="data_refresh")
+        owed = ({FUNDAMENTALS_LEFT_KEY: _FUNDAMENTALS_UNSAVED["left"]}
+                if _FUNDAMENTALS_UNSAVED.get("left") else {})     # row D7 review: one write, both land or neither
+        if db.save_settings({WEEKLY_BLOCK_KEY: _date.today().isoformat(),
+                             WEEKLY_BLOCK_LEFT_KEY: int(remaining or 0), **owed},
+                            doc_id="data_refresh") is not False:
+            _FUNDAMENTALS_UNSAVED.clear()
     except Exception:
         log.exception("could not record the weekly block completion")
 
@@ -3925,6 +3947,8 @@ def refresh_liquid_universe(where: str = "weekly") -> dict:
             blocklist=getattr(cfg, "ticker_blocklist", ()) or (),
             always_include=sorted(carry),
             exclude=funds)
+        if weekly_step_abandoned():
+            return res              # row D10: a late list never replaces a newer one
         picked = res["tickers"]
         # THE GUARD MUST READ WHAT THE STORE CONTRIBUTED, not the union.
         # Caught by test_an_empty_result_never_empties_the_universe the day
@@ -3942,8 +3966,6 @@ def refresh_liquid_universe(where: str = "weekly") -> dict:
                      "universe. Store sample was "
                      f"{res.get('sample', 0)} names.")
             return res
-        if weekly_step_abandoned():
-            return res              # row D10: a late list never replaces a newer one
         before = list(getattr(cfg, "custom_universe", ()) or ())
         picked_set = set(picked)
         # Row S44 review 3: in use + stored + mark is one step (state.UNIVERSE_LOCK,
@@ -4395,8 +4417,9 @@ def _run_weekly_step(label: str, fn, journal) -> bool:
                         f"Friday data block: {label} did not answer within "
                         f"{int(cap)}s and was given up on so the other "
                         f"weekly feeds and the price pull could go ahead. "
-                        f"It stops at its next checkpoint and records nothing "
-                        f"more. Whatever it had already stored is kept. If this "
+                        f"It stops at its next checkpoint; a step without one "
+                        f"finishes late in the background. Neither can mark the "
+                        f"month or this block as done. Whatever it had already stored is kept. If this "
                         f"repeats every week, that feed is the one to fix.")
                 return False
         if "error" in outcome:

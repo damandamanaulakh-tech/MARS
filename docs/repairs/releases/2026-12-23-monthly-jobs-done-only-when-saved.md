@@ -21,13 +21,14 @@ a journal line saying the price pull was complete when the block had just record
 - **Member lists:** the month is stamped only when all three are stored. The ones already stored are remembered and not
   fetched into the store again; the journal names what is still owed, and the next weekly slot asks again.
 - **Company figures:** when the database does not confirm every row of a batch, those names are owed and the evening block
-  comes back the next trading day for them. One refused batch does not hold up the others; two in a row mean the
+  comes back the next trading day for them. When the database refuses that note too, the end of the block writes it again
+  together with its own stamp. One refused batch does not hold up the others; two in a row mean the
   database itself, and the run ends. A row that can never be stored (no name, field or date) is not counted as
   refused. As before, and by the owner's note on this row, a stock the source answers nothing for still counts as asked.
 - **A step past its limit** learns that it was given up on and stops at its next checkpoint: between two batches of
-  company figures, before the member lists are saved, between two days of the NSE archive, between two stocks of the price
-  pull, and before the buy list is replaced. It records no completion after that. What it had stored stays stored. The
-  journal line `DATA_REFRESH_STEP_TIMEOUT` says this instead of "left running".
+  company figures, before the member lists are saved, between two days of the NSE archive (the days already fetched are
+  stored, so a slow archive still moves on), between two stocks of the price pull, and before the buy list is
+  replaced. It records no completion after that. The journal line `DATA_REFRESH_STEP_TIMEOUT` says so.
 
 ## Money impact
 
@@ -36,13 +37,21 @@ None on buys, exits or sizes. The buy list can no longer be replaced by a rebuil
 ## Known limits
 
 - A step stuck inside one single request stops only when that request ends; it then records nothing.
-- The steps that make one short request each (index tail, sector indices, FII tide, SEBI orders) have no checkpoint of their
-  own: their writes are repeatable and mark nothing as done.
+- Steps without a checkpoint finish late in the background: the ones that make one short request each (index tail, sector
+  indices, FII tide, SEBI orders) and the three recomputes after the price pull (breadth, register, valuation). Their
+  writes are repeatable, are read from the stored prices of that evening, and mark neither the month nor the block as done.
 - The morning price top-up, the last part of XR-069, is row D27.
+
+## Independent review, 23 Dec
+
+One reviewer: seven points, all reproduced, all fixed. The two that mattered: when the database was down, the note that names
+were owed was refused with them, so the block did not come back although the journal said it would; and an archive
+catch-up given up on threw away the days it had fetched. The others were wording that was untrue in rare cases and names
+counted as refused although nothing had come for them.
 
 ## Tests
 
-- `web/tests/test_monthly_jobs_owed_2026_12_23.py` (14): each missing part, the resume, last month's record, one and two refused
+- `web/tests/test_monthly_jobs_owed_2026_12_23.py` (20): each missing part, the resume, last month's record, one and two refused
   batches, a row that is never written; every checkpoint with a step that is really given up on.
 - `web/tests/test_weekly_step_timeout_2026_11_27.py`: the journal wording follows the new behaviour.
-- Mutation check: 22 of 22 guards caught.
+- Mutation check: 31 of 31 guards caught.

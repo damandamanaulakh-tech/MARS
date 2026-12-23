@@ -201,14 +201,17 @@ def test_an_abandoned_universe_rebuild_never_replaces_the_list(ledger, monkeypat
 
 
 def test_an_abandoned_archive_run_stops_between_days(ledger, monkeypatch):
-    go, asked = threading.Event(), []
+    go, asked, stored = threading.Event(), [], []
     monkeypatch.setattr(db, "latest_delivery_day", lambda: None); monkeypatch.setattr(db, "latest_pwoi_day", lambda: None)
     monkeypatch.setattr(scheduler, "_archive_days_to_fetch", lambda last, today=None, cap=0: ["a", "b", "c"])
-    monkeypatch.setattr(dr, "fetch_delivery_day", lambda day: asked.append(day) or go.wait(5) and None)
+    monkeypatch.setattr(dr, "fetch_delivery_day", lambda day: asked.append(day) or go.wait(5) and {"date": day, "rows": {"A": [1, 1]}})
     monkeypatch.setattr(dr, "fetch_participant_oi_day", lambda day: asked.append(day))
+    monkeypatch.setattr(db, "save_delivery_days", lambda docs: stored.extend(d["date"] for d in docs) or len(docs))
+    p = state.portfolio(); n0 = len(p.decision_journal)
     _ok, _said, worker = _abandon(scheduler._weekly_nse_archives_refresh)
     go.set(); worker.join(5)
-    assert asked == ["a"]
+    assert asked == ["a"] and stored == ["a"]                       # a slow archive still moves on, a day at a time
+    assert not [x for x in p.decision_journal[n0:] if x["action"] == "DATA_REFRESH_ARCHIVES"]
 
 
 def test_the_price_pull_stops_at_the_next_stock_and_keeps_what_it_saved(monkeypatch):
@@ -232,3 +235,59 @@ def test_an_abandoned_pull_does_not_say_it_is_complete(ledger, monkeypatch):
     _ok, _s, worker = _abandon(lambda: scheduler._do_weekly_pull(state.engine(), None, lambda a, w: said.append(a)))
     go.set(); worker.join(5)
     assert said == []
+
+
+# ---- review of 23 Dec
+
+def test_an_outage_that_refuses_the_note_too_still_brings_the_block_back(ledger, figures, monkeypatch):
+    """The database refuses the figures and, at the same moment, the count of
+    the names still owed; it is back when the block ends."""
+    real, down = db.save_settings, {"on": True}
+    monkeypatch.setattr(db, "save_settings", lambda d, doc_id="default": False if down["on"] else (real(d, doc_id=doc_id), True)[1])
+    monkeypatch.setattr(scheduler, "_FUNDAMENTALS_UNSAVED", {})
+    figures["take"] = lambda rows: 0
+    p = state.portfolio(); n0 = len(p.decision_journal)
+    scheduler._monthly_fundamentals_refresh()
+    assert "did not take this note either" in p.decision_journal[n0:][-1]["why"] and "fundamentals_remaining" not in ledger
+    down["on"] = False
+    scheduler._mark_weekly_block_done(0)
+    assert ledger["fundamentals_remaining"] == len(_expected_symbols()) and not scheduler._FUNDAMENTALS_UNSAVED
+    due, why = scheduler.weekly_block_due(date.today())
+    assert due is True and "still owes" in why and "time budget" not in why
+
+
+def test_an_old_unsaved_count_never_overwrites_a_newer_one(ledger, monkeypatch):
+    monkeypatch.setattr(scheduler, "_FUNDAMENTALS_UNSAVED", {"left": 9})
+    assert scheduler._save_fundamentals_left(db, 0)
+    scheduler._mark_weekly_block_done(0)
+    assert ledger["fundamentals_remaining"] == 0
+
+
+def test_a_name_the_source_had_nothing_for_is_not_owed(ledger, figures, monkeypatch):
+    names = _expected_symbols()
+    silent = set(names[:20])
+    monkeypatch.setattr(dr, "fetch_fundamentals_budgeted", lambda syms, **k: {
+        **_answer(syms), "rows": [r for r in _answer(syms)["rows"] if r["symbol"] not in silent]})
+    calls = []
+    figures["take"] = lambda rows: calls.append(1) or len(rows) - (len(calls) == 1)
+    p = state.portfolio(); n0 = len(p.decision_journal)
+    scheduler._monthly_fundamentals_refresh()
+    assert "did not take the rows of 20 name(s)" in p.decision_journal[n0:][-1]["why"]
+    assert ledger["fundamentals_remaining"] == 20 and silent <= set(ledger["fundamentals_done"]["symbols"])
+
+
+def test_the_owed_list_is_named_when_only_it_is_missing(ledger, lists):
+    last = dr.CONSTITUENT_LISTS[-1]
+    lists["fetched"].pop(last)
+    _run_lists()
+    why = _run_lists()[-1]["why"]                                   # the two others answered well again
+    assert "Still owed this month: " + last.replace("ind_", "").replace("list", "") in why and "returned nothing usable for what is missing" in why
+
+
+def test_an_abandoned_rebuild_that_ends_empty_says_nothing(ledger, monkeypatch):
+    go = threading.Event()
+    monkeypatch.setattr("trading.universe_select.select_liquid_universe", lambda *a, **k: go.wait(5) and {"tickers": [], "sample": 0})
+    p = state.portfolio(); n0 = len(p.decision_journal)
+    _ok, _said, worker = _abandon(lambda: scheduler.refresh_liquid_universe("weekly"))
+    go.set(); worker.join(5)
+    assert not [x for x in p.decision_journal[n0:] if x["action"] == "UNIVERSE_BATCH_FAILED"]
