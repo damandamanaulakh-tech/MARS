@@ -17,7 +17,8 @@ MARS Upgrade Table rows D17, D21, D30 and D33: approved. 23 Dec 2026: "Keep ship
   2 May 2026: the screens say so. The rupee rate for statements in US dollars continues after the old file's last day (13 August) with the RBI
   rates the app stores.
 - **D21, when results were told.** The Den assumed every company told its results 45 days after the period. It now uses the day NSE first got them
-  (199 of the 200 companies with full statements; new ones are read in the evening), and says so when it still has to assume.
+  (199 of the 200 companies with full statements; every evening the app reads NSE's list of all results told since the last reading, one call), and says so
+  when it still has to assume.
 
 ## Measured for D21
 
@@ -34,13 +35,18 @@ nothing until statements for a period after 13 August 2026 are stored.
 
 ## Known limits
 
-- Yahoo may refuse the server. Then the ratings keep their old day and the job's note says so.
-- A new quarter's holdings are due 21 days after its end; the whole scan list then takes about eight evenings.
+- Yahoo may refuse the server. Then the ratings keep their old day and the job's note says so. A stock Yahoo no longer knows keeps its last rating, with its day.
+- A new quarter's holdings are due 21 days after its end; the whole scan list then takes about eight evenings. A stored quarter is looked at once more 45
+  days later, for a corrected filing.
 - NSE's pledge list gives names, not symbols: 89 names match no listed company (most are suspended) and are left out, never guessed.
 - A share count older than one quarter is still used in a valuation when the balance sheet has none. Refusing it would change targets, so it needs a test first.
 - MCX has no results day in NSE's lists; the assumed one stays, named as assumed.
 
 ## Tests
 
-- `web/tests/test_company_facts_2026_12_23.py` (29) on trimmed real filings of ITC, M&M and KEC and NSE's pledge list of 23 December. The evening job was also run
-  once against NSE and a real MongoDB 8. Mutation check, independent review and full suite pending.
+- `web/tests/test_company_facts_2026_12_23.py` (34) on trimmed real filings of ITC, M&M and KEC and NSE's pledge list of 23 December. The evening job was also run
+  once against NSE and a real MongoDB 8. NSE's one-call list gives the same day as the committed file for all 199 companies (quarter to September 2026).
+- Independent review by one reader and a second as skeptic (23 Dec): 10 points, all upheld, all fixed: a rating without a target blanked a stock's Register
+  page, a refusing NSE or Yahoo was asked on and its silence counted as an answer, new results days came three months late, a dead database was asked for every Den
+  row, stored holdings vanished when NSE refused, a past meeting shown as coming, a corrected filing never read.
+- Mutation check: 71 of 71 guards caught. Full suite pending.
