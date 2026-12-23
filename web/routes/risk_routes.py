@@ -120,6 +120,14 @@ def risk_view(request: Request):
     except Exception:
         mk = None
 
+    # Row A10: the picks refused because the trade could not reach the smallest size
+    from trading.risk import min_trade_value
+    from .. import why_no_buy
+    try:
+        too_small = why_no_buy.too_small(eng.portfolio, min_trade_value(cfg))
+    except Exception:                                   # a damaged record costs the card, never the page
+        too_small = None
+
     # Owner order 2026-10-04 ("fix it so all 5 categories get cash"): each
     # category's share of the deployable capital, what it has spent at entry
     # cost, and what is left — the numbers risk.can_open refuses on.
@@ -159,6 +167,7 @@ def risk_view(request: Request):
             "capped_labels": capped_labels,
             "mk_modes": mk_modes,
             "budgets": budgets,
+            "too_small": too_small,
             "budget_total": budget_total,
         },
     )

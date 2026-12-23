@@ -282,6 +282,7 @@
 </div>
 {% endif %}
 
+{% if user and user.role == 'owner' %}<p class="mb-4 text-sm"><!-- risk_sheet_link_marker --><a class="underline font-semibold" href="/positions/risk">⚖️ Risk of each holding</a>: rupees at the stop, worst mornings, and size against a day's trading.</p>{% endif %}
 {% if at_risk and (at_risk.rows or at_risk.not_judged or at_risk.overdue_no_price) %}
 <div class="mb-6 bg-white border-2 border-rose-300 p-4 lg:p-5" data-at-risk="1"><!-- at_risk_marker -->
   <div class="font-black text-lg">🔻 At risk — open trades below their buy price, near their stop or trailing stop, or with a sale rule met</div>

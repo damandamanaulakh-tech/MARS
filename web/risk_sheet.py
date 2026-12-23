@@ -1,0 +1,168 @@
+"""Shipment set 2, part 2 (owner, 24 Dec 2026): what each holding and pick risks.
+Rows U1 (rupees and stop width), U13 (reward and the win rate it needs), U24 (overnight
+gaps), Z3 (size against a day's trading), F8 step 1 (charges against the target).
+
+Read only: stored daily prices, the book and the last scan's picks. No buy, size or stop
+reads it."""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from datetime import datetime, timedelta
+
+import numpy as np
+
+from trading import category_budget as cb
+from trading import fees
+from trading import targets as T
+from trading.history_store import records_to_df
+
+from .trade_report import _num
+
+log = logging.getLogger("sourceborn.web")
+
+YEARS = 2
+ROWS = 520                      # about two years of trading days
+JUMP = -0.30                    # a deeper overnight move is a split or a demerger, not a gap
+BUSY = 20                       # trading days a usual day's trading is read from
+BIG = 0.02                      # a trade over 2% of a usual day's trading is marked
+KEEP_S = 1800
+
+
+def reading(frame) -> dict:
+    """What the stored days say of one stock."""
+    if frame is None or frame.empty:
+        return {}
+    f = frame[["Open", "High", "Low", "Close", "Volume"]].tail(ROWS)
+    f = f[np.isfinite(f[["Open", "High", "Low", "Close"]].to_numpy(dtype=float)).all(axis=1) & (f[["Open", "Close"]].to_numpy(dtype=float) > 0).all(axis=1)]
+    if f.empty:
+        return {}
+    o, c = f["Open"].to_numpy(dtype=float), f["Close"].to_numpy(dtype=float)
+    out = {"close": float(c[-1]), "day": f.index[-1].date().isoformat(), "atr": T.atr(f), "days": len(f)}
+    gaps = o[1:] / c[:-1] - 1 if len(f) > 1 else np.array([])
+    real = np.where(gaps > JUMP, gaps, 0.0)
+    if len(real) and real.min() < 0:
+        n = int(real.argmin())
+        out.update(gap=float(real[n]), gap_day=f.index[n + 1].date().isoformat())
+    out["jumps"] = int((gaps <= JUMP).sum())
+    money = (f["Close"].astype(float) * f["Volume"].astype(float)).tail(BUSY)
+    out["usual"] = float(money.median()) if len(money) == BUSY and money.notna().all() and money.median() > 0 else None
+    return out
+
+
+def charges(price: float, qty: int, mode: str, ticker: str, day, bps: float, both: bool) -> float | None:
+    """Charges and slippage of the sale, and of the buy too for a pick, as a share of the price."""
+    kind = fees.product(mode)
+    try:
+        cost = fees.charge(qty, price, "SELL", kind, day, ticker, dp=kind == "delivery")["total"]
+        if both:
+            cost += fees.charge(qty, price, "BUY", kind, day, ticker)["total"]
+    except ValueError:                                      # a fund, an unknown share group: no charge table
+        return None
+    return cost / (qty * price) + bps / 1e4 * (2 if both else 1)
+
+
+def line(ticker: str, price: float, qty: int, stop, target, read: dict, cost, equity: float) -> dict:
+    """One stock's risk, from `price` on. Shares of the price unless it says rupees."""
+    out = {"ticker": ticker, "price": price, "qty": qty, "value": qty * price, "stop": stop, "target": target, "cost": cost, "day": read.get("day"),
+           "risk": None, "rupees": None, "book": None, "atrs": None, "reward": None, "needs": None, "times": None, "gap": read.get("gap"), "gap_day": read.get("gap_day"),
+           "gap_rupees": None, "gap_past_stop": False, "of_day": None, "under": False, "jumps": read.get("jumps", 0)}
+    if stop and stop >= price:
+        out["under"] = True
+    elif stop and stop > 0:
+        out["risk"] = 1 - stop / price
+        out["rupees"], out["book"] = out["risk"] * out["value"], out["risk"] * out["value"] / equity if equity > 0 else None
+        out["atrs"] = (price - stop) / read["atr"] if read.get("atr") else None
+    if target and target > price:
+        out["reward"] = target / price - 1
+        if cost:
+            out["times"] = out["reward"] / cost
+        if out["risk"]:
+            # p x (reward - cost) = (1 - p) x (risk + cost)
+            out["r"], out["needs"] = out["reward"] / out["risk"], (out["risk"] + (cost or 0.0)) / (out["risk"] + out["reward"])
+    if out["gap"]:
+        out["gap_rupees"] = -out["gap"] * out["value"]
+        out["gap_past_stop"] = out["risk"] is not None and -out["gap"] > out["risk"]
+    if read.get("usual"):
+        out["of_day"] = out["value"] / read["usual"]
+    return out
+
+
+def read_all(tickers: list) -> dict:
+    """{ticker: reading}, a few dozen stocks at a time."""
+    from . import db
+    out = {}
+    for i in range(0, len(tickers), 60):
+        for t, doc in db.history_docs(tickers[i:i + 60], rows=ROWS, strict=db.mongo_expected()).items():
+            out[t] = reading(records_to_df(doc))
+    return out
+
+
+def holdings(portfolio, reads: dict, equity: float, bps: float, today) -> list:
+    rows = []
+    for ticker, pos in list(portfolio.positions.items()):
+        read, bought = reads.get(ticker) or {}, (pos.entry_date + timedelta(hours=5, minutes=30)).date().isoformat()
+        price = read["close"] if read.get("close") and read["day"] >= bought else float(pos.entry_price)
+        mode = getattr(pos, "mode", "") or cb.MOMENTUM
+        row = line(ticker, price, int(pos.qty), _num(pos.stop_price), _num(pos.target_price), read, charges(price, int(pos.qty), mode, ticker, today, bps, both=False), equity)
+        row.update(segment=cb.LABELS.get(cb.category_of(pos), mode), at_buy=price == float(pos.entry_price), locked=int(pos.qty) * ((_num(pos.stop_price) or 0.0) - float(pos.entry_price)))
+        rows.append(row)
+    return sorted(rows, key=lambda r: -(r["rupees"] or 0))
+
+
+def picks(portfolio, reads: dict, cfg, equity: float, today, limit: int = 50) -> tuple:
+    """(rows, segment, note). The last pass's picks, each at the size, stop and target a buy
+    at the stored close would get."""
+    from trading.sizing import position_notional_for
+    mode = (portfolio.scan_matrix or {}).get("mode") or cb.MOMENTUM
+    label = cb.LABELS.get(mode, mode)
+    if mode == "intraday":
+        return [], label, "Intraday's stop and target come from 5-minute prices at the moment of the buy."
+    rows = []
+    for pk in (portfolio.last_scan_picks or [])[:limit]:
+        t, frame = pk.get("ticker"), reads.get("frames", {}).get(pk.get("ticker"))
+        read = reads.get(t) or {}
+        if not read.get("close") or t in portfolio.positions:
+            continue
+        price = read["close"]
+        size = float(position_notional_for(cfg, equity, score=pk.get("score"), close=frame["Close"].dropna() if frame is not None else None)[0] or 0.0)
+        if size <= 0:
+            continue
+        qty = max(1, int(-(-size // price)))
+        stop, _ = T.stop_pct_for(mode, price, frame, float(cfg.stop_loss_pct), enabled=bool(getattr(cfg, "atr_stop_enabled", True)))
+        aim, _ = T.target_pct_for(mode, price, frame, float(cfg.take_profit_pct))
+        row = line(t, price, qty, price * (1 + stop), price * (1 + aim), read, charges(price, qty, mode, t, today, cfg.slippage_bps, both=True), equity)
+        rows.append({**row, "score": pk.get("score")})
+    return rows, label, ""
+
+
+_LOCK, _KEPT = threading.Lock(), {}
+
+
+def view() -> dict:
+    """Both tables, kept for half an hour or until the book or the picks change."""
+    from . import db, state
+    p, cfg = state.portfolio(), state.cfg()
+    names = [pk.get("ticker") for pk in (p.last_scan_picks or [])[:50] if pk.get("ticker")]
+    sig = (tuple(sorted((t, x.qty, x.stop_price, x.target_price) for t, x in p.positions.items())), tuple(names), str(p.last_scan))
+    with _LOCK:
+        if _KEPT.get("sig") == sig and time.monotonic() - _KEPT["t"] < KEEP_S:
+            return _KEPT["r"]
+        try:
+            today = (datetime.utcnow() + timedelta(hours=5, minutes=30)).date()
+            reads = read_all(sorted(p.positions))
+            frames = {t: records_to_df(d) for t, d in db.history_docs(names, rows=ROWS, strict=db.mongo_expected()).items()}
+            reads.update({t: reading(f) for t, f in frames.items()}, frames=frames)
+            mode = (p.scan_matrix or {}).get("mode") or cb.MOMENTUM
+            equity = float(p.cash) + sum(x.qty * ((reads.get(t) or {}).get("close") or x.entry_price) for t, x in p.positions.items())
+            rows = holdings(p, reads, equity, cfg.slippage_bps, today)
+            found, label, note = picks(p, reads, state.engine().mode_cfg(mode), equity, today)
+            r = {"rows": rows, "picks": found, "segment": label, "note": note, "equity": equity, "asof": datetime.utcnow() + timedelta(hours=5, minutes=30),
+                 "total": sum(x["rupees"] or 0 for x in rows), "gap_total": sum(x["gap_rupees"] or 0 for x in rows), "unread": [x["ticker"] for x in rows if not x["day"]],
+                 "past": sum(x["gap_past_stop"] for x in rows), "big": sum((x["of_day"] or 0) > BIG for x in rows), "limit": BIG}
+        except Exception as e:                                  # noqa: BLE001
+            log.exception("risk sheet")
+            return {"error": type(e).__name__, "rows": [], "picks": []}
+        _KEPT.update(sig=sig, t=time.monotonic(), r=r)
+        return r

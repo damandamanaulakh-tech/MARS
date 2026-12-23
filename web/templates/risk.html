@@ -151,6 +151,14 @@
 </div>
 {% endif %}
 
+{% if too_small and too_small.rows %}
+<div class="bg-white border border-line p-4 lg:p-6 mb-6 border-l-4 border-l-slate-400" data-too-small="too_small_marker">
+  <div class="text-xs tracking-widest text-ink-faint uppercase mb-2">PICKS REFUSED AS TOO SMALL (UNDER ₹{{ too_small.limit | inr }})</div>
+  <p class="text-xs text-ink-soft mb-2">Each segment's latest pass. A pick is refused when the money left for it cannot buy the smallest trade.</p>
+  <ul class="text-sm space-y-1">{% for x in too_small.rows %}<li data-too-small-row="{{ x.label }}"><b>{{ x.label }}</b>{% if x.at %} <span class="text-xs text-ink-faint">{{ x.at | ist }}</span>{% endif %}: {% if x.error %}the pass failed{% elif x.n %}{{ x.n }} of {{ x.picks }} picks{% if x.names %} ({% for k in x.names %}{{ k.ticker }}{{ ', ' if not loop.last }}{% endfor %}{% if x.n > x.names | length %} and {{ x.n - x.names | length }} more{% endif %}){% endif %}{% else %}none of {{ x.picks }} picks{% endif %}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+
 {% if budgets %}
 <div class="bg-white border border-line p-4 lg:p-6 mb-6 border-l-4 border-l-slate-400"
      data-category-budget="category_budget_marker">

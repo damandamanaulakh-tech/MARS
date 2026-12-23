@@ -713,6 +713,7 @@
 {% endif %}
 
 
+{% if picks and user and user.role == 'owner' %}<p class="mb-3 text-sm"><!-- risk_sheet_picks_link_marker --><a class="underline font-semibold" href="/positions/risk#picks">⚖️ Risk of each pick</a>: rupees at the stop, the win rate it needs, charges and worst mornings.</p>{% endif %}
 {% if picks and slots %}
 <!-- ============ SLOT FUNNEL (owner's design: candidates sized to cash) ============ -->
 <div class="bg-white border border-line mb-4 px-4 lg:px-6 py-3 text-sm"><!-- slot_funnel_marker -->

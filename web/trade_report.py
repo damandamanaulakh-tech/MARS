@@ -96,6 +96,7 @@ def buys(portfolio, older=None) -> tuple:
         # a split between two sales moves the buy price: each part keeps its own, the newest is the one the stored prices are on
         price = float(pos.entry_price) if pos else sales[-1]["entry"]
         fill = seen[key].get("fill") or {}
+        bar = seen[key].get("bar") if isinstance(seen[key].get("bar"), dict) else {}
         first, paid, aim = _num(fill.get("stop")), _num(fill.get("price")), _num(fill.get("target"))
         out.append({
             "ticker": one.ticker if parts else pos.ticker, "group": OWN if mine else segment_of(one), "entry": price,
@@ -104,7 +105,9 @@ def buys(portfolio, older=None) -> tuple:
             "costs": sum(_num(t.costs) or 0.0 for t in parts), "spent": sum(p["qty"] * p["entry"] for p in sales) + (pos.qty * price if pos else 0.0),
             # the first stop and target as shares of the price paid: a split never moves a share
             "risk": (paid - first) / paid if paid and first and 0 < first < paid else None,
-            "aim": aim / paid - 1 if paid and aim and aim > paid > 0 else None})
+            "aim": aim / paid - 1 if paid and aim and aim > paid > 0 else None,
+            # the day whose close the score read (daily scans only)
+            "signal": str(bar.get("last_bar") or "")[:10] if bar.get("interval") == "1d" else ""})
     return out, bad
 
 
@@ -303,6 +306,38 @@ def pick_moves(picks: list, prices: dict) -> list:
     return out
 
 
+GAPS = ((-math.inf, 0.0, "at or under the signal price"), (0.0, 0.005, "up to 0.5% above"), (0.005, 0.02, "0.5% to 2% above"), (0.02, math.inf, "more than 2% above"))
+
+
+def fills(rows: list, prices: dict) -> dict:
+    """What the paper fills cost against the price the score read (row U30) and against the
+    middle of the day's prices (row B4: the exchange's own average price is not stored)."""
+    chase, buy, sell = {}, [], []
+    for b in rows:
+        bars = prices.get(b["ticker"])
+        i = _on(bars, b["day"], b["entry"])
+        middle = lambda k: (bars[1][k] + bars[2][k] + bars[3][k]) / 3
+        if i is not None:
+            buy.append(b["entry"] / middle(i) - 1)
+            n = bisect_left(bars[0], b["signal"]) if b["signal"] else i
+            if n < i and bars[0][n] == b["signal"]:
+                gap = round(b["entry"] / bars[3][n] - 1, 6)
+                chase.setdefault(next(name for lo, hi, name in GAPS if lo < gap <= hi), []).append((gap, b))
+        for p in b["parts"]:
+            j = _on(bars, p["day"], p["price"])
+            if j is not None:
+                sell.append(p["price"] / middle(j) - 1)
+    table = []
+    for _, _, name in GAPS:
+        got = chase.get(name) or []
+        done = [100 * b["net"] / b["spent"] for _, b in got if not b["open"]]
+        if got:
+            table.append({"label": name, "n": len(got), "gap": 100 * float(np.mean([g for g, _ in got])), "done": len(done),
+                          "win": 100 * float(np.mean([x > 0 for x in done])) if len(done) >= FEW else None, "each": float(np.mean(done)) if len(done) >= FEW else None})
+    return {"signal": table, "buy": {"n": len(buy), "mean": 100 * float(np.mean(buy))} if len(buy) >= FEW else None,
+            "sell": {"n": len(sell), "mean": 100 * float(np.mean(sell))} if len(sell) >= FEW else None}
+
+
 SIZES = ((0, 200_000, "under ₹2 lakh"), (200_000, 500_000, "₹2 to 5 lakh"), (500_000, 1_500_000, "₹5 to 15 lakh"), (1_500_000, math.inf, "₹15 lakh and more"))
 WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
@@ -367,7 +402,7 @@ def report(portfolio, prices_of, picks: list | None = None, older=None) -> dict:
     days = sorted({d for bars in prices.values() for d in bars[0] if d >= first} | {p["day"] for b in rows for p in b["parts"]} | {b["day"] for b in rows})
     cards = [card(k, g, prices, days) for k in LABEL for g in [[b for b in rows if b["group"] == k]] if g]
     plan = [b for b in rows if b["group"] not in (OWN, "unknown") and not b["open"]]
-    return {"cards": cards, "bad": bad, "patterns": patterns(plan), "n_plan": len(plan), "days": len(days), "since": first, "to": days[-1],
+    return {"cards": cards, "bad": bad, "patterns": patterns(plan), "fills": fills([b for b in rows if b["group"] not in (OWN, "unknown")], prices), "n_plan": len(plan), "days": len(days), "since": first, "to": days[-1],
             "no_prices": sorted({b["ticker"] for b in rows if b["ticker"] not in prices}), "picks": after_sale(pick_moves(picks, prices)), "n_picks": len(picks)}
 
 

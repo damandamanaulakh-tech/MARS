@@ -6942,5 +6942,33 @@
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": "B1, P1, P2, P3, P6, A2, A3, A6, A17, U16"
+  },
+  {
+    "id": "NEW-46",
+    "priority": "P3",
+    "area": "Reports",
+    "finding": "No screen showed what a holding or a pick risks: rupees at the stop, overnight gaps, the win rate it needs, its size against a day's trading, or how good the paper fills were.",
+    "impact": "The owner could not see which holding costs most when it goes wrong, nor that a stop does not help against a morning gap.",
+    "source_severity": "LOW",
+    "source_status": "Owner request 24 Dec 2026 (rows U1 U13 U24 Z3 F8 U30 B4 A10)",
+    "updated_state": "LOCAL_TESTED",
+    "review_note": "",
+    "draft_state": "BUILT",
+    "proposed_fix": "A risk page for holdings and picks; fill quality on the report card; names refused as too small on the Risk dashboard.",
+    "effort": "M",
+    "source_evidence": "docs/repairs/releases/2026-12-24-risk-of-each-holding.md",
+    "source_origin": "MARS Upgrade Table, Shipment set 2, part 2",
+    "owner_decision": "24 Dec 2026: make a fresh set of shipment with all formula addition where the table says not in MARS.",
+    "owner_note": "",
+    "current_evidence": "docs/repairs/releases/2026-12-24-risk-of-each-holding.md",
+    "related_id": "",
+    "acceptance": "The owner opens Open Positions > Risk of each holding and sees each holding's rupees at the stop and worst morning.",
+    "workflow": "IN_PROGRESS",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "web/tests/test_risk_sheet_2026_12_24.py (18). Full suite pending.",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": "U1, U13, U24, Z3, F8, U30, B4, A10"
   }
 ]

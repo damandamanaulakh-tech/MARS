@@ -116,6 +116,9 @@ def pass_record(mode: str, res: Any, journal_since: list, floor: float,
         "opened_names": names[:15],
         "skipped": [[k, n] for k, n in reasons.most_common(8)],
         "blocks": blocks[:6],
+        # row A10: who was refused because the trade could not reach the smallest size
+        "small": [{"ticker": s.get("ticker"), "score": s.get("score")} for s in skipped
+                  if isinstance(s, dict) and str(s.get("reason", "")).startswith("below_min_value")][:20],
         "breadth": {"pct": b.get("pct"), "population": b.get("population"),
                     "sample": b.get("sample")} if b else {},
         "error": None,
@@ -187,6 +190,22 @@ def add_rotation(report: Optional[dict], rot: dict) -> dict:
     if rot.get("run_id"):
         old = [r for r in old if r.get("run_id") != rot["run_id"]]
     return {**(report or {}), "rotations": ([deepcopy(rot)] + old)[:KEEP_ROTATIONS]}
+
+
+def too_small(portfolio, limit: float) -> dict:
+    """Row A10: per segment, the picks its latest pass refused as too small, for /risk. A
+    pass recorded before the names were kept shows its count only."""
+    report = getattr(portfolio, "rotation_report", None) or {}
+    runs = [r for r in [report.get("active"), *(report.get("rotations") or [])] if isinstance(r, dict) and r.get("passes")]
+    rows = []
+    for m in cb.OWNER_SEGMENTS:
+        rec = next((r["passes"][m] for r in runs if r["passes"].get(m)), None)
+        if rec is None:
+            continue
+        n = sum(int(k[1]) for k in rec.get("skipped") or [] if str(k[0]).startswith("below_min_value"))
+        names = rec.get("small") or []
+        rows.append({"label": rec.get("label") or cb.LABELS.get(m, m), "at": rec.get("ts"), "n": max(n, len(names)), "names": names, "picks": rec.get("picks") or 0, "error": rec.get("error")})
+    return {"rows": rows, "limit": limit}
 
 
 def card(portfolio, cfg, today_iso: str) -> dict:

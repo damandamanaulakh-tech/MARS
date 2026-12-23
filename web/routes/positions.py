@@ -1589,6 +1589,16 @@ def add_manual_position(
     return RedirectResponse("/positions", status_code=303)
 
 
+@router.get("/positions/risk", response_class=HTMLResponse)
+def risk_sheet_view(request: Request):
+    """Shipment set 2, part 2: what each holding and pick risks. Owner only; reads, never writes."""
+    from .. import risk_sheet
+    user = auth.current_user(request)
+    if not user or user.get("role") != "owner":
+        return RedirectResponse("/login", status_code=303)
+    return templates.TemplateResponse(request, "risk_sheet.html", {"user": user, "active": "positions", "r": risk_sheet.view()})
+
+
 @router.get("/trades/report", response_class=HTMLResponse)
 def trade_report_view(request: Request):
     """Shipment set 2, part 1: the trade report card. Owner only; reads, never writes."""

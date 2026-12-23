@@ -83,6 +83,17 @@
   {% if r.n_picks %}<p class="text-xs text-ink-faint mt-2">{% if intraday_off %}Intraday buying is off since 1 December; its{% else %}The{% endif %} picks refused while Intraday buying was off are followed from the close of the day they were picked.</p>{% endif %}
 </section>
 
+{% if r.fills and (r.fills.signal or r.fills.buy or r.fills.sell) %}
+<section class="bg-white border border-line p-4 lg:p-6 mt-6" id="fills" data-report-fills>
+  <h2 class="font-bold text-lg">How good the paper prices were</h2>
+  {% if r.fills.buy or r.fills.sell %}<p class="text-sm mt-1" data-report-middle>Against the middle of each day's prices{% if r.fills.buy %}, buys paid {{ '%.2f' % (r.fills.buy.mean | abs) }}% {{ 'more' if r.fills.buy.mean > 0 else 'less' }} ({{ r.fills.buy.n }}){% endif %}{% if r.fills.sell %}, sales got {{ '%.2f' % (r.fills.sell.mean | abs) }}% {{ 'more' if r.fills.sell.mean > 0 else 'less' }} ({{ r.fills.sell.n }}){% endif %}.</p>{% endif %}
+  {% if r.fills.signal %}<p class="text-xs text-ink-soft mt-2 mb-2">How far above the price the score had read the stock was bought, and what those trades made after charges.</p>
+  <div class="overflow-x-auto"><table class="w-full text-sm tabular-nums"><thead class="text-[10px] tracking-widest text-ink-faint uppercase border-b border-line"><tr><th class="text-left px-2 py-2">Bought</th><th class="text-right px-2 py-2">Buys</th><th class="text-right px-2 py-2 whitespace-nowrap">Average gap</th><th class="text-right px-2 py-2">Winners</th><th class="text-right px-2 py-2 whitespace-nowrap">Each trade</th></tr></thead><tbody>
+  {% for x in r.fills.signal %}<tr class="border-b border-line last:border-0"><th scope="row" class="text-left px-2 py-2 font-normal">{{ x.label }}</th><td class="text-right px-2 py-2">{{ x.n }}</td><td class="text-right px-2 py-2">{{ pc(x.gap, 2) }}</td><td class="text-right px-2 py-2">{{ '%.0f%%' % x.win if x.win is not none else '—' }}</td><td class="text-right px-2 py-2 {{ tone(x.each) }}">{{ pc(x.each, 2) }}</td></tr>{% endfor %}
+  </tbody></table></div>{% endif %}
+</section>
+{% endif %}
+
 <section class="bg-white border border-line p-4 lg:p-6 mt-6" id="patterns" data-report-patterns>
   <h2 class="font-bold text-lg">Patterns in the buys</h2>
   <p class="text-xs text-ink-soft mt-1 mb-3">The {{ r.n_plan }} finished trades the segments bought and sold themselves. Few trades in a line prove little.</p>
