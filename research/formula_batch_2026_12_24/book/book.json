@@ -1,0 +1,35 @@
+[
+ {
+  "arm": "live",
+  "window": "T1_2015-16",
+  "half": "train",
+  "return_pct": -6.32,
+  "max_dd_pct": -11.14,
+  "trades": 614,
+  "win_rate_pct": 22.1,
+  "net_pnl": -3160072,
+  "exits": {
+   "STOP_LOSS": 439,
+   "TAKE_PROFIT": 102,
+   "TRAILING_STOP": 34,
+   "BACKTEST_END": 39
+  }
+ },
+ {
+  "arm": "close",
+  "window": "T1_2015-16",
+  "half": "train",
+  "return_pct": -7.15,
+  "max_dd_pct": -11.85,
+  "trades": 514,
+  "win_rate_pct": 26.8,
+  "net_pnl": -3572782,
+  "exits": {
+   "STOP_LOSS": 314,
+   "TAKE_PROFIT": 98,
+   "TRAILING_STOP": 58,
+   "MAX_HOLD": 2,
+   "BACKTEST_END": 42
+  }
+ }
+]

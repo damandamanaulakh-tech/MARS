@@ -34,6 +34,7 @@ def one(job):
     cfg = make_cfg(names, -0.05, 0.20, -0.15)
     cfg.state_dir = f"/tmp/fx_book_{arm}_{wname}"
     cfg.apply_mode_preset()
+    cfg.backtest_cost_model = "legacy_delivery"                 # the study of October used these costs; the dated ones start in October 2024
     with (Close if arm == "close" else S.Harness)({"atr_k": 2.0, "cooldown": 0}, hist["^NSEI"].index):
         r = bt.run_backtest(cfg, start, end, universe=names, preloaded_history=hist)
     why = {}

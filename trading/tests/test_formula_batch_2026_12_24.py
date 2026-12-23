@@ -128,3 +128,38 @@ def test_a_rule_that_helps_is_found_and_luck_is_not():
     assert F.judge(d, "X12", "base", half, block, 10)[0]["kept_pct"] == pytest.approx(100 * (g.assign(y=d.X12, p=d.X12_put).eval("y * p").sum() / d.X12_put[:1200].sum()))
     d["E98"] = np.nan
     assert F.verdict(F.judge(d, "E98", "base", half, block, 10)) == "NO ANSWER" and math.isnan(F._agree(lambda n: 1.0, np.zeros(5), 5))
+
+
+# ------------------------------------------------------------------ the owner's own trades
+def _own():
+    import sys
+    sys.path.insert(0, str(ROOT / "research/formula_batch_2026_12_24"))
+    import own_trades
+    return own_trades
+
+
+def test_the_trades_file_and_a_fill_from_before_a_split(tmp_path):
+    from trading.paper import ClosedTrade, Portfolio
+    from trading.reports import write_trades_csv
+    O, cfg = _own(), Config()
+    cfg.state_dir = str(tmp_path)
+    p = Portfolio(cfg)
+    say = [("MOM 70 + QUALITY 60 (blend 35%) = 66", "STOP_LOSS", []), ("OWNER BUY from scan", "OWNER_SELL", ["owner_pick"]), ("OCEAN: dip", "TAKE_PROFIT", ["ocean"]),
+           ("Score 71.0/100. Top drivers: x", "SQUARE_OFF", []), ("Score 71.0/100. Top drivers: x", "MAX_HOLD", []), ("MOM 1", "CORPORATE_ACTION_RESTATED", [])]
+    from datetime import datetime
+    for why, reason, tags in say:
+        p.trades.append(ClosedTrade(ticker="TCS.NS", qty=10, entry_price=100.0, exit_price=95.0, entry_date=datetime(2026, 11, 2, 18, 40), exit_date=datetime(2026, 11, 9, 4, 0),
+                                    reason=reason, sector="IT", entry_score=66.0, reasoning=why, gross_pnl=-50.0, costs=2.0, net_pnl=-52.0, tags=tags))
+    t, left = O.load(write_trades_csv(p))
+    assert list(t.segment) == [M, M, "ocean", "intraday", ""] and left == {"restated for a split or bonus": 1}
+    assert t.entry_date[0].date().isoformat() == "2026-11-03" and t.actual[0] == pytest.approx(-.052)      # 18:40 UTC is the next day in India
+    s = bars((200, 210, 195, 205))
+    assert O.on_basis(204.0, s, 40) == 204.0 and O.on_basis(1025.0, s, 40) == pytest.approx(205.0) and O.on_basis(330.0, s, 40) is None
+
+
+def test_the_notebook_carries_these_very_programs():
+    _own()
+    import make_notebook
+    c = ["".join(x["source"]) for x in make_notebook.build()["cells"]]
+    for n, text in zip(("formula_tests.py", "own_trades.py"), c[1:3]):
+        assert text == f"%%writefile {n}\n" + (ROOT / "research/formula_batch_2026_12_24" / n).read_text()

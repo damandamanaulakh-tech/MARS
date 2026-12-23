@@ -86,7 +86,11 @@ def _ema(x, n):
 
 def _period_trend(df, rule):
     """Weekly or monthly Supertrend(20,2) as known at each day's close: completed periods only."""
-    g = df.resample(rule).agg({"High": "max", "Low": "min", "Close": "last"}).dropna()
+    how = {"High": "max", "Low": "min", "Close": "last"}
+    try:
+        g = df.resample(rule).agg(how).dropna()
+    except ValueError:                              # pandas before 2.2 calls the month's end "M"
+        g = df.resample("M").agg(how).dropna()
     d = pd.Series(supertrend(g.High.to_numpy(), g.Low.to_numpy(), g.Close.to_numpy(), 20, 2.0), index=g.index)
     return d.reindex(df.index, method="ffill").to_numpy()
 
