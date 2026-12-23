@@ -64,4 +64,4 @@ making the test check no journal line; decision records and older books left out
 ## Tests
 
 - `web/tests/test_storage_care_2026_12_23.py` (21). Mutation check: 39 of 39 guards caught.
-- Full suite pending.
+- Full local suite 5,695 passed, none failed.

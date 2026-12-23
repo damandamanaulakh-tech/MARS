@@ -77,3 +77,11 @@ and the journal says where the history now starts. Before, a shorter one could r
   gate's fallback read evening bars; "five minutes" is "about five".
 - `trading/tests/test_danger_guard_2026_11_27.py` measures the trimmed journal the way the trim does, row by row. It measured the whole list as one text, up
   to 800 bytes more, and failed in CI on this row because the rows happened to end 4 bytes under the 2 MiB cap. The limit is unchanged.
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#281 squash-merged 20:52 IST 23 Dec 2026 under the owner's standing go of 23 Dec ("Keep shipping the pending
+approved"). All 12 CI checks passed on 6048dc1; full local suite 5,674 passed; market closed, both rotations complete, no job running,
+write_error None, pending exports 0. Main = `45bf6cb4cd78e42cb83b8c182725012cd1b7c0fd`. Live 20:54 IST: `/healthz` `build_commit` = `45bf6cb4cd78e42cb83b8c182725012cd1b7c0fd`,
+book save confirmed 20:53:58 IST by the new process, write_error None, pending exports 0. Still to see: the first evening file stored for
+every listed stock, and the first 08:30 top-up on this build.
