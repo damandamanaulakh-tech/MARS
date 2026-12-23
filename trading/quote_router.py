@@ -19,6 +19,7 @@ from typing import Dict, Optional
 
 from .brokers.upstox import UpstoxClient
 from .brokers.upstox_instruments import to_instrument_keys
+from .calendars import is_market_open
 from .data import fetch_quotes as fetch_quotes_yf
 from . import quote_evidence as qe
 from .portfolio_marks import positive_price
@@ -85,7 +86,8 @@ def fetch_quotes(
             ev = (getattr(prices_by_key, "evidence", {}) or {}).get(ikey)
             out.evidence[ticker] = ev or qe.make(float(px), "upstox")
             LAST_SOURCES[ticker] = "upstox"
-            LAST_LIVE["at"] = datetime.now(timezone.utc)
+            if is_market_open():             # after the close Upstox repeats the last trade
+                LAST_LIVE["at"] = datetime.now(timezone.utc)
         else:
             missing.append(ticker)
 

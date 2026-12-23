@@ -130,10 +130,12 @@ EVENT_RULES: list[tuple[str, str, float, tuple[str, ...]]] = [
      (r"\bcapacity expansion", r"\bnew plant", r"\bacquires?\b", r"\bacquisition\b",
       r"\bjoint venture", r"\bfundrais", r"\bqip\b", r"\bboard approves")),
     # Rows D6, D41 (owner 2 Dec 2026): bids, launches, and visits or meetings of the
-    # people who run the company. A meeting is named and counts nothing.
-    ("lowest_bidder", OPP, 1.5,
+    # people who run the company. They name a headline and count nothing toward the
+    # verdict: a stock with a news event stays on the scan list at the weekly rebuild,
+    # and a new label must not change what can be bought.
+    ("lowest_bidder", OPP, 0.0,
      (r"\bl-?1 (?:bidder|position|status)", r"\blowest bidder", r"\bemerge[sd]? (?:as )?(?:the )?(?:l-?1\b|lowest)")),
-    ("launch", OPP, 0.5,
+    ("launch", OPP, 0.0,
      (r"\blaunch(?:es|ed|ing)?\b[^.;]{0,45}\b(?:products?|models?|range|variants?|platform|services?|brand|drug|suv|car|scooter|motorcycle|"
       r"smartphone|app|store|hotel|resort|project|solution|offering|plan)\b", r"\bproduct launch", r"\bunveils?\b", r"\brolls? out\b")),
     ("management_meeting", OPP, 0.0,
@@ -402,7 +404,10 @@ def fetch_headlines(ticker: str, days: int = LOOKBACK_DAYS, limit: int = MAX_HEA
         try:
             req = urllib.request.Request(url, headers={"User-Agent": UA})
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                xml = resp.read().decode("utf-8", "replace")
+                text = resp.read().decode("utf-8", "replace")
+            if "<rss" not in text[:400]:                    # its consent or "unusual traffic" page is no "no news"
+                raise ValueError("Google News did not answer with a feed")
+            xml = text
             break
         except Exception as e:                              # noqa: BLE001
             last = e

@@ -907,8 +907,11 @@ def world_headlines() -> Optional[dict]:
     doc = news_jobs.latest(news_jobs.WORLD)
     if not doc:
         return None
+    from trading.world_news import TOPICS
+    stored = doc.get("rows") or {}
     return {"at": clock.to_ist(doc.get("at"), "%d %b %H:%M"), "failed": doc.get("failed") or [],
-            "topics": [(name, [{**r, "day": clock.gmt_day(r.get("published"))} for r in rows]) for name, rows in (doc.get("rows") or {}).items() if rows]}
+            "topics": [(name, [{**r, "day": clock.gmt_day(r.get("published"))} for r in stored.get(name) or []])
+                       for name in dict.fromkeys([*(t[0] for t in TOPICS), *stored])]}
 
 
 def sector_days_for(asof_iso: str) -> int:

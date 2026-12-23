@@ -18,7 +18,7 @@
     <thead><tr><th class="text-left">Stock</th><th class="text-right">Valuation price</th><th class="text-left pl-3">What it is</th><th class="text-left pl-3">Source</th></tr></thead>
     <tbody>{% for m in mark_rows %}<tr class="border-t border-line">
       <td class="py-1">{{ m.ticker }}</td><td class="text-right">₹{{ m.price | inr }}</td>
-      <td class="pl-3">{{ m.label }}</td>
+      <td class="pl-3" title="received {{ m.received_at or 'at an unknown time' }}{% if m.asof %}, close of {{ m.asof }}{% endif %}">{{ m.label }}</td>
       <td class="pl-3">{{ (m.source or 'entry_only') | replace('_', ' ') }}</td>
     </tr>{% endfor %}</tbody>
   </table></div>

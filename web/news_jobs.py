@@ -50,7 +50,10 @@ def _filings(where: str) -> str:
         return "no database"
     cfg, p, today = state.cfg(), state.portfolio(), clock.ist_now().date()
     mine = {str(t).rsplit(".", 1)[0] for t in (*(cfg.custom_universe or ()), *p.positions)}
-    last = (latest(FILINGS) or {}).get("day")               # after a weekend: from the last day there is, five at most
+    # from yesterday; after a weekend from the last day there is, five at most. A later run of the same day begins
+    # where the first one did, or it would replace the weekend's filings with Sunday's.
+    kept = db.load_nse_days(FILINGS, 1, strict=True)
+    last = (kept[0].get("since") if kept[0]["day"] == today.isoformat() else kept[0]["day"]) if kept else None
     start = max(today - timedelta(days=5), min(today - timedelta(days=1), date.fromisoformat(last) if last else today))
     rows = [{**r, "text": r["text"][:TEXT]} for r in company_filings.fetch(start, today) if r["symbol"] in mine]
     if not rows:
@@ -58,7 +61,7 @@ def _filings(where: str) -> str:
     for r in rows:
         if r["crore"]:
             sales, year = company_news.sales_crore(r["symbol"] + ".NS")
-            r["share"], r["year"] = (round(r["crore"] / sales * 100, 1) if sales else None), year
+            r["share"], r["year"] = (round(r["crore"] / sales * 100, 1), year) if sales else (None, "")
     ok = db.save_nse_day(FILINGS, {"day": today.isoformat(), "since": start.isoformat(), "at": datetime.utcnow().isoformat(), "rows": rows[:KEPT_FILINGS]})
     return f"{len(rows)} stored" if ok else "refused by the database"
 

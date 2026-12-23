@@ -6002,15 +6002,21 @@ def run_news_feed(where: str = "manual", limit: int = 60,
             return {}
         readings = news_feed.run(tickers, limit=limit)
         rows = {t: r.to_dict() for t, r in readings.items()}
+        asked, before = list(rows), p.news_watch or {}
         if merge:
-            old = (p.news_watch or {}).get("rows") or {}
-            rows = {**old, **{t: r for t, r in rows.items() if not r["fetch_failed"] or t not in old}}
+            old = before.get("rows") or {}
+            # the reading it had stays, marked: the screens name it as not read now
+            rows = {**old, **{t: {**old[t], "fetch_failed": True} if r["fetch_failed"] and t in old else r for t, r in rows.items()}}
+            if len(rows) > 60:                      # the whole list is part of the book's one document
+                per = max(1, 720 // len(rows))
+                rows = {t: {**r, "headlines": (r.get("headlines") or [])[:per]} for t, r in rows.items()}
         triggered = sorted(t for t, r in rows.items()
                            if r.get("verdict") == "TRIGGER")
         unknown = sorted(t for t, r in rows.items() if r.get("fetch_failed"))
         prev = set((p.news_watch or {}).get("triggered") or [])
         p.news_watch = {
-            "ts": _dt.utcnow().isoformat(),
+            # the time of the last reading: a run that reached nobody read nothing
+            "ts": _dt.utcnow().isoformat() if not merge or any(not rows[t].get("fetch_failed") for t in asked) else before.get("ts", ""),
             "rows": rows,
             "triggered": triggered,
             "fetch_failed": unknown,

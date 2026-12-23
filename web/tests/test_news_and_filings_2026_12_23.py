@@ -120,7 +120,7 @@ def test_a_source_that_did_not_answer_is_not_no_news(client, world, monkeypatch)
 
 def test_an_order_without_a_value_or_without_known_sales(client, world):
     said = words(client.get("/chart/PTCIL/news").text)
-    assert "The order's value is not in NSE's summary; see the document." in said
+    assert "The app could not read one value for this order; see the text and the document." in said
     world.sales = (None, "last year's sales are not stored for this company"); cn._KEPT.clear()
     said = words(client.get("/chart/KEC/news").text)
     assert "₹2,135.00 crore · last year's sales are not stored for this company" in said and "% of last year" not in said
@@ -142,6 +142,13 @@ def test_last_years_sales_come_from_the_statements():
     crore, year = SALES("TCS.NS")
     assert 200000 < crore < 400000 and year.endswith("-03-31")
     assert SALES("NOSUCH.NS") == (None, "last year's sales are not stored for this company")
+
+
+def test_sales_of_two_years_ago_are_not_last_years(monkeypatch):
+    monkeypatch.setattr(clock, "ist_now", lambda: datetime(2026, 12, 23, 18, 0, tzinfo=clock.IST))
+    assert SALES("NESTLEIND.NS") == (None, "the last stored year's sales are old (year to 2025-03-31)")
+    monkeypatch.setattr(clock, "ist_now", lambda: datetime(2026, 9, 1, 18, 0, tzinfo=clock.IST))
+    assert SALES("NESTLEIND.NS")[1] == "2025-03-31"                                         # 17 months: still the last one reported
 
 
 # ------------------------------------------------------------------ the news job
@@ -167,13 +174,36 @@ def test_held_news_joins_the_morning_and_a_failure_keeps_it(world, book, monkeyp
     assert nj._held("t") == "2 asked"
     w = book.news_watch
     assert w["rows"]["KEC.NS"]["why"] == "morning" and w["rows"]["TCS.NS"]["why"] == "now" and w["rows"]["ZZZ.NS"]["why"] == "morning"
-    assert w["triggered"] == ["KEC.NS", "TCS.NS", "ZZZ.NS"] and w["fetch_failed"] == [] and book.saves == 1
-    assert [j["ticker"] for j in book.decision_journal] == ["TCS.NS"]                       # the others were told in the morning
+    assert w["triggered"] == ["KEC.NS", "TCS.NS", "ZZZ.NS"] and w["fetch_failed"] == ["KEC.NS"] and book.saves == 1
+    assert [j.get("ticker", j["action"]) for j in book.decision_journal] == ["TCS.NS", "NEWS_FETCH_FAILED"]      # the others were told in the morning
+    assert w["ts"] and w["rows"]["KEC.NS"]["fetch_failed"] is True and w["rows"]["KEC.NS"]["verdict"] == "TRIGGER" and w["rows"]["ZZZ.NS"]["fetch_failed"] is False
     monkeypatch.setattr(nf, "run", lambda names, asof="", limit=0: {"KEC.NS": nf.NewsReading("KEC.NS", "", verdict="UNKNOWN", fetch_failed=True)})
     scheduler.run_news_feed("t", tickers=["KEC.NS"])
     assert list(book.news_watch["rows"]) == ["KEC.NS"] and book.news_watch["fetch_failed"] == ["KEC.NS"]      # the morning pass itself starts afresh
     book.positions = {}
     assert nj._held("t") == "nothing held"
+
+
+def test_when_nobody_could_be_read_the_time_does_not_move(client, world, book, monkeypatch):
+    book.news_watch = {"ts": "2026-12-22T03:50:00", "triggered": [], "rows": {t: {"verdict": "PASS", "fetch_failed": False, "why": "x", "tags": []} for t in book.positions}}
+    monkeypatch.setattr(nf, "run", lambda names, asof="", limit=0: {t: nf.NewsReading(t, "", verdict="UNKNOWN", fetch_failed=True) for t in names})
+    nj._held("t"); w = book.news_watch
+    assert w["ts"] == "2026-12-22T03:50:00" and w["fetch_failed"] == ["KEC.NS", "TCS.NS"] and book.decision_journal[-1]["action"] == "NEWS_FETCH_FAILED"
+    from trading.sector_events import unknown_feeds
+    assert unknown_feeds(book.positions, w["rows"]) == ["KEC.NS", "TCS.NS"]
+    monkeypatch.setattr(nf, "run", lambda names, asof="", limit=0: {t: nf.NewsReading(t, "", verdict="PASS") for t in names})
+    nj._held("t"); assert book.news_watch["ts"] > "2026-12-22T03:50:00" and book.news_watch["fetch_failed"] == []
+
+
+def test_a_large_books_news_stays_small(world, book, monkeypatch):
+    """The readings are part of the book's one document, which the database refuses past 16 MB."""
+    book.positions = {f"S{i}.NS": 1 for i in range(200)}
+    many = [nf.Headline("S wins an order", "x", "y", url="https://news.google.com/" + "a" * 360) for _ in range(12)]
+    monkeypatch.setattr(nf, "run", lambda names, asof="", limit=0: {t: nf.NewsReading(t, "", verdict="PASS", headlines=list(many)) for t in names})
+    nj._held("t"); rows = book.news_watch["rows"]
+    assert len(rows) == 200 and {len(r["headlines"]) for r in rows.values()} == {3} and len(json.dumps(rows)) < 500_000
+    book.positions = {"KEC.NS": 1}; book.news_watch = {}; nj._held("t")
+    assert len(book.news_watch["rows"]["KEC.NS"]["headlines"]) == 12
 
 
 def test_the_scan_lists_filings_are_kept(world, book, monkeypatch):
@@ -190,6 +220,17 @@ def test_the_scan_lists_filings_are_kept(world, book, monkeypatch):
     before = json.dumps(world.days)
     monkeypatch.setattr(cf, "fetch", lambda *a, **k: [r for r in cf.parse(REAL) if r["symbol"] == "BEML"])
     assert nj._filings("t") == "none of the scan list" and json.dumps(world.days) == before
+
+
+def test_a_weekends_order_stays_through_monday(world, book):
+    """Friday's last run is stored; Monday's first run reads from Friday, and the later ones must not begin on Sunday."""
+    for day, h in ((18, 21), (21, 8), (21, 12), (21, 17)):
+        world.now = datetime(2026, 12, day, h, 24, tzinfo=clock.IST); nj._filings("t")
+    assert [a.split()[1] for a in world.asked[-3:]] == ["2026-12-18"] * 3 and nj.latest(nj.FILINGS)["since"] == "2026-12-18"
+    world.now = datetime(2026, 12, 22, 8, 24, tzinfo=clock.IST); nj._filings("t")
+    assert world.asked[-1].startswith("nse 2026-12-21 2026-12-22")
+    world.down = {"db"}; n = len(world.asked)                                               # an unread store: no guess that would replace a day
+    assert nj.run("t", held=False)["filings"] == "failed: RuntimeError" and len(world.asked) == n
 
 
 def test_an_unanswered_question_keeps_its_last_headlines(world, monkeypatch):
@@ -233,7 +274,7 @@ def test_new_orders_on_scan_the_biggest_share_first(client, world, book, monkeyp
     panel = mp.filings_panel()
     assert [r["symbol"] for r in panel["orders"]] == ["SKIPPER", "KEC", "PARIN"] and panel["n"] == len(doc["rows"]) == 3
     html = client.get("/scan").text
-    assert "data-scan-orders" in html and html.index("SKIPPER.NS") < html.index("/chart/KEC.NS") and "33.0%" in html
+    assert "data-scan-orders" in html and html.index("SKIPPER.NS") < html.index("/chart/KEC.NS") and "33.0%" in html and "year to 2026-03-31" in html
     assert "nothing is bought, sold or scored on them" in words(html)
     world.days.clear()
     assert mp.filings_panel() == {} and "data-scan-filings" not in client.get("/scan").text
@@ -248,7 +289,10 @@ def test_the_den_shows_the_headlines_and_the_premiums_range(client, world, monke
     monkeypatch.setattr(vv, "sentiment_inputs", lambda cfg, p, vix: {"vix": pd.Series([16.0] * 2599 + [12.96], index=pd.bdate_range(end="2026-12-22", periods=2600)),
                                                                      "breadth_pct": None})
     html = client.get("/den").text; said = words(html)
-    assert 'data-world-topic="Sanctions"' in html and "Rupee falls &lt;script&gt;" in html and "not answered last time; older" in said and 'data-world-topic="Elections"' not in html
+    assert 'data-world-topic="Sanctions"' in html and "Rupee falls &lt;script&gt;" in html and "not answered last time; older" in said
+    assert "Elections (no headline)" in said and "War and borders (no headline)" in said
+    world.days[nj.WORLD]["2026-12-22"]["failed"] = ["War and borders"]
+    assert "War and borders (not answered)" in words(client.get("/den").text)               # first run: nothing older to show
     line = said[said.index("The app uses a fixed"):][:330]
     assert line.startswith("The app uses a fixed 5.0%. By India VIX (13.0 on 2026-12-22, ten-year middle 16.0) it would be 4.1% to 4.5%"), line
     assert "context targets +" in line and "no target uses it" in line, line
@@ -303,6 +347,8 @@ def test_a_typed_change_moves_only_this_answer(client, free, monkeypatch):
 def test_a_company_whose_sales_do_not_enter(client, free, monkeypatch):
     assert "valued on its book value" in revalue.run("HDFCBANK.NS", {"sales_pct": 10.0, "margin_pp": 0.0})["why"]
     assert "No fair value to change" in revalue.run("NOSUCH.NS", {"sales_pct": 10.0, "margin_pp": 0.0})["why"]
+    both = words(client.get("/chart/SAIL/revalue?sales_pct=10&margin_pp=20").text)
+    assert "a margin change does not move it" in both and "a margin change does not move it" not in words(client.get("/chart/TCS/revalue?sales_pct=10&margin_pp=2").text)
     steel = client.get("/chart/SAIL/revalue?margin_pp=-1").text
     assert "average margin of the last years" in words(steel) and 'data-revalue="ok"' in steel
     assert "not a number" in words(client.get("/chart/SAIL/revalue?margin_pp=x").text) and "not on the exchange" in words(client.get("/chart/NOSUCH/revalue?margin_pp=1").text)

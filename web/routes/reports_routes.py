@@ -165,7 +165,8 @@ def _generate_all(only: str | None = None) -> Dict[str, Optional[str]]:
     if only in (None, "positions"):
         tickers = [pos.ticker for pos in portfolio.positions.values()]
         live, _ = app_state.marks(tickers)
-        from .. import price_labels                       # row D23: the screens' own words
+        from .. import price_labels                       # row D23: the screens' own words, prices and split step
+        live = price_labels.own_basis(portfolio, live)
         said = {pos.ticker: price_labels.of(pos, live) for pos in portfolio.positions.values()}
         prices = {t: x["price"] for t, x in said.items()}
         price_source = {t: x["text"] for t, x in said.items()}

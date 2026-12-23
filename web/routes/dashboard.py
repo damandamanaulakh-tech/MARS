@@ -129,18 +129,11 @@ def dashboard(request: Request):
     # row S20 (review of 15 Dec, round 2): a holding whose split/bonus is still
     # open is valued at its last price on its own basis, never at a price that
     # already shows the action (that read as a false loss)
-    from zoneinfo import ZoneInfo
-    from trading.portfolio_marks import book_prices as _book_prices
-    _today = datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()
-    try:        # row S23 (review): a split/bonus due today and not applied yet
-        _due = state.engine()._ca_due_not_applied(list(live_prices or {}), _today)
-    except Exception:                                   # noqa: BLE001
-        _due = set()
-    shown = _book_prices(p, live_prices, _today, due=_due)
+    from .. import price_labels
+    shown = price_labels.own_basis(p, live_prices)
     live_prices = shown
     # Row D23: a quote, else the last price the book kept, else the entry price,
     # the order the engine values the book in; the fund block says which.
-    from .. import price_labels
     labels = {pos.ticker: price_labels.of(pos, live_prices) for pos in p.positions.values()}
     prices = {t: x["price"] for t, x in labels.items()}
     deployed = p.deployed_value(prices)

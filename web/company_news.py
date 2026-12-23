@@ -19,6 +19,7 @@ KEEP_S = 1800.0             # row D6: kept for 30 minutes
 RETRY_S = 120.0             # a source that did not answer is asked again after this
 FILING_DAYS = 45            # one quarter's results and what followed them
 SHOW_FILINGS = 20
+OLD_SALES = 550             # days: a year end older than about 18 months is not "last year"
 MAX_KEPT = 60               # stocks held in memory
 _KEPT: dict = {}
 _LOCK = threading.Lock()
@@ -38,7 +39,10 @@ def sales_crore(ticker: str) -> tuple:
     sales = (rec.get("fields") or {}).get("revenue")
     if not isinstance(sales, (int, float)) or sales <= 0:
         return None, "last year's sales are not stored for this company"
-    return sales / 1e7, rec.get("period_end") or ""
+    year = str(rec.get("period_end") or "")
+    if year < (clock.ist_now().date() - timedelta(days=OLD_SALES)).isoformat():
+        return None, f"the last stored year's sales are old (year to {year or 'unknown'})"
+    return sales / 1e7, year
 
 
 def _filings(ticker: str, today: date) -> dict:

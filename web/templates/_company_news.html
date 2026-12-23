@@ -12,7 +12,7 @@
   <div class="py-1.5 border-b border-line/60 last:border-0">
     <span class="whitespace-nowrap font-mono text-[10px]">{{ r.at }}</span> <span class="font-semibold text-ink">{{ r.kind }}</span>{% if r.url %} · <a href="{{ r.url }}" target="_blank" rel="noopener noreferrer" class="underline">document</a>{% endif %}
     {% if r.crore %}<div class="text-ink" data-order-crore="{{ r.crore }}">Order: <b>₹{{ r.crore | inr(2) }} crore</b>{% if r.share is not none and r.share is defined %} = <b data-order-share="{{ r.share }}">{{ r.share }}% of last year's sales</b> (year to {{ r.year }}){% else %} · {{ r.year or "last year's sales are not stored" }}{% endif %}. Read by the app from NSE's summary; check the document.</div>
-    {% elif r.kind == order_kind %}<div data-order-unknown>The order's value is not in NSE's summary; see the document.</div>{% endif %}
+    {% elif r.kind == order_kind %}<div data-order-unknown>The app could not read one value for this order; see the text and the document.</div>{% endif %}
     <div>{{ r.text }}{% if r.summary %} <span class="text-ink-faint">(NSE's summary)</span>{% endif %}</div>
   </div>
   {% endfor %}

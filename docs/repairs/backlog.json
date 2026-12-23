@@ -6746,5 +6746,33 @@
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""
+  },
+  {
+    "id": "NEW-40",
+    "priority": "P3",
+    "area": "Data",
+    "finding": "A stock's page shows no news; the size of an order a company tells NSE is never read; no world headlines and one fixed risk premium beside the valuation; no option pool; four screens call the same price by different names and value a holding without a quote differently.",
+    "impact": "None on buys, sells, stops, scores or targets. The Dashboard, Positions and the download value a holding without a quote at its last kept price, as the engine does.",
+    "source_severity": "MEDIUM",
+    "source_status": "Upgrade table rows D6, D23, D40, D41 (approved)",
+    "updated_state": "LOCAL_TESTED",
+    "review_note": "",
+    "draft_state": "BUILT",
+    "proposed_fix": "Ask Google News and NSE when the page opens; read the order value from NSE's summary and show it as a share of last year's sales; store the scan list's filings and the market's headlines four times a day; a re-value form; the option pool from the shareholding filing; one wording for prices and three facts about the Upstox login.",
+    "effort": "M",
+    "source_evidence": "docs/repairs/releases/2026-12-23-news-filings-and-price-labels.md",
+    "source_origin": "MARS Upgrade Table rows D6, D23, D40, D41",
+    "owner_decision": "Rows D6, D23, D40, D41 approved; 23 Dec 2026: Keep shipping the pending approved.",
+    "owner_note": "",
+    "current_evidence": "docs/repairs/releases/2026-12-23-news-filings-and-price-labels.md",
+    "related_id": "",
+    "acceptance": "A stock with a new order shows its value and share of sales on /chart; Scan lists the day's orders; /den shows headlines read today; the header shows the login's end and the last live price.",
+    "workflow": "IN_PROGRESS",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "web/tests/test_news_and_filings_2026_12_23.py (28), trading/tests/test_company_filings_2026_12_23.py (70), web/tests/test_price_labels_2026_12_23.py (28). Independent review: 19 points, all fixed. Mutation check and full suite pending.",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": ""
   }
 ]

@@ -266,14 +266,7 @@ def positions_view(
     # row S20 (review of 15 Dec, round 2): a holding whose split/bonus is still
     # open is shown at its last price on its own basis, not at a price that
     # already shows the action (a false loss, a false 'stop met')
-    from trading import corporate_actions as _ca
-    from trading.portfolio_marks import book_prices as _book_prices
-    _today = _ca._ist_date(datetime.utcnow()).isoformat()
-    try:        # row S23 (review): a split/bonus due today and not applied yet
-        _due = state.engine()._ca_due_not_applied(list(prices or {}), _today)
-    except Exception:                                   # noqa: BLE001
-        _due = set()
-    prices = _book_prices(p, prices, _today, due=_due)
+    prices = price_labels.own_basis(p, prices)
 
     # F4: latest journaled current_score per ticker (from HOLD entries) so we
     # can flag positions decaying toward the score-decay exit floor — each

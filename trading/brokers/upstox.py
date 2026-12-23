@@ -24,7 +24,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass, field
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone
 from typing import Optional
 from urllib.parse import quote, urlencode
 
@@ -76,6 +76,9 @@ class UpstoxClient:
     user_id: Optional[str] = None
     user_name: Optional[str] = None
     connected_at: Optional[str] = None  # ISO timestamp
+    # Row D23: when Upstox last answered 401 to a price request (the login is
+    # refused although it has not reached 03:30); cleared by the next accepted one.
+    refused_at: Optional[datetime] = None
 
     @classmethod
     def from_env(cls) -> "UpstoxClient":
@@ -585,8 +588,11 @@ class UpstoxClient:
                 r.raise_for_status()
                 data = r.json().get("data") or {}
             except (httpx.HTTPError, UpstoxAuthError, ValueError) as e:
+                if getattr(getattr(e, "response", None), "status_code", None) == 401:
+                    self.refused_at = datetime.now(timezone.utc)
                 log.warning("Upstox get_ltp batch of %d failed: %s", len(chunk), e)
                 continue
+            self.refused_at = None
             if not isinstance(data, dict):
                 continue
             wanted = set(chunk)

@@ -48,6 +48,8 @@ def run(ticker: str, change: dict) -> dict:
         if (before.get("range") or {}).get("base") is None:
             return {"why": f"No fair value to change: {(before.get('range') or {}).get('why') or 'not enough data'}."}
         after = chain.row_for(ticker, cfg, p, typed_change=change)
+        # a company valued at its average margin ignores a margin change: said, not hidden behind the sales
+        alone = chain.row_for(ticker, cfg, p, typed_change={**change, "margin_pp": 0.0}) if change["sales_pct"] and change["margin_pp"] else before
     except Exception as e:                                  # noqa: BLE001
         log.exception("re-value %s", ticker)
         return {"why": f"The valuation did not finish ({type(e).__name__})."}
@@ -55,4 +57,5 @@ def run(ticker: str, change: dict) -> dict:
     if b.get("base") is None:
         return {"why": f"With this change there is no fair value: {b.get('why') or 'the numbers do not work out'}."}
     return {"before": a["base"], "after": b["base"], "low": b.get("low"), "high": b.get("high"), "price": before.get("price"),
-            "price_date": before.get("price_date"), "change_pct": (b["base"] / a["base"] - 1) * 100 if a["base"] else None, "change": change}
+            "price_date": before.get("price_date"), "change_pct": (b["base"] / a["base"] - 1) * 100 if a["base"] else None, "change": change,
+            "margin_ignored": bool(change["margin_pp"]) and (alone.get("range") or {}).get("base") == b["base"]}

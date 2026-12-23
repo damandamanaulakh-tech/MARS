@@ -34,6 +34,18 @@ def test_the_order_value_of_a_real_filing(symbol):
     ("This adds to a previous order of Rs. 900 crore. The new one is Rs. 64.78 Crore.", 64.78),
     ("The contract, valued at Rs. 1,395.99 Lakhs, was surrendered and terminated.", None),              # the order has ended
     ("A performance guarantee of Rs. 5 crore is due.", None),
+    ("supply of 2.5 lakh smart meters valued at Rs 180 crore", 180.0), ("5 lakh tonnes of coal, worth Rs. 212.40 crore", 212.4),     # a quantity is no money
+    ("1.2 crore litres of ethanol, aggregating to approximately INR 72 crore", 72.0), ("13Cr L80 tubing worth Rs 330 crore", 330.0),
+    ("1,200 CR coils worth Rs 8 crore", 8.0), ("USD 5 lakh (approximately Rs 4.5 crore)", 4.5), ("worth USD 23.5 lakhs", None),
+    ("The aggregate cumulative maximum contract value is 194.49 Crore, inclusive of GST.", 194.49),
+    ("a Letter of Award worth Rs 1.2 lakh crore", 120000.0), ("Rs 0.85 lakh crore", 85000.0), ("worth Rs 2,500 million", 250.0), ("Rs 45.5 Mn", 4.55),
+    ("Rs 1.5 billion", 150.0), ("an order worth Rs 120 crore from NTPC, taking its order book to Rs 1,500 crore", 120.0),
+    ("Its order book of Rs 1,500 crore grew by an order worth Rs 120 crore", 120.0),
+    ("worth Rs 75 crore from NHPC. The agreement can be terminated with 30 days' notice.", 75.0), ("The Rs 75 crore order has been cancelled.", None),
+    ("worth Rs 1,000 crore. The share of X Limited is Rs 260 crore", None), ("a joint venture won an order of Rs 1,000 crore", None),     # not all of it is the company's
+    ("reduced from Rs 500 crore to Rs 350 crore", None), ("increasing the value by Rs 30 crore", None), ("between Rs 1,000 crore and Rs 2,500 crore", None),
+    ("Rs 1,000 crore to Rs 2,500 crore", None), ("Rs 2.5 crore per month for 36 months, for a total of Rs 90 crore", 90.0), ("Rs 2.5 crore per month", None),
+    ("Two orders of Rs 40 crore and Rs 60 crore, in total Rs 100 crore", 100.0), ("A revised order for 5,000 units from APEPDCL, valued at Rs. 58.89 Crore", 58.89),
     ("", None), (None, None)])
 def test_which_amount_is_the_order(text, crore):
     assert cf.order_crore(text) == crore
@@ -77,9 +89,12 @@ def test_the_new_families(title, tag):
     assert tag in nf.classify_headline(title)[0]
 
 
-def test_a_launch_or_a_meeting_alone_is_no_event():
-    for title in ("Lupin launches Esiflo inhaler range in India", "Lupin investor day on Monday"):
-        assert nf.judge("LUPIN.NS", [nf.Headline(title, "", "")], "").verdict == "PASS"
+def test_the_new_labels_make_no_event_however_often_they_are_told():
+    """A stock with a news event stays on the scan list at the weekly rebuild, so a new label must not make one."""
+    titles = ["Lupin launches Esiflo inhaler range in India", "Lupin unveils a new product", "Lupin rolls out its app", "Lupin investor day on Monday",
+              "Lupin emerges as lowest bidder", "Lupin declared L-1 bidder"]
+    got = nf.judge("LUPIN.NS", [nf.Headline(t, "", "") for t in titles * 3], "")
+    assert got.verdict == "PASS" and got.opp_score == got.risk_score == 0 and set(got.tags) == {"launch", "management_meeting", "lowest_bidder"}
     assert "launch" not in nf.classify_headline("Lupin launches buyback of shares")[0]
     assert "lowest_bidder" not in nf.classify_headline("KEC at L1 support as shares fall")[0]
 
@@ -112,6 +127,17 @@ def test_headlines_are_newest_first_and_the_card_asks_once(monkeypatch):
     assert nf.fetch_headlines("SKIPPER.NS", attempts=1, timeout=10.0) is None and calls == [10.0]
     calls.clear()
     assert nf.fetch_headlines("SKIPPER.NS") is None and [c for c in calls if not isinstance(c, tuple)] == [nf.FETCH_TIMEOUT] * 3
+
+
+def test_a_page_that_is_no_feed_is_no_answer(monkeypatch):
+    class Page:
+        __enter__ = lambda s: s
+        __exit__ = lambda s, *a: False
+        read = lambda s: b"<!doctype html><title>Before you continue to Google</title>"
+    asked = []
+    monkeypatch.setattr(nf.urllib.request, "urlopen", lambda req, timeout: asked.append(1) or Page()); monkeypatch.setattr(nf.time, "sleep", lambda s: None)
+    assert nf.fetch_headlines("SKIPPER.NS") is None and len(asked) == 3
+    assert nf.read_stock("SKIPPER.NS").verdict == "UNKNOWN"
 
 
 # ------------------------------------------------------------------ the market's headlines
