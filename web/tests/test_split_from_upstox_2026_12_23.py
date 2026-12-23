@@ -47,10 +47,10 @@ def book(monkeypatch):
     monkeypatch.setattr(ca, "store_rows", lambda syms: [])
     monkeypatch.setattr(ca, "window_rows", lambda sym, today=None: [])
     ca.set_from_history("", {})
-    job._ANSWERED.clear()
+    job._READ.clear()
     yield p
     ca.set_from_history("", {})
-    job._ANSWERED.clear()
+    job._READ.clear()
     p.positions, p.decision_journal[:] = held, lines
 
 
@@ -165,9 +165,9 @@ def test_the_stocks_not_reached_come_first_next_time_and_are_named_once(book, mo
     assert job.run("08:57", AT, up) == {} and [a[0] for a in up.asked] == names[:3] and len(_unread(book)) == before
     up.asked.clear()
     assert job.run("09:06", AT.replace(hour=9, minute=6), up) == {"S5": 20.0} and [a[0] for a in up.asked] == names[3:]
-    assert job._ANSWERED["left"] == [] and len(_unread(book)) == before
+    assert job._READ["left"] == [] and len(_unread(book)) == before
     bad = Upstox({t: "refused" for t in names[:2]})
-    job._ANSWERED.clear()
+    job._READ.clear()
     job.run("09:06", AT, bad)
     job.run("09:06", AT, bad)
     assert len(_unread(book)) == before + 1 and _unread(book)[-1]["tickers"] == names[:2] and _unread(book)[-1]["count"] == 2
@@ -221,6 +221,88 @@ def test_a_reading_from_before_upstox_divides_is_taken_again(book):
     assert ca.from_history(TODAY) == {"BOSCHLTD": 20.0}
 
 
+def test_an_undivided_answer_before_the_open_is_asked_again_where_the_next_one_fails(book):
+    _hold(book, _pos("BOSCHLTD.NS"))
+    up = Upstox({})
+    job.run("08:57", AT, up)                                           # not divided yet
+    up.divide["BOSCHLTD.NS"] = "refused"
+    job.run("09:06", AT.replace(hour=9, minute=6), up)
+    assert job._READ["left"] == ["BOSCHLTD.NS"]
+    up.divide["BOSCHLTD.NS"] = 20.0
+    job.first_of_day("session", AT.replace(hour=9, minute=20), up)
+    assert ca.from_history(TODAY) == {"BOSCHLTD": 20.0}
+
+
+def test_a_stock_read_this_morning_and_not_reached_later_is_not_unread(book, monkeypatch):
+    monkeypatch.setattr(job, "AT_ONCE", 1)
+    _hold(book, _pos("BOSCHLTD.NS"), _pos("TCS.NS"))
+    job.run("08:57", AT, Upstox({}))
+    job.run("09:06", AT.replace(hour=9, minute=6), Upstox({}), budget_s=-1.0)
+    assert job._READ["left"] == []
+    job._READ["read"]["TCS.NS"] = AT.replace(hour=6)                   # last read at night: that says nothing about today
+    job.run("09:06", AT.replace(hour=9, minute=7), Upstox({}), budget_s=-1.0)
+    assert job._READ["left"] == ["TCS.NS"]
+
+
+def test_an_exit_check_waits_for_a_reading_that_is_running(book):
+    import threading
+    _hold(book, _pos("BOSCHLTD.NS"), _pos("TCS.NS"))
+    at, inside, go = AT.replace(hour=10), threading.Event(), threading.Event()
+
+    class Slow(Upstox):
+        def ask_daily_candles(self, *a, **kw):
+            inside.set()
+            assert go.wait(10)
+            return super().ask_daily_candles(*a, **kw)
+
+    first, seen = Slow({"BOSCHLTD.NS": 20.0}), []
+    one = threading.Thread(target=job.first_of_day, args=("a", at, first))
+    one.start()
+    assert inside.wait(10)
+    second = Upstox({})
+    two = threading.Thread(target=lambda: (job.first_of_day("b", at, second), seen.append(ca.from_history(TODAY))))
+    two.start()
+    two.join(0.3)
+    assert two.is_alive() and not seen                                 # it has not gone on to the stops
+    go.set()
+    one.join(10), two.join(10)
+    assert seen == [{"BOSCHLTD": 20.0}] and not second.asked           # and asks nothing a second time
+
+
+def test_the_record_of_announcements_is_read_once_for_all_stocks(book, monkeypatch):
+    calls = []
+    rows = [{"symbol": "BOSCHLTD", "exDate": "23-Dec-2026", "subject": SPLIT}, {"symbol": "TCS", "exDate": "23-Dec-2026", "subject": "Demerger"}]
+    monkeypatch.setattr(ca, "store_rows", lambda syms: calls.append(list(syms)) or rows)
+    _hold(book, _pos("BOSCHLTD.NS"), _pos("TCS.NS"), _pos("INFY.NS"))
+    assert job.run("08:57", AT, Upstox({"BOSCHLTD.NS": 5.0, "TCS.NS": 2.0, "INFY.NS": 2.0})) == {"BOSCHLTD": 5.0, "INFY": 2.0}
+    assert calls == [["BOSCHLTD", "INFY", "TCS"]]
+
+
+def test_a_holding_with_only_its_last_price_is_asked_while_an_action_is_open(book):
+    pos = _pos("BOSCHLTD.NS", marks={"2026-12-22": 41000.0}, entry=20500.0)
+    _hold(book, pos)
+    assert job.run("08:57", AT, Upstox({"BOSCHLTD.NS": 20.0})) == {}
+    pos.ca_pending = {"BOSCHLTD|2026-12-22": {"state": "waiting", "ratio": 5.0, "ex_date": "2026-12-22", "beyond": True}}
+    assert job.run("08:57", AT, Upstox({"BOSCHLTD.NS": 20.0})) == {"BOSCHLTD": 20.0}
+
+
+def test_the_five_minute_pass_asks_first_too(monkeypatch):
+    from trading import intraday_recovery as ir
+    from web import scheduler
+    order = []
+    monkeypatch.setattr("trading.calendars.is_market_open", lambda *a: True)
+    monkeypatch.setattr(ir, "first_bar_complete", lambda *a: True)
+    monkeypatch.setattr(ir, "auto_entry_allowed", lambda *a: True)
+    monkeypatch.setattr(scheduler, "_degraded_halt", lambda *a: False)
+    from trading import modes
+    real = modes.holding_mode_lock
+    monkeypatch.setattr(modes, "holding_mode_lock", lambda **kw: order.append("lock") or real(**kw))
+    monkeypatch.setattr(job, "first_of_day", lambda where: order.append(where))
+    monkeypatch.setattr(type(state.engine()), "scan", lambda self, **kw: order.append("scan") or type("R", (), {"opened": [], "ranked": [], "picks": []})())
+    scheduler._intraday_side_pass()
+    assert order == ["intraday-5m", "lock", "scan"]                    # never a slow answer while the book is locked
+
+
 def test_a_fault_never_reaches_the_scheduler(book, monkeypatch):
     _hold(book, _pos("BOSCHLTD.NS"))
     monkeypatch.setattr("trading.brokers.upstox_instruments.to_instrument_keys", lambda ts: 1 / 0)
@@ -245,9 +327,9 @@ def test_every_exit_check_asks_first(book, monkeypatch, name):
     monkeypatch.setattr(scheduler, "_ca_window_ask", lambda *a, **k: None)
     said, order = [], []
     monkeypatch.setattr(job, "first_of_day", lambda where: (said.append(where), order.append("read")))
-    monkeypatch.setattr(type(state.engine()), "apply_corporate_actions", lambda self, **kw: order.append("apply") or [])
+    monkeypatch.setattr(type(state.engine()), "apply_corporate_actions", lambda self, **kw: order.append(kw.get("prices_follow")) or [])
     getattr(scheduler, name)("session")
-    assert said == ["session"] and order[0] == "read"
+    assert said == ["session"] and order[0] == "read" and set(order[1:]) <= {True} and (name != "apply_corporate_actions_job" or order[1:])
 
 
 # ------------------------------------------------------------ the screens --

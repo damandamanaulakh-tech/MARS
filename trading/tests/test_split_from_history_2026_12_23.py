@@ -55,15 +55,27 @@ def test_nothing_is_read_from_prices_that_do_not_agree():
     assert ca.ratio_from_history({**MARKS, EX: 160.0}, {**HALF, EX: 160.0}, EX) == 2.0
 
 
-def test_with_an_announcement_undivided_prices_and_a_rare_ratio_are_told_too():
-    assert ca.ratio_from_history(MARKS, MARKS, EX, [5.0]) == 1.0
-    assert ca.ratio_from_history(MARKS, {d: v / 1.5 for d, v in MARKS.items()}, EX, [1.5]) == 1.5
-    assert ca.ratio_from_history(MARKS, {d: v / 7.0 for d, v in MARKS.items()}, EX, [2.0]) == 7.0      # measured: a split of 2 and a bonus of 5:2
-    one = {"2026-12-14": 320.0}
-    assert ca.ratio_from_history(one, {"2026-12-14": 320 / 7}, EX, [2.0]) is None                      # one day alone only as a known ratio
-    assert ca.ratio_from_history(one, {"2026-12-14": 64.0}, EX, [2.0]) == 5.0
-    assert ca.ratio_from_history(one, one, EX, [5.0]) == 1.0 and ca.ratio_from_history(one, one, EX) is None
-    assert ca.ratio_from_history(one, {"2026-12-14": 320 / 1.5}, EX, [1.5]) == 1.5
+def _by(ratio, off=(1.0, 1.0, 1.0)):
+    return {d: v / ratio * f for (d, v), f in zip(MARKS.items(), off)}
+
+
+def test_with_an_announcement_undivided_prices_and_a_missing_part_are_told_too():
+    read = lambda ratio, told, **kw: ca.ratio_from_history(MARKS, _by(ratio, **kw), EX, told)
+    assert read(1.0, [5.0]) == 1.0 and read(1.5, [1.5]) == 1.5 and read(1.0, [1.1]) == 1.0 and read(1.1, [1.1]) == 1.1
+    assert read(7.0, [2.0]) == 7.0 and read(3.0, [1.5]) == 3.0 and read(20.0, [5.0]) == 20.0 and read(2.5, [1.25, 2.0]) == 2.5 and read(6.6, [6.0]) == 6.0      # within 10%: the announced one
+    # the announced ratio is right unless the prices clearly say another; a measured number is never used
+    assert read(3.0, [3.0], off=(1.0, 0.935, 1.0)) == 3.0 and read(2.0, [2.0], off=(0.95, 0.94, 0.95)) == 2.0 and read(1.0, [5.0], off=(0.96, 0.96, 0.95)) == 1.0
+    assert read(5.0 * 1.4, [5.0]) is None and read(2.23, [2.0]) is None                              # between two: neither
+    assert read(0.1, [0.1]) == 0.1
+    assert read(10.6, [5.0, 2.0]) == 10.0 and read(10.6, [5.0]) == 11.0                               # two announced: their product comes first
+
+
+def test_one_day_may_be_off_by_a_days_move_but_not_by_a_split():
+    odd = lambda f, ratio=20.0: ca.ratio_from_history(MARKS, _by(ratio, off=(1.0, f, 1.0)), EX)
+    assert odd(1.06) == 20.0 == odd(0.87) and odd(1.3) is None and odd(0.5) is None
+    assert ca.ratio_from_history(MARKS, _by(20.0, off=(1.06, 1.0, 0.94)), EX) is None                 # two of three
+    two = dict(list(MARKS.items())[:2])
+    assert ca.ratio_from_history(two, _by(20.0, off=(1.12, 1.0, 1.0)), EX) is None                    # one of two
 
 
 def test_the_known_ratios_cover_what_nse_companies_announce():
@@ -89,8 +101,8 @@ def test_the_unannounced_split_is_applied_before_the_stop_can_read_it(eng):
     assert "read from Upstox's price history; no announcement on record" in line["why"] and "1 share becomes 2" in line["why"]
     # once only, today and on the days after
     assert _run(eng, [], _quotes(161.0)) == [] and pos.qty == 200
-    ca.set_from_history("2026-12-16", {"BLSE": 2.0})
-    assert ca.action_from_history(pos, "2026-12-16", 80.0) is None
+    assert ca.from_history(EX) == {}                                     # the reading was laid beside the old prices
+    assert ca.ratio_from_history(pos.session_marks, HALF, "2026-12-16") is None      # read again: nothing left
 
 
 def test_a_late_announcement_is_not_a_second_split(eng):
@@ -184,13 +196,12 @@ def test_no_sale_and_no_mark_at_the_new_price_with_the_old_quantity(eng):
     assert pos.last_mark["price"] == 318.0
 
 
-def test_a_holding_bought_today_or_restated_lately_is_left_alone(eng):
+def test_a_holding_bought_today_or_with_an_action_open_is_left_alone(eng):
     pos = _held(eng, entry_date=datetime(2026, 12, 15, 4, 0))
     assert _run(eng, [], _quotes(161.0)) == [] and pos.qty == 100
-    for key, held in (("BLSE|2026-12-08", True), ("BLSE|2026-11-20", False), ("damaged", True)):
-        pos = _held(eng)
-        pos.ca_applied = [key]
-        assert (ca.action_from_history(pos, EX, 161.0) is None) is held, key
+    pos = _held(eng)
+    pos.ca_applied = ["BLSE|2026-12-08"]                                 # an earlier one: its prices are restated, so this is a second split
+    assert ca.action_from_history(pos, EX, 161.0)["ratio"] == 2.0
     pos = _held(eng)
     pos.ca_pending = {"BLSE|2026-12-14": {"state": "waiting", "ratio": 5.0, "ex_date": "2026-12-14"}}
     assert ca.action_from_history(pos, EX, 161.0) is None                # an announced one is being judged
@@ -276,6 +287,12 @@ def test_the_part_is_not_replaced_while_the_price_does_not_show_the_whole(eng):
     for r in (1.0, 5.1):
         ca.set_from_history(EX, {"BLSE": r})
         assert ca.whole_action(pos, act, EX, 320 / r) is act
+    merge = _act(ratio=0.5, subject="Consolidation", kind="consolidation")
+    small = _act(ratio=1.1, subject="Bonus 1:10")
+    ca.set_from_history(EX, {"BLSE": 1.65})
+    assert ca.whole_action(pos, small, EX, 255.0) is small and ca.whole_action(pos, small, EX, 200.0)["ratio"] == 1.65      # 255 is nearer the old basis
+    ca.set_from_history(EX, {"BLSE": 1.25})
+    assert ca.whole_action(pos, merge, EX, 256.0) is merge                # a small ratio is no proof against a larger one
 
 
 def test_a_real_crash_is_sold_once_upstox_says_nothing_was_divided(eng):
@@ -340,3 +357,182 @@ def test_a_stored_close_upstox_has_divided_is_no_mark_while_the_reading_waits(en
 def test_before_the_open_nothing_is_written(eng):
     pos = _held(eng, ratio=None)
     assert _run(eng, _act(**SPLIT5), _quotes(16.0, now=PRE_OPEN), now=PRE_OPEN) == [] and not pos.ca_pending
+
+
+# --------------------------------------------- the exit check as it runs --
+def _refresh(eng, monkeypatch, act, price, day=EX):
+    """One real exit check: the step without prices, the prices, the stop."""
+    import numpy as np
+    import pandas as pd
+    from trading import engine as em
+    now = _at(day)[1]
+    acts = act if isinstance(act, list) else [act]
+    close = np.linspace(300.0, 320.0, 300)
+    frame = pd.DataFrame({"Open": close, "High": close * 1.01, "Low": close * 0.99, "Close": close, "Volume": np.full(300, 5e6)},
+                         index=pd.bdate_range(end=pd.Timestamp("2026-12-14"), periods=300))
+    monkeypatch.setattr(ca, "actions_for_many", lambda syms, *a: {"BLSE": acts})
+    monkeypatch.setattr(em, "fetch_daily", lambda tickers, period="6mo": {t: frame.copy() for t in ([tickers] if isinstance(tickers, str) else tickers)})
+    monkeypatch.setattr(em, "routed_fetch_quotes", lambda tickers, upstox_client=None: _quotes(price, now) if isinstance(price, float) else price)
+
+    class Clock(datetime):
+        @classmethod
+        def utcnow(cls):
+            return now
+    monkeypatch.setattr(em, "datetime", Clock)
+    eng.refresh()
+    return eng.portfolio.positions.get("BLSE.NS")
+
+
+@pytest.mark.parametrize("part,whole", [(1.5, 3.0), (1.1, 5.5), (1.1, 11.0), (1.25, 2.5), (0.8, 0.1), (2.0, 4.0)])
+def test_the_exit_check_never_sells_a_part_of_an_action(eng, monkeypatch, part, whole):
+    """Review of 23 Dec: every check asks once without prices, and that step applied a
+    small ratio at once: 1:2 on record, 3 true, sold as a stop loss."""
+    act = _act(ratio=part, subject="part")
+    pos = _held(eng, ratio=None)
+    assert _refresh(eng, monkeypatch, act, 320 / whole) is pos and pos.qty == 100 and pos.ca_pending[KEY]["beyond"]
+    pos = _held(eng, ratio=whole)
+    assert _refresh(eng, monkeypatch, act, 320 / whole) is pos and pos.qty == int(100 * whole + 1e-9)
+    assert not eng.portfolio.trades and not _journal(eng, "SELL")
+
+
+def test_the_exit_check_applies_a_small_bonus_with_its_price(eng, monkeypatch):
+    for ratio, px in ((1.1, 291.0), (1.5, 214.0)):
+        pos = _held(eng, ratio=None)
+        assert _refresh(eng, monkeypatch, _act(ratio=ratio, subject="Bonus"), px) is pos and pos.qty == int(100 * ratio + 1e-9), ratio
+    # ... and with no price for this stock, as before: at once where another one has a
+    # price, on the last day of its five sessions where none has
+    from trading import quote_evidence as qe
+    other = _pos(ticker="OTHER.NS")
+    for batch, day, qty in ((_quotes(325.0, ticker="OTHER.NS"), EX, 150), (qe.QuoteBatch({}, evidence={}), EX, 100), (qe.QuoteBatch({}, evidence={}), "2026-12-21", 150)):
+        pos = _held(eng, ratio=None)
+        eng.portfolio.positions["OTHER.NS"] = other
+        with monkeypatch.context() as m:
+            _refresh(eng, m, _act(ratio=1.5, subject="Bonus"), batch, day=day)
+        assert pos.qty == qty and not eng.portfolio.trades, day
+
+
+def test_the_intraday_close_with_prices_in_hand_decides_at_once(eng, monkeypatch):
+    from trading import engine as em
+    pos, seen = _held(eng, ratio=None), []
+    monkeypatch.setattr(em.ir, "ensure_book", lambda *a: False)
+    monkeypatch.setattr(em.ir, "is_due", lambda *a: True)
+    monkeypatch.setattr(em.ir, "in_session", lambda *a: True)
+    monkeypatch.setattr(eng, "_trading_allowed", lambda *a: True)
+    monkeypatch.setattr(eng, "_close", lambda *a, **k: None)
+    monkeypatch.setattr(em, "routed_fetch_quotes", lambda *a, **k: _quotes(320.0))
+    monkeypatch.setattr(eng, "_absorb_corporate_actions", lambda where, *a, **k: seen.append((where, k.get("prices_follow"))))
+    pos.intraday_close = {"deadline": "2026-12-15T09:55:00+00:00"}
+    eng._recover_intraday_locked(_quotes(320.0))
+    assert seen == [("intraday_close", False)]
+    seen.clear()
+    eng._recover_intraday_locked()
+    assert seen == [("intraday_close", True), ("intraday_close_quotes", None)]
+
+
+def test_the_job_before_the_check_leaves_the_part_to_it(eng, monkeypatch):
+    pos = _held(eng, ratio=3.0)
+    act = _act(ratio=1.5, subject="Bonus 1:2")
+    assert eng.apply_corporate_actions(today=date(2026, 12, 15), actions_for=lambda s: [act], now=AT_10, prices_follow=True) == [] and pos.qty == 100
+    # a caller with no prices to come decides on the announced ratio, as before
+    ca.set_from_history("", {})
+    assert len(eng.apply_corporate_actions(today=date(2026, 12, 15), actions_for=lambda s: [act], now=AT_10)) == 1 and pos.qty == 150
+
+
+def test_two_announced_actions_with_no_price_between_them_are_applied_in_turn(eng, monkeypatch):
+    acts = [_act(ex="2026-12-14", **SPLIT5), _act(ex=EX, ratio=2.0, subject="Bonus 1:1")]
+    for reading in (None, 10.0):
+        pos = _held(eng, ratio=reading, marks={"2026-12-10": 316.0, "2026-12-11": 322.0})
+        assert _refresh(eng, monkeypatch, acts, 32.0) is pos and pos.qty == 1000 and pos.stop_price == pytest.approx(30.4), reading
+        assert sorted(pos.ca_applied) == ["BLSE|2026-12-14", KEY] and not eng.portfolio.trades
+
+
+def test_a_reading_is_dropped_once_a_part_of_it_is_applied(eng):
+    """Applied on the announced ratio, the reading of the same morning would be counted again."""
+    pos = _held(eng, ratio=2.0)
+    assert len(_run(eng, _act(), _quotes(161.0))) == 1 and ca.from_history(EX) == {}
+    later = _act(ex=EX, ratio=5.0, subject="Split")
+    later["symbol"] = "OTHER"
+    assert _run(eng, [], _quotes(81.0)) == [] and pos.qty == 200         # a fall, not a second split
+
+
+def test_a_hold_ends_on_the_eleventh_session(eng):
+    """An Upstox that never answers, or prices that never agree: a real fall must be sold some day."""
+    pos, act = _held(eng, ratio=None), _act(ratio=2.0, subject="Bonus 1:1")
+    days = [d for d in ("2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24",
+                        "2026-12-28", "2026-12-29", "2026-12-30")]
+    assert ca.sessions_between(days[0], days[-1]) == 10
+    for day in days:
+        today, now = _at(day)
+        out = _run(eng, act, _quotes(100.0, now=now), now=now, today=today)
+        assert (len(out), pos.qty) == ((1, 200) if day == days[-1] else (0, 100)), day
+    assert not pos.ca_pending[KEY]["beyond"] and ca.price_conflict(pos, 100.0, days[-1]) is None
+
+
+def test_the_ten_sessions_start_again_when_the_price_was_back(eng):
+    pos, act = _held(eng, ratio=None), _act(**SPLIT5)
+    for day, px in ((EX, 20.0), ("2026-12-16", 318.0), ("2026-12-17", 20.0)):
+        today, now = _at(day)
+        assert _run(eng, act, _quotes(px, now=now), now=now, today=today) == []
+    assert pos.ca_pending[KEY]["beyond_since"] == "2026-12-17"
+
+
+def test_nses_full_row_ends_the_hold_after_the_five_sessions_too(eng):
+    pos = _held(eng, ratio=None)
+    assert _run(eng, _act(**SPLIT5), _quotes(16.0)) == [] and pos.ca_pending[KEY]["beyond"]
+    today, now = _at("2026-12-23")
+    assert _run(eng, _act(**SPLIT5), _quotes(16.0, now=now), now=now, today=today) == []
+    assert len(_run(eng, _act(ratio=20.0, subject="Split + Bonus 3:1", kind="split+bonus"), _quotes(16.0, now=now), now=now, today=today)) == 1
+    assert pos.qty == 2000 and pos.ca_applied == [KEY]
+    # a rights issue of the same day is no such row
+    pos = _held(eng, ratio=None)
+    _run(eng, _act(**SPLIT5), _quotes(16.0))
+    _run(eng, _act(ratio=20.0, subject="Rights", kind="rights"), _quotes(16.0, now=now), now=now, today=today)
+    assert pos.qty == 100
+
+
+def test_a_dividend_after_an_open_action_waits_for_it_and_is_paid_on_the_new_shares(eng):
+    pos = _held(eng, ratio=None, marks={"2026-12-10": 316.0, "2026-12-11": 322.0})
+    split = _act(ex="2026-12-14", **SPLIT5)
+    cash = eng.portfolio.cash
+    _dividend(eng, EX, [split])
+    assert eng.portfolio.cash == cash                                    # the split of the 14th is not settled
+    ca.set_from_history(EX, {"BLSE": 10.0})
+    _run(eng, split, _quotes(32.0))
+    assert pos.qty == 1000
+    cash = eng.portfolio.cash
+    _dividend(eng, EX, [split], amount=1.0)
+    assert eng.portfolio.cash - cash == pytest.approx(1000.0) and ca.covered_by_history(pos, EX) is None
+    _dividend(eng, "2026-12-14", [split], amount=2.0)                    # of the split's own day: on the old ones
+    assert eng.portfolio.cash - cash == pytest.approx(1200.0)
+
+
+def test_a_dividend_is_not_lost_when_the_action_never_settles(eng):
+    """The action has left the five sessions, the dividend is on its last day."""
+    pos = _held(eng, ratio=None)
+    oldest = ca.recent_sessions(date(2026, 12, 15))[-1]
+    cash = eng.portfolio.cash
+    _dividend(eng, oldest, [_act(ex="2026-12-08", **SPLIT5)])
+    assert eng.portfolio.cash - cash == pytest.approx(1000.0) and pos.qty == 100
+
+
+def test_an_already_divided_close_is_not_the_days_close_for_the_stop_watch(eng, monkeypatch):
+    import pandas as pd
+    from trading import engine as em
+
+    class Clock(datetime):
+        @classmethod
+        def utcnow(cls):
+            return AT_10
+    monkeypatch.setattr(em, "datetime", Clock)
+    from trading import stop_watch as sw
+    pos = _held(eng)
+    seen = []
+    monkeypatch.setattr(sw, "overdue", lambda p, *a, **k: seen.append(p.ticker))
+    monkeypatch.setattr(eng, "_ca_due_not_applied", lambda *a: set())
+    frame = {"BLSE.NS": pd.DataFrame({"Close": [160.0]}, index=[pd.Timestamp("2026-12-14")])}
+    judge = lambda: eng._stop_overdue_flags(frame, AT_10, marking_only=True)
+    judge()
+    assert seen == []
+    ca.set_from_history("", {})
+    judge()
+    assert seen == ["BLSE.NS"] and pos.qty == 100

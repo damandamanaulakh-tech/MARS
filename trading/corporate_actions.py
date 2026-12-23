@@ -1042,21 +1042,27 @@ def old_basis_mark(pos, ex_date_iso: str) -> Optional[tuple]:
 # The ratios at least two NSE companies have announced since 2010 and the price
 # can tell from a real move: 897 of the 908 such splits and bonuses on record.
 HISTORY_RATIOS = (2.0, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0, 7.5, 10.0, 11.0, 15.0, 20.0, 30.0)
+# Beside an announcement the whole ratio can also be the announced one times any of these
+# or a small one: a split and a bonus on one day with only one of them on record.
+SMALL_RATIOS = (1.1, 1.125, 1.2, 1.25, 4 / 3, 1.5)
 HISTORY_TOLERANCE = 0.04            # a day against the middle of all: the app's last price is not the official close
-RATIO_TOLERANCE = 0.03              # the middle of all against a known ratio
+RATIO_TOLERANCE = 0.045             # the middle of all against a company's ratio, in log terms
+HOLD_SESSIONS = 10                  # a price no ratio explains is not used for so long at most
+ANNOUNCED_TOLERANCE = 0.10          # ... and against the announced one, which is right unless clearly not
 _FROM_HISTORY: dict = {}            # {"day": IST day, "rows": {symbol: ratio}}: one morning's readings
 
 
 def same_ratio(a, b) -> bool:
-    return abs(float(a) / float(b) - 1) <= RATIO_TOLERANCE
+    return abs(math.log(float(a) / float(b))) <= RATIO_TOLERANCE
 
 
 def ratio_from_history(marks: dict, closes: dict, today_iso: str, announced=()) -> Optional[float]:
     """`marks` = the holding's own prices by day (session_marks), `closes` =
-    Upstox's closes of the same days as it gives them now. The ratio by which EVERY
-    day before today stands off, else None. Without an announcement only a known
-    ratio counts. With one (`announced` = its ratios) 1.0 says that Upstox has
-    divided nothing, and two days or more give even an unknown ratio as measured."""
+    Upstox's closes of the same days as it gives them now. The exact company ratio by
+    which the days before today stand off, all of them or, from three days on, all but
+    one (a price taken long before the close). None when no such ratio is clearly the nearest; the measured number itself is
+    never used. With an announcement (`announced` = its ratios) that ratio comes first,
+    and 1.0 says that Upstox has divided nothing."""
     x = []
     for day, mark in (marks or {}).items():
         m, c = _f(mark), _f((closes or {}).get(day))
@@ -1066,12 +1072,21 @@ def ratio_from_history(marks: dict, closes: dict, today_iso: str, announced=()) 
         return None
     x.sort()
     mid = (x[(len(x) - 1) // 2] + x[len(x) // 2]) / 2
-    if any(abs(v / mid - 1) > HISTORY_TOLERANCE for v in x):
+    off = [abs(v / mid - 1) for v in x]
+    if sum(o > HISTORY_TOLERANCE for o in off) > 1 or max(off) > 0.20:           # of two days both are off
         return None
-    known = min((*HISTORY_RATIOS, *announced, *((1.0,) if announced else ())), key=lambda r: abs(math.log(mid / r)))
-    if same_ratio(mid, known):
-        return float(known)
-    return round(mid, 2) if announced and len(x) > 1 else None
+    told = [float(r) for r in announced]
+    if len(told) > 1:
+        told.append(math.prod(told))
+    if told:
+        r = min((1.0, *told), key=lambda r: abs(math.log(mid / r)))
+        if abs(math.log(mid / r)) <= ANNOUNCED_TOLERANCE:
+            return r
+    known = {*HISTORY_RATIOS, *(round(a * k, 6) for a in told for k in (*SMALL_RATIOS, *HISTORY_RATIOS))}
+    near = sorted((abs(math.log(mid / r)), r) for r in known)
+    if near[0][0] > RATIO_TOLERANCE or near[1][0] - near[0][0] < 0.015:
+        return None
+    return float(near[0][1])
 
 
 def set_from_history(day_iso: str, rows: dict) -> None:
@@ -1083,17 +1098,19 @@ def from_history(day_iso: str) -> dict:
     return _FROM_HISTORY.get("rows") or {} if _FROM_HISTORY.get("day") == day_iso else {}
 
 
+def forget_from_history(symbol: str) -> None:
+    """After a restatement: the reading was laid beside prices that have just been divided."""
+    rows = _FROM_HISTORY.get("rows")
+    if rows and symbol in rows:
+        set_from_history(_FROM_HISTORY["day"], {k: v for k, v in rows.items() if k != symbol})
+
+
 def split_in_history(pos, today_iso: str) -> Optional[float]:
-    """The ratio Upstox's history shows for this holding today, while nothing has been
-    applied for it: not bought today, no share action applied or open in the last ten
-    sessions, a known ratio."""
+    """The ratio Upstox's history shows for this holding today: not bought today, no
+    share action open, a ratio companies use."""
     ratio = from_history(today_iso).get(bare(pos.ticker))
-    if ratio not in HISTORY_RATIOS or _ist_date(pos.entry_date).isoformat() >= today_iso:
+    if ratio not in HISTORY_RATIOS or _ist_date(pos.entry_date).isoformat() >= today_iso or unresolved(pos):
         return None
-    for key in [*(getattr(pos, "ca_applied", None) or []), *(getattr(pos, "ca_pending", None) or {})]:
-        day = _ex_day(key)
-        if not day or sessions_between(day, today_iso) <= DUPLICATE_SESSIONS:
-            return None
     return float(ratio)
 
 
@@ -1109,25 +1126,28 @@ def action_from_history(pos, today_iso: str, price) -> Optional[dict]:
     return ca if ref and near_new_basis(ratio, ref[1], price) else None
 
 
-def whole_action(pos, ca: dict, today_iso: str, price) -> dict:
+def whole_action(pos, ca: dict, today_iso: str, price, together: float = 0.0) -> dict:
     """The announced action - with the ratio of Upstox's history where the two differ and
-    `price` is on that one: part of an action on record, or a wrong ratio."""
-    r = from_history(today_iso).get(bare(pos.ticker))
-    if not r or r == 1 or same_ratio(r, ca["ratio"]):
+    `price` is on that one: part of an action on record, or a wrong ratio. `together` =
+    all announced actions still open; where they explain the reading, each keeps its own."""
+    r, a = from_history(today_iso).get(bare(pos.ticker)), float(ca["ratio"])
+    # a small ratio replaces only a smaller part of itself: beside a larger one the price
+    # could be on the old basis just as well
+    if not r or r == 1 or same_ratio(r, a) or (together and same_ratio(r, together)) or not (decisive(r) or 1 < a < r):
         return ca
     ref = reference_mark(pos, ca, today_iso)
-    if not ref or not near_new_basis(r, ref[1], price):
+    if not ref or not near_new_basis(r, ref[1], price) or basis_verdict(r, ref[1], price) != "moved":
         return ca
     return {**ca, "ratio": float(r), "source": "upstox_history",
-            "subject": f"{ca['subject']} (1 share becomes {r:g} in Upstox's price history, not {float(ca['ratio']):g})"}
+            "subject": f"{ca['subject']} (1 share becomes {r:g} in Upstox's price history, not {a:g})"}
 
 
 def covered_by_history(pos, day_iso: str) -> Optional[dict]:
     """The applied record whose ratio was read from Upstox and already holds every share
-    action of `day_iso`: Upstox divides by all of them together."""
+    action of `day_iso`, a day from the old price to its ex-date."""
     for rec in (getattr(pos, "ca_pending", None) or {}).values():
         if (isinstance(rec, dict) and rec.get("state") == "applied" and rec.get("source") == "upstox_history"
-                and str(rec.get("ref_day") or "9999") < day_iso <= str(rec.get("applied_day") or "")):
+                and str(rec.get("ref_day") or "9999") < day_iso <= str(rec.get("ex_date") or "")):
             return rec
     return None
 

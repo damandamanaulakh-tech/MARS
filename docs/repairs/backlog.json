@@ -6870,7 +6870,7 @@
     "updated_state": "LOCAL_TESTED",
     "review_note": "",
     "draft_state": "BUILT",
-    "proposed_fix": "Read the ratio from Upstox's own divided price history before the open (and before the first exit check after a restart) and use it only when the live price is on that basis: alone when no announcement is on record, instead of the announced ratio when that does not explain the price. Until the whole ratio is known a price that moved far beyond the announced one is not used, on any day.",
+    "proposed_fix": "Read the ratio from Upstox's own divided price history before the open (and before the first exit check after a restart) and use it only when the live price is on that basis: alone when no announcement is on record, instead of the announced ratio when that does not explain the price. Until the whole ratio is known a price that moved far beyond the announced one is not used, for ten sessions at most.",
     "effort": "M",
     "source_evidence": "docs/repairs/releases/2026-12-23-split-ratio-from-upstox.md",
     "source_origin": "MARS Upgrade Table row S7",
@@ -6882,7 +6882,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "trading/tests/test_split_from_history_2026_12_23.py (40), web/tests/test_split_from_upstox_2026_12_23.py (35), web/tests/test_ca_price_check_page_2026_12_15.py (+2). Mutation check 77 of 77. First independent review 23 Dec: 15 points, 13 upheld, all fixed. Second review and full suite pending.",
+    "test_result": "trading/tests/test_split_from_history_2026_12_23.py (58), web/tests/test_split_from_upstox_2026_12_23.py (41), web/tests/test_ca_price_check_page_2026_12_15.py (+2). Mutation check 102 of 102. Two independent reviews 23 Dec: 31 points, 28 upheld (24 separate), all fixed. Third review and full suite pending.",
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": "S7"

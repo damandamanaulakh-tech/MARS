@@ -1393,7 +1393,7 @@ def apply_corporate_actions_job(where: str = "manual", today=None) -> list:
         log.exception("[%s] corporate-action fetch before the adjuster failed", where)
     try:
         eng = state.engine()
-        applied = eng.apply_corporate_actions(today=today)
+        applied = eng.apply_corporate_actions(today=today, prices_follow=True)
     except Exception as e:                      # noqa: BLE001
         log.exception("[%s] corporate-action apply failed: %s", where, e)
         applied = []
@@ -1528,6 +1528,8 @@ def _intraday_side_pass() -> str:
         return "skipped: a category rotation is running"
     if _degraded_halt("intraday 5-min"):
         return "skipped: new buys are paused"
+    from .split_from_upstox import first_of_day
+    first_of_day("intraday-5m")                     # row S7 part 2: this pass marks the holdings too; before the lock
     try:
         with holding_mode_lock(timeout=0):
             eng = state.engine()
