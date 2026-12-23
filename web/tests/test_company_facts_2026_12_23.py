@@ -197,6 +197,7 @@ def store(monkeypatch):
     for name, fn in (("save_company_facts", s.save), ("load_company_facts", s.load), ("save_nse_day", s.save_day), ("load_nse_days", s.load_days), ("is_connected", lambda: True)):
         monkeypatch.setattr(db, name, fn)
     monkeypatch.setattr(job.time, "sleep", lambda s: None)
+    monkeypatch.setattr("trading.results_dates.fetch", lambda s, timeout=0: {})
     monkeypatch.setattr(state, "portfolio", lambda: SimpleNamespace(positions={"KEC.NS": 1}))
     monkeypatch.setattr(state, "cfg", lambda: SimpleNamespace(custom_universe=("ITC.NS", "KEC.NS", "M&M.NS")))
     job._LISTS.clear()
@@ -262,7 +263,7 @@ def test_the_two_lists_and_a_failing_part(store, monkeypatch):
     job._LISTS.clear(); assert job._pledges(date(2026, 12, 30)).startswith("5 companies")
     store.days["results"] = {"2026-12-30": {"day": "2026-12-30", "dates": {"KEC": "2027-01-29"}}}; job._LISTS.clear()
     got = job.read(["KEC", "NOSUCH"])
-    assert got["KEC"]["pledge"][2] == 0.0 and got["KEC"]["results"] == "2027-01-29" and got["NOSUCH"] == {"quarters": [], "analysts": {}, "pledge": None, "results": None}
+    assert got["KEC"]["pledge"][2] == 0.0 and got["KEC"]["results"] == "2027-01-29" and got["NOSUCH"] == {"quarters": [], "analysts": {}, "published": {}, "pledge": None, "results": None}
     for part in ("_results", "_filings", "_ratings"):
         monkeypatch.setattr(job, part, lambda d: "ok")
     monkeypatch.setattr(job, "_pledges", lambda d: 1 / 0)
@@ -361,3 +362,44 @@ def test_yahoos_currency_is_kept(monkeypatch):
     monkeypatch.setattr(dr.httpx, "get", lambda *a, **k: SimpleNamespace(json=lambda: answer))
     rows = dr.fetch_fundamentals_budgeted(["INFY"], sleep_s=0)["rows"]
     assert [(r["currency"], r["source"]) for r in rows] == [("USD", "Yahoo"), ("", "Yahoo")] and len(rows[0]["fetched"]) == 10
+
+
+# ------------------------------------------------------------------ D21: when the results were told
+def test_the_first_telling_counts():
+    from trading import results_dates as rd
+    old = [{"toDate": "31-Mar-2024", "broadCastDate": "12-Apr-2024 16:31:06"}, {"toDate": "31-Mar-2024", "broadCastDate": "20-Jun-2024 10:00:00"},
+           {"toDate": "31-Mar-2023", "broadCastDate": None, "filingDate": "12-Apr-2023 18:00"}, {"toDate": "31-Mar-2022", "broadCastDate": "12-Apr-2024 16:31:06"}, {"toDate": "x"}]
+    new = [{"qe_Date": "30-SEP-2026", "broadcast_Date": "08-Oct-2026 22:07:33"}, {"qe_Date": "30-SEP-2026", "broadcast_Date": "08-Oct-2026 22:07:30"}]
+    assert rd.parse(old, new) == {"2024-03-31": "2024-04-12", "2023-03-31": "2023-04-12", "2026-09-30": "2026-10-08"}
+    days = rd.of("TCS")
+    assert days["2026-03-31"] == "2026-04-09" and rd.of("NOSUCH") == {}
+    lags = [(date.fromisoformat(b) - date.fromisoformat(a)).days for s in rd._file for a, b in rd._file[s].items()]
+    assert len(rd._file) == 199 and min(lags) > 0 and max(lags) <= rd.LATEST
+
+
+def test_the_dens_valuation_starts_on_the_real_day_and_the_exits_record_does_not_move(monkeypatch):
+    from web import valuation_chain_view as chain
+    from trading import results_dates as rd
+    row = lambda **k: chain.row_for("TCS.NS", state.cfg(), state.portfolio(), **k)       # noqa: E731
+    shown, record = row(), row(tested_rule=True)
+    assert (shown["snapshot"]["publication_date"], shown["snapshot"]["publication_assumed"]) == ("2026-04-09", False)
+    assert (record["snapshot"]["publication_date"], record["snapshot"]["publication_assumed"]) == ("2026-05-15", True)
+    monkeypatch.setattr(rd, "of", lambda s: {"2026-03-31": "2026-05-29"})
+    moved, still = row(), row(tested_rule=True)
+    assert moved["snapshot"]["publication_date"] == "2026-05-29" and moved["range"]["base"] and still["range"] == record["range"]
+    monkeypatch.setattr(rd, "of", lambda s: {})
+    assert row()["snapshot"]["publication_assumed"] is True                                  # a company without a day: the guess, named as one
+
+
+def test_the_evening_job_keeps_the_days(store, monkeypatch):
+    from trading import results_dates as rd
+    monkeypatch.setattr(sf, "filings", lambda s, timeout=0: [{"day": "2026-09-30", "told": "2026-10-16", "link": "x"}]); monkeypatch.setattr(sf, "fetch", lambda f, timeout=0: _row(f["day"]))
+    store.docs = {"KEC": {"_id": "KEC", "quarters": [], "published": {"2026-06-30": "2026-08-10"}}}
+    monkeypatch.setattr(rd, "fetch", lambda s, timeout=0: 1 / 0 if s == "ITC" else {"2026-09-30": "2026-11-02", "2026-06-30": "2026-09-01"})
+    assert "3 new" in job._filings(date(2026, 12, 23))
+    assert store.docs["KEC"]["published"] == {"2026-06-30": "2026-08-10", "2026-09-30": "2026-11-02"} and store.docs["ITC"]["published"] == {}
+    cf.set_reader(job.read)
+    try:
+        assert rd.of("KEC")["2026-09-30"] == "2026-11-02"
+    finally:
+        cf.set_reader(None)

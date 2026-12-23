@@ -1489,9 +1489,13 @@ def row_for(ticker: str, cfg, p, *, show_terms: bool = False,
         if "e101_it_rupee" not in accepted:
             raise RuntimeError("pipeline.evaluate does not accept e101_it_rupee — the "
                                "exit record cannot be valued by the tested rule")
-        extra["e101_it_rupee"] = True
-    elif typed_change:
-        extra["typed_change"] = typed_change
+        extra["e101_it_rupee"] = True               # and no results dates: the study's rule never had them (row D21)
+    else:
+        from trading import results_dates
+        sym = str(ticker).rsplit(".", 1)[0]
+        extra["result_dates"] = {sym: results_dates.of(sym)}
+        if typed_change:
+            extra["typed_change"] = typed_change
     kwargs.update({k: v for k, v in extra.items() if k in accepted})
     rec = pipeline.evaluate(ticker, **kwargs)
     if tested_rule:

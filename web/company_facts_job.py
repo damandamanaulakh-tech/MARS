@@ -103,7 +103,7 @@ def _days_since(day, today: date) -> int:
 
 
 def _filings(today: date) -> str:
-    from trading import company_facts, shareholding_filing as sf
+    from trading import company_facts, results_dates, shareholding_filing as sf
     from . import db
     if not db.is_connected():
         return "no database"
@@ -132,8 +132,14 @@ def _filings(today: date) -> str:
             if failed >= 10 and failed > new + silent:      # NSE is refusing, not one company
                 break
             fresh = []
+        try:                                                # row D21: when it told its results, asked with the filing
+            told = results_dates.fetch(s)
+        except Exception as e:                              # noqa: BLE001
+            log.info("results dates of %s: %s", s, e)
+            told = {}
         rows = sf.one_a_quarter(list(have.values()), lambda q: sf.day_of(q.get("quarter")), lambda q: str(q.get("submitted") or ""))
-        if not db.save_company_facts(s, {**{k: v for k, v in doc.items() if k != "_id"}, "quarters": rows[:KEPT_QUARTERS], "asked": today.isoformat()}):
+        if not db.save_company_facts(s, {**{k: v for k, v in doc.items() if k != "_id"}, "quarters": rows[:KEPT_QUARTERS],
+                                         "published": {**told, **(doc.get("published") or {})}, "asked": today.isoformat()}):
             refused += 1
             if refused >= 3:
                 break
@@ -196,7 +202,8 @@ def read(symbols) -> dict:
     """What trading/company_facts.py asks for: ownership, pledge and results date of some stocks."""
     from . import db
     docs, pledge, dates = db.load_company_facts(list(symbols)), (_newest(PLEDGES) or {}).get("rows") or {}, (_newest(RESULTS) or {}).get("dates") or {}
-    return {s: {"quarters": (docs.get(s) or {}).get("quarters") or [], "analysts": (docs.get(s) or {}).get("analysts") or {}, "pledge": pledge.get(s),
+    return {s: {"quarters": (docs.get(s) or {}).get("quarters") or [], "analysts": (docs.get(s) or {}).get("analysts") or {},
+                "published": (docs.get(s) or {}).get("published") or {}, "pledge": pledge.get(s),
                 "results": dates.get(s)} for s in symbols}
 
 
