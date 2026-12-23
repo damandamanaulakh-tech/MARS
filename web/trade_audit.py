@@ -1478,12 +1478,45 @@ def find_row(result: dict, rid: str) -> Optional[dict]:
 # ---------------------------------------------------------------------------
 # the owner-tapped correction
 # ---------------------------------------------------------------------------
-def shift_baselines(portfolio, delta: float, now: datetime) -> dict:
+def _utc_naive(stamp) -> Optional[datetime]:
+    """A datetime or ISO text as naive UTC, the engine's own clock; None = unreadable."""
+    try:
+        t = stamp if isinstance(stamp, datetime) else datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return t.astimezone(timezone.utc).replace(tzinfo=None) if t.tzinfo is not None else t
+
+
+def _booked_at(pos_or_trade, side: str = "entry") -> Optional[datetime]:
+    """When the app booked this fill. A holding the owner typed in is booked at
+    the time of typing, whatever buy date they gave it."""
+    if side == "exit":
+        return _utc_naive(getattr(pos_or_trade, "exit_date", None))
+    recorded = ((getattr(pos_or_trade, "trade_evidence", None) or {}).get("entry") or {}).get("at")
+    return _utc_naive(recorded) or _utc_naive(getattr(pos_or_trade, "entry_date", None))
+
+
+def _reading_held(portfolio, booked_at) -> bool:
+    """Was the last equity reading taken with the wrong fill in the book? A
+    reading from before it never held the wrong rupees. Unknown = yes, as every
+    correction of an older trade is."""
+    last = _utc_naive(portfolio.equity_history[-1][0]) if portfolio.equity_history else None
+    return booked_at is None or last is None or last >= booked_at
+
+
+def shift_baselines(portfolio, delta: float, now: datetime, booked_at=None) -> dict:
     """A correction restates PAST fills, so today's loss-halt baseline and
     the drawdown peak move with the cash it moves — a bookkeeping tap must
     never read as a trading loss (the kill switch and the drawdown ladder
-    both SELL). The sync_capital rule for a capital change (2026-10-02),
-    applied to a price correction. Returns what moved, for the journal."""
+    both SELL). Returns what moved, for the journal.
+
+    By the same RUPEES, not the same share as a capital change (row S24): the
+    peak was read on a book that held the same wrong rupees, so peak + delta is
+    the peak the corrected book really had. The next day's start is read from
+    the last equity point, so that point is restated too: a correction tapped
+    after the day's last pass, or before its first, read as a trading loss.
+    Not when that point is older than the wrong fill itself (`booked_at`): it
+    never held the wrong rupees, and restating it invents a gain or a loss."""
     moved = {}
     if not delta:
         return moved
@@ -1496,6 +1529,8 @@ def shift_baselines(portfolio, delta: float, now: datetime) -> dict:
     if peak > 0:
         portfolio.dd_peak_equity = max(0.0, peak + delta)
         moved["dd_peak_equity"] = round(portfolio.dd_peak_equity, 2)
+    if _reading_held(portfolio, booked_at) and portfolio.add_flow_point(delta, now.isoformat()):
+        moved["equity_point"] = round(portfolio.equity_history[-1][1], 2)
     return moved
 
 
@@ -1815,7 +1850,7 @@ def apply_corrections(portfolio, result: dict, ids: list, cfg=None, side: str = 
                 if pos.peak_price < new:
                     pos.peak_price = new
             portfolio.cash += delta_cash
-            moved = shift_baselines(portfolio, delta_cash, now)
+            moved = shift_baselines(portfolio, delta_cash, now, _booked_at(pos))
             line = {
                 "ts": now.isoformat(), "action": "TRADE_PRICE_CORRECTED", "id": rid,
                 "baselines_moved": moved,
@@ -1921,7 +1956,10 @@ def apply_corrections(portfolio, result: dict, ids: list, cfg=None, side: str = 
                 continue
             where = "archive"
         portfolio.cash += delta_cash
-        moved = shift_baselines(portfolio, delta_cash, now)
+        # an archived row is far older than any reading; of a live trade the
+        # wrong rupees arrived with the fill that was wrong
+        moved = shift_baselines(portfolio, delta_cash, now, None if t is None else _booked_at(
+            t, "exit" if abs(new_exit - float(old_exit)) > 1e-9 else "entry"))
         line = {
             "ts": now.isoformat(), "action": "TRADE_PRICE_CORRECTED", "id": rid,
             "new_id": new_id, "baselines_moved": moved,

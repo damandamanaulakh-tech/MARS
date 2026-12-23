@@ -362,39 +362,97 @@ class Portfolio:
     def sync_capital(self, cfg: Config) -> Optional[str]:
         """Make the book's cash follow cfg.starting_capital (owner order
         2026-07-30). Adds/removes the DELTA so the P&L history stays real —
-        never a reset. Journaled CAPITAL_ADJUST; a withdrawal that would
+        never a reset. The drawdown peak and the day's start are scaled with
+        the book (row S24). Journaled CAPITAL_ADJUST; a withdrawal that would
         push cash below zero is refused and journaled CAPITAL_ADJUST_BLOCKED.
         Idempotent via capital_base. Returns a note when something changed."""
         target = float(cfg.starting_capital)
-        delta = target - float(self.capital_base or 0.0)
-        if abs(delta) < 0.5:
+        # Every Settings save comes through here on the event loop: with no
+        # change to make it must not wait for a save that holds the book lock.
+        if abs(target - float(self.capital_base or 0.0)) < 0.5:
             return None
-        if self.cash + delta < 0:
+        # Row S24: one block under the book lock. An owner sale takes no mode
+        # lock, so without this its cash could be lost between the read and
+        # the write, or its save could land between the baselines and the cash
+        # and a restart would then apply this change a second time.
+        with self._lock:
+            delta = target - float(self.capital_base or 0.0)
+            if abs(delta) < 0.5:
+                return None
+            if self.cash + delta < 0:
+                self.decision_journal.append({
+                    "ts": datetime.utcnow().isoformat(),
+                    "action": "CAPITAL_ADJUST_BLOCKED",
+                    "detail": (f"Capital {self.capital_base:,.0f} -> {target:,.0f} "
+                               f"needs {-delta:,.0f} out but free cash is only "
+                               f"{self.cash:,.0f}. Sell first, then retry."),
+                })
+                return None
+            now = datetime.utcnow().isoformat()
+            moved = self._rebase_for_capital(delta, now)
+            self.cash += delta
+            old = self.capital_base
+            self.capital_base = target
+            note = (f"Paper capital {old:,.0f} -> {target:,.0f} "
+                    f"({'+' if delta >= 0 else ''}{delta:,.0f} cash). ")
             self.decision_journal.append({
-                "ts": datetime.utcnow().isoformat(),
-                "action": "CAPITAL_ADJUST_BLOCKED",
-                "detail": (f"Capital {self.capital_base:,.0f} -> {target:,.0f} "
-                           f"needs {-delta:,.0f} out but free cash is only "
-                           f"{self.cash:,.0f}. Sell first, then retry."),
+                "ts": now,
+                "action": "CAPITAL_ADJUST",
+                "detail": note + f"Cash now {self.cash:,.0f}.",
+                "cash_after": round(self.cash, 2),
+                "baselines_moved": moved,
             })
-            return None
-        self.cash += delta
-        # The drawdown peak moves with the capital (owner order 2026-10-02):
-        # a capital cut must not read as a drawdown (it could trip the
-        # ladder and sell the book), and a top-up must not hide a real one.
-        if self.dd_peak_equity > 0:
-            self.dd_peak_equity = max(0.0, self.dd_peak_equity + delta)
-        old = self.capital_base
-        self.capital_base = target
-        note = (f"Paper capital {old:,.0f} -> {target:,.0f} "
-                f"({'+' if delta >= 0 else ''}{delta:,.0f} cash). ")
-        self.decision_journal.append({
-            "ts": datetime.utcnow().isoformat(),
-            "action": "CAPITAL_ADJUST",
-            "detail": note + f"Cash now {self.cash:,.0f}.",
-            "cash_after": round(self.cash, 2),
-        })
-        return note
+            return note
+
+    def _rebase_for_capital(self, delta: float, now_iso: str) -> dict:
+        """Row S24 (EXR-07 / XR-058): the owner putting cash in or taking it
+        out is not a gain or a loss, but the drawdown ladder and the daily
+        loss rule read a PERCENTAGE of a remembered total. So both remembered
+        totals are scaled with the book: the percentage each rule reads is the
+        same just after the change as just before. Called before the cash
+        moves, under the book lock.
+
+        Moving them by the same rupees (the rule of 2 Oct 2026) did not do
+        that: peak 5.50 Cr and book 5.00 Cr is -9.1%; take 1 Cr out and
+        4.50 / 4.00 reads -11.1%, which sells half the holdings.
+
+        The next day's start is read from the last equity point, so one point
+        is added: the last real reading plus the cash moved."""
+        total = self.equity({})
+        factor = (total + delta) / total if total > 0 and total + delta > 0 else None
+        moved = {}
+        for name in ("dd_peak_equity", "risk_day_equity"):
+            was = float(getattr(self, name, 0.0) or 0.0)
+            if was <= 0:
+                continue
+            new = was * factor if factor is not None else max(0.0, was + delta)
+            setattr(self, name, new)
+            moved[name] = {"from": round(was, 2), "to": round(new, 2)}
+        if self.add_flow_point(delta, now_iso):
+            moved["equity_point"] = round(self.equity_history[-1][1], 2)
+        return moved
+
+    def add_flow_point(self, delta: float, now_iso: str) -> bool:
+        """Row S24: the last equity reading, restated for cash that moved
+        without a trade. The daily loss rule starts the next day from the last
+        point; without this one the moved cash reads as that day's result. No
+        history yet = nothing to restate. One point per moment: a correction
+        of several trades in one tap keeps one."""
+        with self._lock:
+            if not self.equity_history:
+                return False
+            stamp, last = self.equity_history[-1]
+            try:
+                value = float(last) + float(delta)
+            except (TypeError, ValueError):
+                return False
+            if value != value or value <= 0:
+                return False
+            if stamp == now_iso:
+                self.equity_history[-1] = (now_iso, value)
+            else:
+                self.equity_history.append((now_iso, value))
+            return True
 
     def equity(self, prices: Dict[str, float]) -> float:
         # Row S12 (owner 8 Dec, "Sell anytime"): an owner sale moves cash and
