@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import csv
 import json
+import logging
 from functools import lru_cache
 from pathlib import Path
 
 from trading import category_budget as cb
 
+log = logging.getLogger("sourceborn.web")
+MAX_AGE_DAYS = 7                # as the pre-rise label beside it: an older signal is not shown as today's
 ROOT = Path(__file__).resolve().parents[1] / "research"
 FOLDER = ROOT / "score_inputs_2026_12_24"
 RUNS = (ROOT / "bt_calibration" / "run_2026-08-09" / "trigger_calibration.csv", ROOT / "bt_calibration_external" / "run_2026-08-13" / "external_trigger_calibration.csv")
@@ -35,11 +38,14 @@ def record() -> dict:
 
 
 def inputs(cfg) -> dict:
-    """{rows, no_past, ...}: each input's record, with the weight it has in each segment's score."""
+    """{rows, no_past, ...}: each input's record, with the weight it has in each segment's score. Intraday
+    is left out: it takes the same formulas of 5-minute bars, which this record says nothing about."""
     from trading.scoring import COMPOSITE_MODES, weights_for
     blend = float(getattr(cfg, "quality_blend_pct", 0.0) or 0.0)
     weight = {"momentum": [(cb.LABELS[cb.MOMENTUM], 1 - blend)], "quality": [(cb.LABELS[cb.MOMENTUM], blend)]}
     for m in COMPOSITE_MODES:
+        if m == "intraday":
+            continue
         for k, w in weights_for(m).items():
             if w > 0:
                 weight.setdefault(k, []).append((cb.LABELS.get(m, m), w))
@@ -55,10 +61,21 @@ def bands() -> list:
     return [_odds(b) for b in record()["bands"] if b["above200"]]
 
 
+def momentum_score(portfolio, ticker: str) -> dict | None:
+    """{score, at}: the stock's score at Momentum's own last pass. The scan's matrix holds the segment scanned
+    last, Positional after every rotation; Momentum's list keeps the stocks at its floor or above."""
+    for doc in (getattr(portfolio, "scan_matrix", None), getattr(portfolio, "momentum_shortlist", None)):
+        row = ((doc or {}).get("rows") or {}).get(ticker) if isinstance(doc, dict) and doc.get("mode") == cb.MOMENTUM else None
+        if isinstance(row, dict) and isinstance(row.get("score"), (int, float)):
+            return {"score": float(row["score"]), "at": doc.get("ts")}
+    return None
+
+
 def odds(score, above200) -> dict | None:
     """The band of one stock: how many were higher after 1, 3, 6 and 12 months, and of all stocks on the same days."""
     if score is None or above200 is None:
         return None
+    score = round(score, 1)                                 # the band of the score the page prints
     b = next((b for b in record()["bands"] if b["from"] <= score < b["to"] and b["above200"] == bool(above200)), None)
     return _odds(b) if b and b["n"] >= 1000 else None
 
@@ -85,22 +102,35 @@ def _signals() -> dict:
 
 
 def signals(portfolio, ticker: str) -> dict | None:
-    """The signals that fired for the stock at the last signal pass: those with a record, the
-    strongest first, and how many have none."""
+    """The signals that fired for the stock on its newest stored day: those better than chance in the past, the
+    strongest first, and how many fired in all. {"why"} when the signal pass did not look at it, or long ago."""
     w = getattr(portfolio, "trigger_watch", None)
     row = ((w or {}).get("rows") or {}).get(ticker) if isinstance(w, dict) else None
     if not isinstance(row, dict):
-        return None
+        return {"why": "the last signal pass did not look at this stock (it reads up to 80: your holdings and Momentum's best)"}
+    old = _days_since(row.get("asof"))
+    if old is None or old > MAX_AGE_DAYS:
+        return {"why": f"its last reading is of {row.get('asof') or 'an unknown day'}"}
     fired, known = row.get("fired") or [], _signals()
     return {"asof": row.get("asof"), "fired": len(fired), "rows": sorted((known[t] for t in fired if t in known), key=lambda x: -x["times"])}
 
 
 def signals_of(portfolio, tickers) -> dict:
-    """{ticker: its strongest signal with a record}, for the scan rows. {} on a damaged record."""
+    """{ticker: its strongest signal better than chance, with the day it fired}, for the scan rows."""
+    out = {}
+    for t in tickers:
+        try:
+            s = signals(portfolio, t)
+            if s.get("rows"):
+                out[t] = {**s["rows"][0], "asof": s["asof"]}
+        except Exception:                                   # noqa: BLE001 - one damaged record costs its own line
+            log.exception("signal beside %s", t)
+    return out
+
+
+def _days_since(day) -> int | None:
+    from datetime import date, datetime, timedelta
     try:
-        got = ((t, signals(portfolio, t)) for t in tickers)
-        return {t: s["rows"][0] for t, s in got if s and s["rows"]}
-    except Exception:                                       # noqa: BLE001
-        import logging
-        logging.getLogger("sourceborn.web").exception("signals beside the picks")
-        return {}
+        return ((datetime.utcnow() + timedelta(hours=5, minutes=30)).date() - date.fromisoformat(str(day)[:10])).days
+    except ValueError:
+        return None

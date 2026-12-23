@@ -16,3 +16,6 @@ average: how many were higher after 1, 3, 6 and 12 months, and the middle result
 
 **Known in advance.** The panel holds today's survivors, so all levels are flattered; only differences count. Earlier studies found that no entry signal
 tested here held up after 2020. Nothing is re-weighted from this: it is shown in MARS Den and beside a pick. A change of weights would be its own row.
+
+*Added after the review of 24 Dec:* the program follows a stock for 63 sessions (three months of trading), not the 60 written above. At a true 60 all nine answers
+are the same (momentum +2.19 and +2.55, t 2.6).

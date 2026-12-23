@@ -57,6 +57,12 @@ def one(job):
 INPUTS = ("score", "momentum", "quality", *TECH, "sector_alignment")
 
 
+def middle(v, w):
+    """The value half the weight lies under."""
+    at = np.argsort(v)
+    return float(v[at][np.searchsorted(np.cumsum(w[at]), w.sum() / 2)])
+
+
 def judge(o):
     o = o.dropna(subset=["score"]).copy()
     o["day"] = pd.to_datetime(o.day)
@@ -74,7 +80,7 @@ def judge(o):
         w = pd.DataFrame({q: ((np.minimum(top, n * (q + 1) / 5) - np.maximum(low, n * q / 5)).clip(lower=0) / (top - low)) for q in range(5)})
         day = w.mul(g.ex, axis=0).groupby(g.day).sum() / w.groupby(g.day).sum()
         gap = 100 * (day[4] - day[0])
-        block = gap.groupby(np.arange(len(gap)) // 12).mean()                       # 12 readings of 5 sessions = 60 sessions
+        block = gap.groupby(np.arange(len(gap)) // 12).mean()                       # 12 readings, 5 sessions apart
         t = block.mean() / (block.std(ddof=1) / np.sqrt(len(block)))
         halves = [float(gap[gap.index <= SPLIT].mean()), float(gap[gap.index > SPLIT].mean())]
         verdict = "earned" if min(halves) > 0 and t >= 2 else "against" if max(halves) < 0 and t <= -2 else "none"
@@ -86,9 +92,12 @@ def judge(o):
             row = {"from": lo, "to": hi, "above200": above, "n": int(len(b)), "ahead": {}}
             for n in AHEAD:
                 x = b[b[f"f{n}"].notna()]
-                same = o[o[f"f{n}"].notna()].groupby("day")[f"f{n}"].agg(up=lambda s: (s > 0).mean(), mid="median")
+                every = o[o[f"f{n}"].notna()]
+                same = every.groupby("day")[f"f{n}"].agg(up=lambda s: (s > 0).mean(), size="size")
+                # the middle of all stocks, each day counted as often as the band has cases on it
+                w = (x.groupby("day").size() / same["size"]).reindex(every.day).fillna(0).to_numpy()
                 row["ahead"][n] = {"n": int(len(x)), "up": round(100 * float((x[f"f{n}"] > 0).mean()), 1), "mid": round(100 * float(x[f"f{n}"].median()), 1),
-                                   "up_all": round(100 * float(same.up.reindex(x.day).mean()), 1), "mid_all": round(100 * float(same.mid.reindex(x.day).mean()), 1)} if len(x) else None
+                                   "up_all": round(100 * float(same.up.reindex(x.day).mean()), 1), "mid_all": round(100 * middle(every[f"f{n}"].to_numpy(), w), 1)} if len(x) else None
             out["bands"].append(row)
     (HERE / "result.json").write_text(json.dumps(out, indent=1) + "\n")
     print(json.dumps(out["inputs"], indent=1))

@@ -17,7 +17,7 @@ import formula_tests as F                                            # noqa: E40
 from trading.valuation import num, shares as SH, snapshot as SN, terms as T        # noqa: E402
 
 LAG = 60                                                             # days from a year's end until its figures count
-START = {"C01": "2023-06-01", "C02": "2023-06-01", "C03": "2023-06-01", "C04": "2023-06-01", "C05": "2015-04-01", "C06": "2021-10-01"}
+START = {"C01": "2023-06-01", "C01L": "2023-06-01", "C02": "2023-06-01", "C03": "2023-06-01", "C04": "2023-06-01", "C05": "2015-04-01", "C06": "2021-10-01"}
 DISTRESS = 1.81
 DIVIDEND = re.compile(r"\bdiv(?:idend|ided)?s?\b[^\d]*?\b(?:rs|re)\.?[\s\-]*(\d+(?:\.\d+)?)")
 
@@ -27,12 +27,14 @@ def closes(names):
         return {n: pd.read_csv(io.BytesIO(z.read(n + ".csv")), parse_dates=["Date"], index_col="Date").sort_index()["Close"] for n in names}
 
 
-def years(n, price):
-    """[(first day it counts, net profit, the four price-free parts of Z, total liabilities)], oldest first."""
+def years(n, close):
+    """[(first day it counts, net profit, the four price-free parts of Z, total liabilities, shares)], oldest first. The price of that day
+    goes in only for a company that also reports in dollars, to tell which currency its figures are in."""
     out = []
     for y in range(2021, 2027):
         for end in (date(y, 3, 31), date(y, 6, 30), date(y, 9, 30), date(y, 12, 31)):
             day = end + timedelta(days=LAG)
+            price = float(close.asof(pd.Timestamp(day))) if n[:-3] in SN.USD_SUSPECTS else None
             s = SN.snapshot(n, asof=day.isoformat(), publication_lag_days=LAG, price=price)
             if s.get("period_end") != end.isoformat():
                 continue
@@ -41,16 +43,20 @@ def years(n, price):
             assets, equity = T._f(s, "total_assets"), T._f(s, "equity")
             debt = assets - equity if num(assets) is not None and num(equity) is not None and assets > equity else None
             profit = num(T._f(s, "net_income_common")) or num(T._f(s, "net_income"))
-            out.append((pd.Timestamp(day), profit, None if None in parts else parts, debt))
+            out.append((pd.Timestamp(day), profit, None if None in parts else parts, debt, num(T._f(s, "shares_outstanding"))))
     return out
 
 
 def regular(subject):
-    """The dividends a share of one line of NSE's list, without those it calls special; one line can hold several."""
+    """The dividends a share of one line of NSE's list, without those it calls special; one line can hold several.
+    "Dividend Rs 8.50 (Including Special Dividend Of Rs 2)" is a regular 6.50."""
     s, out, at = subject.lower(), [], 0
     for m in DIVIDEND.finditer(s):
-        if not re.search("special|spl", s[at:m.start()]):
-            out.append(float(m.group(1)))
+        before, amount = s[at:m.start()], float(m.group(1))
+        if not re.search("special|spl", before):
+            out.append(amount)
+        elif "including" in before and out:
+            out[-1] = round(out[-1] - amount, 4)
         at = m.end()
     return out
 
@@ -94,26 +100,32 @@ def last(rows, day):
 
 def flag(d, C, count):
     """The six rules of every buy: 1 keeps it, 0 refuses it, empty = not known."""
-    out = {k: [] for k in ("C01", "C03", "C05")}
+    out = {k: [] for k in ("C01", "C01L", "C03", "C05")}
     d["pe"], d["free"] = np.nan, np.nan
     for n, g in d.groupby("ticker", sort=False):
         c = C[n]
-        Y, D, O = years(n, float(c.iloc[-1])), dividends(n), outside(n)
+        Y, D, O = years(n, c), dividends(n), outside(n)
+        shares = count.get(n[:-3]) or next((y[4] for y in reversed(Y) if y[4]), None)    # a dozen companies are not in the share-count file
         profit = pd.Series(np.nan, index=c.index)
-        for day, p, _, _ in Y:
+        for day, p, *_ in Y:
             profit[c.index >= day] = np.nan if p is None else p
         pe = (c / profit).where(profit > 0)                          # up to a constant: today's share count
         for i, day in g.day.items():
             now = profit.asof(day)
             past = pe[(pe.index < day) & (pe.index >= day - pd.DateOffset(years=5))].dropna()
-            if np.isfinite(now) and len(past) >= 250:
-                out["C01"].append((i, float(now > 0 and pe.asof(day) <= past.median())))
-            if np.isfinite(now) and n[:-3] in count:
-                d.loc[i, "pe"] = pe.asof(day) * count[n[:-3]] if now > 0 else np.inf
+            known = profit[(profit.index < day) & (profit.index >= day - pd.DateOffset(years=5))].notna().sum()
+            if now > 0 and len(past) >= 250:
+                out["C01"].append((i, float(pe.asof(day) <= past.median())))
+            elif now <= 0 and known >= 250:
+                out["C01"].append((i, 0.0))
+            if now <= 0 or now > 0 and len(past) >= 250:                # the other reading of the plan: every loss is refused
+                out["C01L"].append((i, float(now > 0 and pe.asof(day) <= past.median())))
+            if np.isfinite(now) and shares:
+                d.loc[i, "pe"] = pe.asof(day) * shares if now > 0 else np.inf
             y = last(Y, day)
-            if y and y[2] and y[3] and n[:-3] in count:
+            if y and y[2] and y[3] and shares:
                 a, b, e, s = y[2]
-                out["C03"].append((i, float(T.altman_z(a, b, e, c.asof(day) * count[n[:-3]] / y[3], s) >= DISTRESS)))
+                out["C03"].append((i, float(T.altman_z(a, b, e, c.asof(day) * shares / y[3], s) >= DISTRESS)))
             fy = day.year + (day.month > 3) - 1                      # the last completed financial year
             five = [D.get(k, 0.0) for k in range(fy - 4, fy + 1)]
             before = c[:day]

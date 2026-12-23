@@ -191,9 +191,10 @@ def view(ticker: str) -> dict:
     if out["stored"]:
         from .sector_labels import nse_index
         out["day"] = df.index[-1].date()
-        s, c = out["standing"], df["Close"]
-        if s and s["segment"] == cb.LABELS[cb.MOMENTUM] and len(c) >= 200:
-            part("odds", lambda: score_record.odds(s["score"], c.iloc[-1] > c.iloc[-200:].mean()))
+        c = df["Close"]
+        part("momentum", lambda: score_record.momentum_score(p, ticker))
+        if out["momentum"] and len(c) >= 200:
+            part("odds", lambda: score_record.odds(out["momentum"]["score"], c.iloc[-1] > c.iloc[-200:].mean()))
         part("levels", lambda: SP.levels(df, day))
         part("shape", lambda: SP.shape(df))
         part("graham", lambda: graham(ticker, float(df["Close"].iloc[-1]), SP.one_basis(df)[1], (nse_index()["rows"].get(ticker) or {}).get("industry", "")))

@@ -1,8 +1,8 @@
 # Result (24 Dec 2026)
 
-96,260 readings of 191 stocks on 542 days, July 2015 to April 2026. `result.json` is what the app shows; `python run.py 2` makes it again in about three minutes.
+93,968 readings of 191 stocks on 530 days, July 2015 to April 2026 (the past odds use all 96,260, to July 2026). `result.json` is what the app shows; `python run.py 2` makes it again in about three minutes.
 
-| Input | Top fifth less bottom fifth over 60 sessions, to June 2020 | after | t | verdict |
+| Input | Top fifth less bottom fifth over 63 sessions, to June 2020 | after | t | verdict |
 |---|---|---|---|---|
 | 6 and 12-month return over volatility | +2.38 | +2.56 | 2.6 | earned |
 | Quality (low volatility, shares traded) | -2.76 | -2.60 | -3.4 | against |
@@ -21,3 +21,5 @@
 - **One change after the first run.** Many stocks share a value of 0 or 100. The first program dropped the days on which such a group covered a whole fifth (half
   the days or more for four inputs). Now a group counts in each fifth by its share. Only "closeness to the 20-day high" (earned to no clear record) and the sector
   (no clear record to earned) changed their word.
+- **Demergers** (Adani Enterprises, Vedanta, Siemens and four others) stand in the price file as falls of 35% to 83% in a day: 89 readings have one in what followed. Without them
+  all nine answers are the same; the Momentum score's t is 1.9 instead of 1.6.

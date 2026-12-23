@@ -5,22 +5,30 @@ often a resample of whole quarters says the same (9 in 10 needed, in both halves
 
 | Rule | First half: buys, kept, gain, sure | Second half | Verdict |
 |---|---|---|---|
-| C01 P/E at or below its own median (P17) | 744, 247, +0.63, 78% | 863, 298, +1.52, 98% | better in both halves, not sure |
-| C02 not in the dearest third of the day (P17) | 1,946, 1,293, -0.13, 32% | 845, 558, +0.13, 58% | one half only |
-| C03 Altman Z 1.81 or higher (P22) | 1,519, 1,326, -0.30, 12% | 565, 496, +0.02, 50% | one half only |
-| C04 C01 only when Nifty is under its 200-day average (P23) | 744, 744, no refusal | 863, 664, +1.14, 100% | no answer: the first half had no such days |
-| C05 steady dividends, 2% or more (B5) | 4,439, 68, +1.85, 81% | 6,604, 22, -2.13, 24% | one half only |
+| C01 P/E at or below its own median (P17) | 802, 256, +0.60, 68% | 918, 314, +1.20, 95% | better in both halves, not sure |
+| C01L the same, every loss refused at once | 871, 256, -0.15, 41% | 918, 314, +1.20, 95% | one half only |
+| C02 not in the dearest third of the day (P17) | 2,163, 1,436, -0.28, 16% | 928, 610, +0.24, 65% | one half only |
+| C03 Altman Z 1.81 or higher (P22) | 1,731, 1,527, -0.17, 23% | 652, 582, +0.03, 52% | one half only |
+| C04 C01 only when Nifty is under its 200-day average (P23) | 802, 802, no refusal | 918, 700, +1.03, 100% | no answer: the first half had no such days |
+| C05 steady dividends, 2% or more (B5) | 4,439, 68, +1.85, 81% | 6,604, 33, -1.51, 24% | one half only |
 | C06 the third with the fewest shares outside the promoters (B5) | 2,268, 743, +1.38, 97% | 2,054, 674, +0.05, 55% | better in both halves, not sure |
 
-- **P/E against its own past is the nearest one**, and it is the same answer as C04: in 2025 and 2026 the dear buys lost more. But for most companies the first
-  stored profit is that of March 2023, so nearly all its buys lie between June 2024 and June 2026: two years, one falling market. It also refuses two of three
-  buys. Worth a second look when two more years of figures exist.
-- **Altman Z refused the better buys** until November 2024. The app keeps showing it; it does not earn a gate.
-- **Steady dividend payers are almost never Momentum buys**: 90 of 11,043. As a rule for this strategy it would stop buying.
+- **P/E against its own past is the nearest one, and too young to judge.** For most companies the first stored profit is that of March 2023, so only 30 of its
+  1,720 buys lie before April 2024. The gain of the first half comes from April to June 2024 alone (kept +1.9%, refused -0.2% a trade); in the two quarters after
+  it, kept and refused did the same. In 2025 the kept buys made +1.9% and the refused +0.7%, in 2026 -3.0% and -4.0%. It refuses two of three buys. And it hangs on
+  one reading of the plan: "a loss has no P/E" can mean that a loss is refused as soon as it is known, or only once 250 sessions with a known result exist (C01).
+  Refused at once (C01L), the first half turns negative. Worth a second look when two more years of figures exist.
+- **Altman Z refused the better buys** until November 2024 (+4.1% a trade against +2.8% for all). The app keeps showing it; it does not earn a gate.
+- **Steady dividend payers are almost never Momentum buys**: 101 of 11,043. As a rule for this strategy it would stop buying.
 - **Few free shares** helped before 2024 and not since.
+- Covered: 148 to 150 of the 191 stocks for P/E, 118 for Altman Z (no lenders), 146 for free shares. The rest have no stored figures.
 
-## One correction after the first run
+## Corrections, all before anything was built on it
 
-`first_run/` is that run. NSE writes a regular and a special dividend in one line ("Interim Dividend - Rs 19 ... Special Dividend - Rs 10"). The first program
-dropped the whole line, so Hindustan Unilever, ITC and Infosys seemed to have cut. Now only the special part is dropped, as the plan says. Only C05 changed (kept 61 and
-20 before, 68 and 22 after); its verdict did not.
+- `first_run/`. NSE writes a regular and a special dividend in one line ("Interim Dividend - Rs 19 ... Special Dividend - Rs 10"). The first program dropped the whole
+  line. Now only the special part is dropped, as the plan says.
+- `second_run/`. An independent reader and a skeptic found four more: (1) the price of July 2026 went into the check of a company's currency, so companies that rose
+  a lot since (Hitachi Energy, Dixon, Trent, Voltas) were missing from their earlier buys; (2) ITC's "Rs 8.50 including special dividend of Rs 2" counted in full; (3) a
+  company with a loss was left out by C01 instead of refused; (4) twelve companies without a row in the share-count file (Reliance, TCS, Mahindra and nine others)
+  were missing from C02 and C03; their statements hold the count. C01L was added to show what the open reading in (3) decides.
+- No verdict changed in either.
