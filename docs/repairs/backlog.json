@@ -6770,7 +6770,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "web/tests/test_news_and_filings_2026_12_23.py (28), trading/tests/test_company_filings_2026_12_23.py (70), web/tests/test_price_labels_2026_12_23.py (28). Independent review: 19 points, all fixed. Mutation check and full suite pending.",
+    "test_result": "web/tests/test_news_and_filings_2026_12_23.py (29), trading/tests/test_company_filings_2026_12_23.py (108), web/tests/test_price_labels_2026_12_23.py (32). Mutation check 123 of 123. Two independent reviews: 27 points, all fixed. Full suite 6,080 passed.",
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""

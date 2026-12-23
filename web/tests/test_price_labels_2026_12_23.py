@@ -47,14 +47,16 @@ def test_each_price_says_what_it_is(batch, mark, want, monkeypatch):
     assert (got["kind"], got["price"], got["text"]) == want
 
 
-@pytest.mark.parametrize("utc,day", [("2026-12-23T16:35", "23 Dec"), ("2026-12-23T03:00", "22 Dec"), ("2026-12-27T05:00", "24 Dec")])
+@pytest.mark.parametrize("utc,day", [("2026-12-23T16:35", "23 Dec"), ("2026-12-23T03:00", "22 Dec"), ("2026-12-27T05:00", "24 Dec"),
+                                     ("2026-12-23T03:29:59", "22 Dec"), ("2026-12-23T03:30", ""), ("2026-12-23T03:44:59", ""), ("2026-12-27T03:40", "24 Dec")])
 def test_a_shut_market_repeats_the_last_trade(utc, day, monkeypatch):
-    """22:05 on Wednesday, 08:30 before the open, and Sunday after the Christmas holiday."""
+    """22:05 on Wednesday, 08:30 before the open, and Sunday after the Christmas holiday. From 09:00
+    the pre-open may already have matched today's first price: no day is named until 09:15."""
     monkeypatch.delenv("SB_IGNORE_MARKET_HOURS", raising=False)
     now = datetime.fromisoformat(utc).replace(tzinfo=timezone.utc)
     b = qe.QuoteBatch({"TCS.NS": 110.0}); b.evidence["TCS.NS"] = qe.make(110.0, "upstox", received=now)
     got = pl.of(_pos(mark=KEPT), b, now)
-    assert (got["kind"], got["price"], got["text"]) == ("closed", 110.0, f"last traded price, {day}")
+    assert (got["kind"], got["price"], got["text"]) == ("closed", 110.0, "last traded price" + (f", {day}" if day else ""))
 
 
 def test_the_mark_a_buy_leaves_is_no_market_price(tmp_path):

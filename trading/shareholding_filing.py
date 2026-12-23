@@ -28,9 +28,9 @@ def parse(xml: str) -> dict | None:
         got[name] = float(m[1]) if m else None
     if not got["shares"]:
         return None
-    waiting = got["waiting"] if got["waiting"] is not None else got["options"] or 0.0
-    return {"shares": got["shares"], "options": got["options"] or 0.0, "waiting": max(waiting, got["options"] or 0.0),
-            "pct": round(max(waiting, got["options"] or 0.0) / got["shares"] * 100, 2)}
+    options = got["options"] or 0.0
+    waiting = max(got["waiting"] or 0.0, options)
+    return {"shares": got["shares"], "options": options, "waiting": waiting, "pct": round(waiting / got["shares"] * 100, 2)}
 
 
 def latest(symbol: str, timeout: float = 15.0) -> dict:

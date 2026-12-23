@@ -21,9 +21,13 @@ def _when(stamp, now: datetime) -> str:
 
 
 def _session(now: datetime) -> str:
-    """The trading day whose last trade Upstox repeats while the market is shut: "23 Dec"."""
+    """The trading day whose last trade Upstox repeats while the market is shut: "23 Dec".
+    Nothing from 09:00 to 09:15: once the pre-open orders are matched (about 09:08) it is
+    today's first price, until then yesterday's last."""
     from trading.calendars import is_trading_day
     t = now.astimezone(IST)
+    if time(9, 0) <= t.time() < time(9, 15) and is_trading_day(t.date()):
+        return ""
     day = t.date() if t.time() >= time(9, 15) else t.date() - timedelta(days=1)
     for _ in range(15):
         if is_trading_day(day):

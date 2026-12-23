@@ -390,8 +390,9 @@ def _parse_rss(xml: str) -> list[Headline]:
 
 
 def fetch_headlines(ticker: str, days: int = LOOKBACK_DAYS, limit: int = MAX_HEADLINES,
-                    attempts: int = 3, timeout: float = FETCH_TIMEOUT) -> Optional[list[Headline]]:
-    """Google News RSS for one stock. None = the fetch itself failed.
+                    attempts: int = 3, timeout: float = FETCH_TIMEOUT, newest: bool = False) -> Optional[list[Headline]]:
+    """Google News RSS for one stock, newest first. None = the fetch itself failed.
+    `newest`: the newest `limit` of all (a page), not Google's own first ones (the verdict).
 
     None and [] mean different things and must not be conflated: None is "we
     do not know", [] is "we looked and there was nothing".
@@ -416,9 +417,10 @@ def fetch_headlines(ticker: str, days: int = LOOKBACK_DAYS, limit: int = MAX_HEA
     if xml is None:
         log.warning("news: fetch failed for %s: %s", ticker, last)
         return None
-    # Google answers by its own relevance: newest first is made here (row D6).
-    items = sorted((h for h in _parse_rss(xml) if mentions_company(h.title, ticker)), key=_published_at, reverse=True)
-    return items[:limit]
+    # the same headlines are judged as before row D6: a verdict can keep a stock on the
+    # scan list, so only their order is new
+    items = [h for h in _parse_rss(xml) if mentions_company(h.title, ticker)]
+    return sorted(items if newest else items[:limit], key=_published_at, reverse=True)[:limit]
 
 
 def _published_at(h: Headline) -> datetime:

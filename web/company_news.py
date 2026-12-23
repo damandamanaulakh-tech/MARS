@@ -58,7 +58,7 @@ def _filings(ticker: str, today: date) -> dict:
 
 
 def _headlines(ticker: str) -> dict:
-    found = news_feed.fetch_headlines(ticker, limit=news_feed.CARD_HEADLINES, attempts=1, timeout=10.0)
+    found = news_feed.fetch_headlines(ticker, limit=news_feed.CARD_HEADLINES, attempts=1, timeout=10.0, newest=True)
     if found is None:
         raise RuntimeError("Google News did not answer")
     news_feed.judge(ticker, found, "")                          # puts the event tags on every headline

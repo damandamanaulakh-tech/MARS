@@ -46,6 +46,24 @@ def test_the_order_value_of_a_real_filing(symbol):
     ("reduced from Rs 500 crore to Rs 350 crore", None), ("increasing the value by Rs 30 crore", None), ("between Rs 1,000 crore and Rs 2,500 crore", None),
     ("Rs 1,000 crore to Rs 2,500 crore", None), ("Rs 2.5 crore per month for 36 months, for a total of Rs 90 crore", 90.0), ("Rs 2.5 crore per month", None),
     ("Two orders of Rs 40 crore and Rs 60 crore, in total Rs 100 crore", 100.0), ("A revised order for 5,000 units from APEPDCL, valued at Rs. 58.89 Crore", 58.89),
+    # second review, 23 Dec: "total" is the order's only when the words say so
+    ("secured new orders worth Rs. 1,012 Crores. With these orders, the total year to date order intake stands at Rs. 17,000 Crores.", 1012.0),
+    ("an order worth Rs 120 crore, taking the total order inflow this year to Rs 2,000 crore", 120.0), ("The total unexecuted orders stand at Rs 2,000 crore", None),
+    ("worth Rs 120 crore. The total cost of the project is Rs 5,000 crore.", 120.0), ("worth Rs 120 crore. Its total income in FY26 was Rs 5,000 crore.", 120.0),
+    ("Two orders of Rs 40 crore and Rs 60 crore, totalling Rs 100 crore", 100.0), ("orders for Rs 40 crore and Rs 60 crore; the combined order value is Rs 100 crore", 100.0),
+    ("an order worth Rs. 85,00,00,000/- from BHEL", 85.0), ("₹17,73,86,513/-", 17.74), ("Rs. 85 crore/-", 85.0), ("Rs. 85 Crs.", 85.0), ("an order of Rs 120 crore (a domestic contract)", 120.0),
+    ("Rs 2.5 crore/month", None), ("Rs 2.5 crore a year", None), ("Rs 2 lakh (each)", None), ("Rs 30 crore annually for three years", None), ("The annual contract value is Rs 30 crore for 3 years", None),
+    ("The unit price is Rs 3 crore; the order is worth Rs 90 crore", 90.0),
+    ("Rs 1,000 crore to 2,500 crore", None), ("Rs 1,000 crore - 2,500 crore", None), ("a significant order (Rs 1,000-2,500 crore)", None), ("The value is 1,000 crore to 2,500 crore", None),
+    ("valued at 2.5 crore US dollars (approximately Rs 210 crore)", 210.0), ("valued at 25 lakh euros", None), ("worth 1.5 crore dollars", None), ("worth 30 crore Bangladeshi taka", None),
+    ("Under the Rs 5,000 crore Jal Jeevan Mission, the company has secured an order for Rs 120 crore", 120.0),
+    ("received an order under the Rs 5,000 crore Jal Jeevan Mission, worth Rs 120 crore", 120.0),
+    ("Including GST of Rs 36 crore, the order is worth Rs 236 crore", 236.0), ("an order worth Rs 236 crore including GST", 236.0),
+    ("The project has a total outlay of Rs 5,000 crore. The company's order is worth Rs 120 crore.", 120.0),
+    ("excludes customer supplied material worth Rs 40 crore and is worth Rs 120 crore", 120.0),
+    ("It holds a Rs 1,500 crore order book", None), ("a plan for Rs 5,000 crore and a package of Rs 120 crore", None), ("a fee of Rs 2 crore/- per month", None),
+    ("an order worth Rs 120 crore and another order worth Rs 80 crore", 120.0),
+    ("The Rs 5,000 crore plant and the Rs 120 crore package were awarded", None), ("The Rs 120 crore package was awarded", 120.0),      # two amounts, neither tied to the order
     ("", None), (None, None)])
 def test_which_amount_is_the_order(text, crore):
     assert cf.order_crore(text) == crore
@@ -60,6 +78,8 @@ def test_routine_filings_are_left_out_and_a_regulators_order_is_not_a_sale():
     silent = next(r for r in got if r["kind"] == cf.ORDER and not r["summary"])
     assert silent["crore"] is None and silent["text"]                                       # no summary: the first lines, no value
     assert all(r["url"].startswith("https://") for r in got if r["url"]) and all(len(r["text"]) <= cf.TEXT_CAP for r in got)
+    fine = {"symbol": "X", "sort_date": "2026-12-22 10:00:00", "voiceSummary": "The regulator passed an order for Rs 12 crore."}
+    assert [r["crore"] for r in cf.parse([{**fine, "desc": cf.ORDER}, {**fine, "desc": "Action(s) taken or orders passed"}])] == [12.0, None]
     odd = [{"symbol": "X", "desc": "Updates", "sort_date": "not a time"}, {"symbol": "", "desc": "Updates", "sort_date": "2026-12-22 10:00:00"},
            {"symbol": "X", "desc": "Updates", "sort_date": "2026-12-22 10:00:00", "attchmntFile": "javascript:alert(1)"}]
     assert [(r["symbol"], r["url"]) for r in cf.parse(odd)] == [("X", "")]
@@ -122,7 +142,8 @@ def test_headlines_are_newest_first_and_the_card_asks_once(monkeypatch):
     monkeypatch.setattr(nf.urllib.request, "urlopen", ask); monkeypatch.setattr(nf.time, "sleep", lambda s: calls.append(("slept", s)))
     got = nf.fetch_headlines("SKIPPER.NS")
     assert [h.title[-5:] for h in got] == ["r two", "three", "r one", "a day"]
-    assert [h.title[-5:] for h in nf.fetch_headlines("SKIPPER.NS", limit=2)] == ["r two", "three"]
+    assert [h.title[-5:] for h in nf.fetch_headlines("SKIPPER.NS", limit=2, newest=True)] == ["r two", "three"]      # a page: the newest of all
+    assert [h.title[-5:] for h in nf.fetch_headlines("SKIPPER.NS", limit=2)] == ["r two", "r one"]                   # the verdict: Google's first two, as before
     calls.clear(); fail = True
     assert nf.fetch_headlines("SKIPPER.NS", attempts=1, timeout=10.0) is None and calls == [10.0]
     calls.clear()

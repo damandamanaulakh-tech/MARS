@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-from trading import company_filings as cf, news_feed as nf, shareholding_filing as sf, world_news as wn
+from trading import company_filings as cf, external_panels, news_feed as nf, shareholding_filing as sf, world_news as wn
 from web import auth, clock, company_news as cn, db, market_panels as mp, news_jobs as nj, resource_feed, revalue, scheduler, state, valuation_view as vv
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -47,7 +47,8 @@ class World:
         self.ask(f"nse {start} {end} {symbol}")
         return cf.parse(REAL)
 
-    def heads(self, ticker, limit=0, attempts=0, timeout=0):
+    def heads(self, ticker, limit=0, attempts=0, timeout=0, newest=False):
+        assert newest                                                 # the page shows the newest of all
         self.asked.append(f"google {ticker} {limit} {attempts}")
         return None if "google" in self.down else [nf.Headline(t, "Tue, 22 Dec 2026 20:23:00", "Mint", url="https://news.example/1") for t in self.titles]
 
@@ -176,12 +177,31 @@ def test_held_news_joins_the_morning_and_a_failure_keeps_it(world, book, monkeyp
     assert w["rows"]["KEC.NS"]["why"] == "morning" and w["rows"]["TCS.NS"]["why"] == "now" and w["rows"]["ZZZ.NS"]["why"] == "morning"
     assert w["triggered"] == ["KEC.NS", "TCS.NS", "ZZZ.NS"] and w["fetch_failed"] == ["KEC.NS"] and book.saves == 1
     assert [j.get("ticker", j["action"]) for j in book.decision_journal] == ["TCS.NS", "NEWS_FETCH_FAILED"]      # the others were told in the morning
-    assert w["ts"] and w["rows"]["KEC.NS"]["fetch_failed"] is True and w["rows"]["KEC.NS"]["verdict"] == "TRIGGER" and w["rows"]["ZZZ.NS"]["fetch_failed"] is False
+    assert w["ts"] and w["rows"]["KEC.NS"]["reread_failed"] is True and w["rows"]["KEC.NS"]["verdict"] == "TRIGGER" and "reread_failed" not in w["rows"]["ZZZ.NS"]
+    # the morning's reading still speaks for the news triggers; a first reading that failed does not
+    assert external_panels.attach_news(external_panels.StockExternals("KEC.NS"), w["rows"]["KEC.NS"]).news_verdict == "TRIGGER"
+    assert external_panels.attach_news(external_panels.StockExternals("KEC.NS"), {"fetch_failed": True, "verdict": "TRIGGER"}).news_verdict is None
     monkeypatch.setattr(nf, "run", lambda names, asof="", limit=0: {"KEC.NS": nf.NewsReading("KEC.NS", "", verdict="UNKNOWN", fetch_failed=True)})
     scheduler.run_news_feed("t", tickers=["KEC.NS"])
     assert list(book.news_watch["rows"]) == ["KEC.NS"] and book.news_watch["fetch_failed"] == ["KEC.NS"]      # the morning pass itself starts afresh
     book.positions = {}
     assert nj._held("t") == "nothing held"
+
+
+def test_a_later_reading_never_puts_a_stock_on_the_scan_list(world, book, monkeypatch):
+    """The weekly rebuild carries the names a news event named: the morning pass's, as before row D6."""
+    say = lambda **v: monkeypatch.setattr(nf, "run", lambda names, asof="", limit=0: {t: nf.NewsReading(t, "", verdict=v.get(t.split(".")[0], "PASS"), why="x") for t in names})
+    book.trigger_watch = {}
+    say(ZZZ="TRIGGER"); scheduler.run_news_feed("09:20", tickers=["KEC.NS", "ZZZ.NS"])
+    assert scheduler._watchlist_names(book) == {"ZZZ.NS"}
+    say(KEC="TRIGGER"); nj._held("12:14")
+    assert book.news_watch["triggered"] == ["KEC.NS", "ZZZ.NS"] and scheduler._watchlist_names(book) == {"ZZZ.NS"}
+    nj._held("17:34"); assert scheduler._watchlist_names(book) == {"ZZZ.NS"}
+    say(KEC="TRIGGER"); scheduler.run_news_feed("09:20", tickers=["KEC.NS"]); assert scheduler._watchlist_names(book) == {"KEC.NS"}
+    # a book stored before the key existed
+    book.news_watch = {"rows": {}, "triggered": ["OLD.NS"]}
+    assert scheduler._watchlist_names(book) == {"OLD.NS"}
+    nj._held("12:14"); assert scheduler._watchlist_names(book) == {"OLD.NS"}
 
 
 def test_when_nobody_could_be_read_the_time_does_not_move(client, world, book, monkeypatch):
@@ -286,7 +306,7 @@ def test_the_den_shows_the_headlines_and_the_premiums_range(client, world, monke
     row = {"title": "Rupee falls <script>", "source": "Mint", "published": "Tue, 22 Dec 2026 20:23:00", "url": "https://news.example/2"}
     monkeypatch.setattr(wn, "read", lambda: {"rows": {"Sanctions": [row], "Elections": []}, "failed": []})
     nj._world("t"); world.days[nj.WORLD]["2026-12-22"]["failed"] = ["Sanctions"]
-    monkeypatch.setattr(vv, "sentiment_inputs", lambda cfg, p, vix: {"vix": pd.Series([16.0] * 2599 + [12.96], index=pd.bdate_range(end="2026-12-22", periods=2600)),
+    monkeypatch.setattr(vv, "sentiment_inputs", lambda cfg, p, vix: {"vix": pd.Series([40.0] * 3000 + [16.0] * 2599 + [12.96], index=pd.bdate_range(end="2026-12-22", periods=5600)),
                                                                      "breadth_pct": None})
     html = client.get("/den").text; said = words(html)
     assert 'data-world-topic="Sanctions"' in html and "Rupee falls &lt;script&gt;" in html and "not answered last time; older" in said
