@@ -1,5 +1,6 @@
 """Shipment set 2, part 1 (owner, 24 Dec 2026): the trade report card, rows B1 P1 P2 P3 P6 A2 A3 A6 A17 U16."""
 import csv
+import threading
 from datetime import datetime, timedelta
 
 import numpy as np
@@ -72,8 +73,10 @@ def test_one_buy_keeps_its_parts_together_whatever_their_records_say():
     early.trade_evidence = {}
     rows, _ = R.buys(book([early, late]))
     assert len(rows) == 1 and rows[0]["net"] == 490 - 1010 + 10 and rows[0]["risk"] == pytest.approx(.05)
-    rows, _ = R.buys(book([early], [held("A.NS", 100, 0, qty=50)]))
-    assert len(rows) == 1 and rows[0]["open"]
+    early.trade_evidence = {"trade_id": "x", "entry": {"id": "no fill in it"}}
+    assert R.buys(book([early, late]))[0][0]["risk"] == pytest.approx(.05)
+    rows, _ = R.buys(book([early], [held("A.NS", 100, 0, qty=50)]), older=lambda ids: 1 / 0)          # its record is in the book: nothing is asked
+    assert len(rows) == 1 and rows[0]["open"] and rows[0]["spent"] == 10_000
 
 
 def test_a_split_between_two_sales_moves_no_figure():
@@ -90,8 +93,13 @@ def test_a_split_between_two_sales_moves_no_figure():
 
 def test_shares_added_later_are_counted_at_what_they_cost():
     pos = held("A.NS", 110, 0, qty=100)                                             # 50 left of 100 at 100, 50 more at 120
-    c = of(rep(book([sold("A.NS", 100, 105, 0, 1, qty=50)], [pos]), {"A.NS": bars([110, 112, 115])}), "swing")
-    assert c["open_net"] == pytest.approx(500 - R._charged(pos), abs=.01)
+    p = book([sold("A.NS", 100, 105, 0, 1, qty=50)], [pos])
+    c = of(rep(p, {"A.NS": bars([105, 112, 115], wide=.1)}), "swing")
+    assert c["open_net"] == pytest.approx(500 - R._charged(pos), abs=.01) and c["costs_pct"] == pytest.approx(100 * 5 / 5000)
+    s = R.series(R.buys(p)[0], {"A.NS": bars([105, 112, 115], wide=.1)}, DAYS[:3])
+    assert s["pnl"][0] == pytest.approx(50 * 5 - 100 * 5 - R._charged(pos)) and s["unmarked"] == 0
+    s = R.series(R.buys(p)[0], {"A.NS": bars([100, 105, 115])}, DAYS[:3])
+    assert s["unmarked"] == 1 and s["pnl"][1] == pytest.approx(245)                 # the sold half fits that day's price, the averaged one does not
 
 
 def test_the_first_stop_of_a_trade_whose_record_left_the_book_is_read_back():
@@ -318,8 +326,11 @@ def test_the_report_is_kept_until_a_trade_is_added(monkeypatch):
     R.view()
     assert len(n) == 3                                                              # and half an hour at most
     monkeypatch.setattr(R, "WAIT_S", 0.01)
+    said = []
     with R._LOCK:
-        assert "another visit" in R.view()["error"]
+        t = threading.Thread(target=lambda: said.append(R.view()), daemon=True)
+        t.start(); t.join(5)
+    assert said and "another visit" in said[0]["error"]
     assert "error" not in R.view()
     R._KEPT.clear()
 
