@@ -49,4 +49,4 @@ counted as a success; an error for the new year hid last year's inflation; two s
 - The full suite after the review fixes hung in two old tests that run threads in line: the memory looker now uses its own thread class.
 - An old test gave the market-feeds job a hundredth of a second and failed on a busy machine; it now has room.
 - Four older test files now expect eleven series, with real saved FRED files and the ministry's answer.
-- Full suite pending.
+- Full suite: 5,846 passed, 0 failed.
