@@ -5648,16 +5648,22 @@ def _save_scan_downloads(frames: dict) -> dict:
         from . import db, state
         if not db.is_connected():
             return {}
-        with _TOPUP_LOCK:                                   # never two writers of one history
-            docs = {t: db.load_history_doc(t, strict=True) for t in frames}
-            fit = {t: t for t, f in frames.items() if fits_store(docs[t], f)}
-            lines: list = []
-            landed: set = set()
-            summ = top_up_history(Served(frames), fit, load_doc=docs.get, save_doc=_landing_save(landed), today=date.today(),
-                                  fresh_within_days=1, normalize=_history_basis_normalizer("scan_download", lines))
-            _journal_basis_lines(state.portfolio(), lines, landed)
-        log.info("[scan downloads] %d of %d kept", summ.get("ok", 0), len(frames))
-        return summ
+        kept, lines, landed = 0, [], set()
+        normalize = _history_basis_normalizer("scan_download", lines)
+        for t, f in frames.items():
+            # one stock at a time, read just before its write (review: read up
+            # front, a full re-fetch in between was written over, and 120 long
+            # histories sat in memory beside the scan)
+            with _TOPUP_LOCK:
+                if t in _HISTORY_REFETCH_DUE:
+                    continue
+                doc = db.load_history_doc(t, strict=True)
+                if fits_store(doc, f):
+                    kept += top_up_history(Served({t: f}), {t: t}, load_doc=lambda _t, d=doc: d, save_doc=_landing_save(landed),
+                                           today=date.today(), fresh_within_days=1, normalize=normalize)["ok"]
+        _journal_basis_lines(state.portfolio(), lines, landed)
+        log.info("[scan downloads] %d of %d kept", kept, len(frames))
+        return {"ok": kept, "asked": len(frames)}
     except Exception:                                       # noqa: BLE001
         log.exception("[scan downloads] not kept")
         return {}

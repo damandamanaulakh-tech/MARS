@@ -181,6 +181,9 @@ def test_the_guessed_first_day_is_not_stored(monkeypatch):
     monkeypatch.setattr(fii_nsdl, "fetch_month", lambda c, y, m: months.get(m, {}))
     monkeypatch.setattr(fii_nsdl, "date", type("D", (date,), {"today": classmethod(lambda cls: date(2026, 5, 5))}))
     assert [(r[0], r[1]) for r in fii_nsdl.recent_rows(months=2)] == [("2026-04-02", 2.0), ("2026-04-06", 3.0)]
+    may = months.pop(5)
+    months.update({4: {}, 5: {**may, date(2026, 5, 5): (4.0, 0.0, 4.0)}})                        # April did not answer, 1 May was closed: 30 April's flow has no other copy
+    assert [(r[0], r[1]) for r in fii_nsdl.recent_rows(months=2)] == [("2026-04-30", 3.0), ("2026-05-04", 4.0)]
 
 
 def test_the_stored_index_days_decide_which_days_traded(monkeypatch):
@@ -240,19 +243,29 @@ def test_a_download_is_added_only_to_a_long_history_it_touches():
     assert fits_store(_doc(), f) and not fits_store(None, f) and not fits_store(_doc(n=299), f) and not fits_store(_doc(), f.iloc[:0])
     assert not fits_store(_doc(end="2026-12-09"), f) and fits_store(_doc(end="2026-12-10"), f)
     assert not fits_store(_doc(upstox_end="2026-12-08"), f)
+    halved = f.assign(Close=f["Close"] / 2)                                          # a 1:1 bonus went ex: Upstox re-wrote the past
+    assert not fits_store(_doc(), halved) and fits_store(_doc(), f.assign(Close=f["Close"] * 1.004))
+    one = f.copy()
+    one.loc[one.index[2], "Close"] *= 1.2
+    assert not fits_store(_doc(), one)
 
 
 def test_the_store_gets_the_downloaded_days(monkeypatch):
-    docs = {"A.NS": _doc(), "B.NS": None}
-    new = _bars([[100, 112, 99, 110, 7]] * 4, start="2026-12-17")
+    docs = {"A.NS": _doc(), "B.NS": None, "C.NS": _doc()}
+    new = _bars([[100, 102, 99, 101, 7]] * 2 + [[100, 112, 99, 110, 7]] * 2, start="2026-12-17")
+    monkeypatch.setattr(scheduler, "_HISTORY_REFETCH_DUE", {"C.NS"})                 # its full re-fetch is owed: hands off
+    order = []
     saved = {}
     monkeypatch.setattr(db, "is_connected", lambda: True)
-    monkeypatch.setattr(db, "load_history_doc", lambda t, strict=False: docs[t])
-    monkeypatch.setattr(db, "save_history_doc", lambda d: saved.__setitem__(d["ticker"], d) or True)
+    monkeypatch.setattr(db, "load_history_doc", lambda t, strict=False: order.append(("read", t)) or docs[t])
+    monkeypatch.setattr(db, "save_history_doc", lambda d: order.append(("write", d["ticker"])) or saved.__setitem__(d["ticker"], d) or True)
     monkeypatch.setattr(scheduler, "_history_basis_normalizer", lambda where, lines: None)
-    out = scheduler._save_scan_downloads({"A.NS": new, "B.NS": new})
+    docs["D.NS"], docs["E.NS"] = {**_doc(), "ticker": "D.NS"}, {**_doc(), "ticker": "E.NS"}           # E went ex-bonus since
+    out = scheduler._save_scan_downloads({"A.NS": new, "B.NS": new, "C.NS": new, "D.NS": new, "E.NS": new / 2})
     got = records_to_df(saved["A.NS"])
-    assert out["ok"] == 1 and list(saved) == ["A.NS"] and len(got) == 402 and list(got["Close"].iloc[-4:]) == [110.0] * 4 and got["Close"].iloc[-5] == 101.0
+    assert out == {"ok": 2, "asked": 5} and list(saved) == ["A.NS", "D.NS"] and len(got) == 402
+    assert list(got["Close"].iloc[-2:]) == [110.0] * 2 and got["Close"].iloc[-3] == 101.0
+    assert order == [("read", "A.NS"), ("write", "A.NS"), ("read", "B.NS"), ("read", "D.NS"), ("write", "D.NS"), ("read", "E.NS")]
     monkeypatch.setattr(db, "load_history_doc", lambda t, strict=False: 1 / 0 if strict else docs["A.NS"])
     saved.clear()                                                                   # a read that failed is not an empty store
     assert scheduler._save_scan_downloads({"A.NS": new}) == {} and saved == {}

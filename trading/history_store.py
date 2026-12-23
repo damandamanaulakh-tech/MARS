@@ -203,11 +203,16 @@ class Served:
 
 def fits_store(doc: Optional[dict], frame: pd.DataFrame) -> bool:
     """Whether a scan's download may be added to this stored history: it is long
-    enough to read as "fresh" afterwards, and the download starts inside it. A
-    half-year saved on its own would hide the stock from the momentum score."""
+    enough to read as "fresh" afterwards (a half-year saved on its own would hide
+    the stock from the momentum score), and the days both hold have the same
+    closes. Upstox re-writes the past after a split: then none of it is added
+    (review: the step it left read as a crash) and the full pull replaces it."""
     if not doc or frame is None or frame.empty or len(doc.get("candles") or []) < SHORT_DOC_BARS:
         return False
-    return frame.index[0] <= pd.Timestamp(str(doc.get("upstox_end") or doc.get("end")))
+    old = records_to_df(doc)["Close"]
+    old = old[old.index <= pd.Timestamp(str(doc.get("upstox_end") or doc.get("end")))]
+    both = old.index.intersection(frame.index)
+    return len(both) > 0 and bool((abs(frame["Close"].loc[both] / old.loc[both] - 1) <= BAR_TOLERANCE).all())
 
 
 def top_up_history(broker, ticker_to_key: dict[str, str],

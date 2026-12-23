@@ -20,10 +20,12 @@ MARS Upgrade Table rows D14, D15, D18 and D29: approved. 23 Dec 2026: "Keep ship
 - **D15** (`web/scheduler.py`): a day more than half of the sector indices have and one lacks, in the last 45 days, is asked for again once
   a day. What is still missing is named in the journal.
 - **D18** (`trading/signals/fii_nsdl.py`): the guessed first row is no longer stored; an earlier run stored that flow under its real
-  day. The journal names each session without a flow of its own.
+  day. When NSDL gave no answer for the older month, that row may be the only copy: it goes to the last session before the report.
+  The journal names each session without a flow of its own.
 - **D29** (`trading/data.py`, `web/scheduler.py`): a scan's Upstox downloads go to the store on their own thread, merged like a top-up,
-  with the same split check. Yahoo's prices are never stored. A stock with under 300 stored days, or whose download does not reach
-  back to its stored days, is left to the morning top-up: a half-year stored alone would hide it from the momentum score.
+  one stock at a time. Yahoo's prices are never stored. Nothing is added when the days both hold differ (a split since the last
+  write: the two halves would read as a crash or a jump), when the stock has under 300 stored days or none in common (a half-year
+  stored alone would hide it from the momentum score), or when its full re-fetch is owed. The morning top-up then sees to it.
 
 ## What D18 does not change, and why
 
@@ -44,5 +46,7 @@ refused. FII: the guessed row was one to two months old, outside the five days t
 
 ## Tests
 
-- `web/tests/test_price_bars_2026_12_23.py` (26). Mutation check: 40 of 40 guards caught.
+- `web/tests/test_price_bars_2026_12_23.py` (26). Mutation check: 46 of 46 guards caught.
+- Independent review (one reader, then a skeptic): four points; three upheld (a download merged across a split; a full re-fetch
+  written over; a flow lost when a month did not answer), one refuted (memory). All four fixed.
 - Full suite pending.

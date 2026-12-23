@@ -182,6 +182,13 @@ def recent_rows(months: int = 2) -> Optional[list]:
         return None
     rows = [(d.isoformat(), b, s, n) for d, (b, s, n) in sorted(raw.items())]
     # Row D18: the first row's day is a guess (its previous report is outside
-    # the window). An earlier run stored that flow under its real day; a guess
-    # beside it would count the flow twice.
-    return shift_to_trading_dates(rows)[1:]
+    # the window). When the oldest month answered, an earlier run stored that flow
+    # under its real day, and a guess beside it would count it twice. When it did
+    # not (review), this may be the only copy: it goes to the last session before
+    # the report by the trading calendar.
+    got = shift_to_trading_dates(rows)
+    if rows[0][0].startswith("%04d-%02d" % min(ym)):
+        return got[1:]
+    from ..corporate_actions import recent_sessions
+    day = recent_sessions(date.fromisoformat(rows[0][0]) - timedelta(days=1), 1)
+    return [(day[0], *got[0][1:]), *got[1:]] if day else got[1:]
