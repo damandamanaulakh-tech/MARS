@@ -15,8 +15,8 @@
       (the last, T12W_0102, reads the daily Upstox option-chain snapshot — it computes
       only on days you logged in, and says DATA_NEEDED otherwise){% else %}<strong>{{ n_external_pending }} still DATA_NEEDED</strong>
       (outside feeds we cannot reach — never guessed){% endif %}.
-      Panel readings carry their own as-of date: the stored OHLCV panel ends before today,
-      so every relative-strength number is as-of that panel, not live.
+      {% if price_info and price_info.day %}<span data-trigger-prices>Sector and strength readings compare {{ price_info.stocks }} stocks of the scan list, closing prices to {{ price_info.day }}.</span>
+      Their verdicts were measured on a study list of 191 stocks.{% elif price_info and price_info.why %}<strong data-trigger-prices>Sector and strength readings: DATA_NEEDED, {{ price_info.why }}.</strong>{% endif %}
       This page and the watchlist <strong>touch no entry and no exit</strong> — your own rule:
       every trigger REQUIRES_15Y_BACKTEST before it earns the money path.
     </p>

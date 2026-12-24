@@ -31,6 +31,7 @@ import ctypes.util
 import gc
 import logging
 import os
+import sys
 from typing import Optional
 
 log = logging.getLogger(__name__)
@@ -94,6 +95,9 @@ def release(label: str = "") -> dict:
     after_mb, trimmed}; never raises."""
     before = rss_mb()
     try:
+        panels = sys.modules.get("trading.external_panels")
+        if panels is not None:
+            panels.drop_old_prices()
         gc.collect()
     except Exception:                                      # noqa: BLE001
         pass

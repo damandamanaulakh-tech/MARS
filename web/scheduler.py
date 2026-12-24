@@ -201,6 +201,13 @@ def start_if_enabled() -> None:
         for _nh, _nm in ((8, 40), (12, 40), (19, 50), (21, 20)):
             _SCHED.add_job(_nse_files, "cron", day_of_week="mon-fri", hour=_nh, minute=_nm,
                            args=[f"{_nh:02d}:{_nm:02d}"], id=f"nse_files_{_nh}", max_instances=1)
+        # row D39: the day's 5-minute bars of the Intraday list; 18:20 for what failed
+        from .intraday_store import run as _bars_run
+        for _nh, _nm in ((15, 50), (18, 20)):
+            _SCHED.add_job(_bars_run, "cron", day_of_week="mon-fri", hour=_nh, minute=_nm,
+                           args=[f"{_nh}:{_nm}"], id=f"intraday_bars_{_nh}", max_instances=1)
+        # row D38: NSDL's fortnightly table, some days after the 15th and the month's end
+        _SCHED.add_job(_fpi_sector_refresh, "cron", day_of_week="mon-fri", hour=19, minute=55, id="fpi_sector", max_instances=1)
         _SCHED.add_job(_ca_window_evening, "cron", day_of_week="mon-fri", hour=18, minute=40,
                        id="ca_window_evening")
         from datetime import timedelta as _share_log_td
@@ -5696,6 +5703,27 @@ def _save_scan_downloads(frames: dict) -> dict:
         return {}
 
 
+def _fpi_sector_refresh(today=None, fetch=None) -> dict:
+    """Row D38: NSDL's newest fortnight, asked for until it is stored. Never raises."""
+    from trading import fpi_sector as fs
+    from . import db, resource_feed
+    from .clock import ist_now
+    if not db.is_connected():
+        return {}
+    try:
+        have = max((d["day"] for d in db.load_nse_days(fs.FEED, 1, strict=True)), default="")
+        if have >= fs.last_end(today or ist_now().date()).isoformat():
+            return {"have": have}
+        got = (fetch or fs.fetch)()
+        saved = got["day"] > have and db.save_nse_day(fs.FEED, got)
+        why = "" if saved or got["day"] <= have else "the database did not confirm it"
+    except Exception as e:                                  # noqa: BLE001
+        log.warning("[fpi sectors] %s", e)
+        got, saved, why = {}, False, f"{type(e).__name__}: {e}"
+    resource_feed.record_attempt(fs.FEED, "FAILED" if why else "OK", why)
+    return {"day": got.get("day", ""), "saved": bool(saved), "why": why}
+
+
 def _nse_evening_bars(where: str) -> None:
     """Row D27 part 1 (web/nse_bars.py): never on a holiday, never raises."""
     from trading.calendars import is_trading_day
@@ -5789,16 +5817,18 @@ def run_trigger_layer(where: str = "manual") -> dict:
         # which keeps those triggers at DATA_NEEDED instead of breaking the
         # layer (owner order 2026-08-13 wired them; they must never be able to
         # take the job down).
-        ext_batch = None
+        ext_batch, price_info = None, {}
         try:
             from trading import external_panels
+            # row D35: today's market from the price store, not July's file
+            prices, price_info = external_panels.live_prices([*(state.cfg().custom_universe or ()), *p.positions], tickers)
             # PROD_SOURCES = everything but the delivery file (owner
             # 2026-09-24, "hitting 512+ / layoff unwanted"): that one stream
             # peaked at +153 MB per run for a REJECTED trigger on data frozen
             # at 2026-08-07. See the note on PROD_SOURCES for the numbers.
             ext_batch = external_panels.prepare(
                 tickers, news=news_rows, chain=chain,
-                sources=external_panels.PROD_SOURCES)
+                sources=external_panels.PROD_SOURCES, prices=prices)
         except Exception as e:
             log.warning("[triggers] external panels unavailable: %s", e)
 
@@ -5858,6 +5888,7 @@ def run_trigger_layer(where: str = "manual") -> dict:
             "watchlist": watchlist,
             "no_history": no_history,
             "scanned": len(rows),
+            "prices": price_info,
         }
         for t in watchlist:
             if t not in prev_watch:            # journal each name once

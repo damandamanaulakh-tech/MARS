@@ -96,6 +96,7 @@ def resource_view(now: datetime | None = None) -> dict:
     """No external fetching on a page view; show observed data, not promises."""
     from trading.online_resources import FEEDS
     from trading import macro_feeds as mf
+    from . import intraday_store
     from .valuation_market_view import NSE_STALE_DAYS
     from . import state
 
@@ -159,6 +160,8 @@ def resource_view(now: datetime | None = None) -> dict:
                     "kind": "Market data", "status": nse_status,
                     "as_of": nse_asof, "reason": f"{len(fresh_nse & expected_nse)} of {len(expected_nse)} expected sector/index P/E readings within {NSE_STALE_DAYS} days; P/B availability varies by sector.",
                     "remedy": "Official NSE allIndices refresh; a failed or missing sector stays unavailable."})
+    ist = now.astimezone(timezone(timedelta(hours=5, minutes=30)))
+    sources += [intraday_store.source_row(ist), _fpi_sector_row(ist)]
     for item in sources:
         if item["kind"] != "Market data":
             continue
@@ -258,6 +261,22 @@ def _ist(value: str) -> str:
         return str(value)
 
 
+def _fpi_sector_row(ist: datetime) -> dict:
+    """Row D38: NSDL's fortnightly table. It comes some days after the 15th and the month's end."""
+    from trading import fpi_sector as fs
+    try:
+        doc = (db.load_nse_days(fs.FEED, 1, strict=True) or [{}])[0]
+    except Exception:                                   # noqa: BLE001
+        doc = None
+    due = fs.last_end(ist.date() - timedelta(days=12)).isoformat()
+    return {"key": fs.FEED, "name": "Foreign money by sector, every two weeks", "url": fs.LIST_URL, "kind": "Market data",
+            "status": "UNKNOWN" if doc is None else "DATA_NEEDED" if not doc else "STALE" if doc["day"] < due else "STORED",
+            "as_of": (doc or {}).get("day") or "", "last_attempt": "", "last_success": "", "error": "",
+            "reason": ("The database could not be read just now." if doc is None else "No table stored yet." if not doc else
+                       f"{doc['start']} to {doc['day']}: {doc['total']:+,.0f} crore of shares over {len(doc['sectors'])} sectors."),
+            "remedy": "Asked for on weekday evenings at 19:55 IST until the newest table is there."}
+
+
 def _daily_price_rows(now: datetime) -> list:
     """Row D27: who has yesterday's price and who has not - the morning top-up
     of the traded names, and NSE's evening file for the other listed stocks.
@@ -350,6 +369,7 @@ USED_BY = {
     "nse_tags": "Scan, Positions and the stock card: display only", "nse_deals": "Stock card, two triggers and the Register: display only",
     "nse_cash": "Score: the money-flow part of every segment except Momentum; the Den and the Engine page",
     "nse_oi": "Register, two triggers and the stock card; the score only if you switch it on",
+    "intraday_bars": "Nothing yet: kept for a later Intraday test", "fpi_sector": "Scan, sector moves: display only",
     "nse_shorts": "Stock card: display only", "nse_trades": "The Register: display only",
 }
 

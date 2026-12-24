@@ -169,7 +169,7 @@ def run(series: set, workers: int, only: set | None):
     if failures:
         with open(f"{OUT}/_failures.csv", "w", newline="") as f:
             csv.writer(f).writerows([["symbol", "error"]] + failures)
-    print("Next: python verify_intake.py")
+    print("Next: python clean_intake.py, then python verify_intake.py")
 
 
 if __name__ == "__main__":

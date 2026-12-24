@@ -116,6 +116,7 @@ def triggers_page(request: Request):
             "user": user,
             "active": "triggers",
             "tw": tw,
+            "price_info": tw.get("prices") or {},
             "rows": rows,
             "ladder": ladder,
             "stage_meta": STAGE_META,
@@ -189,7 +190,7 @@ def trigger_detail(request: Request, ticker: str):
     if not ticker.endswith(".NS"):
         ticker += ".NS"
     df = load_ohlcv(ticker, tail=420)
-    detail = None
+    detail, price_info = None, {}
     if df is not None and not df.empty:
         asof = ""
         try:
@@ -210,6 +211,8 @@ def trigger_detail(request: Request, ticker: str):
         ext = None
         try:
             from trading import external_panels
+            prices, price_info = external_panels.live_prices(
+                [*(state.cfg().custom_universe or ()), *state.portfolio().positions], [ticker])
             # The STORED news verdict goes in with the panels so the nine
             # news-fed triggers compute here exactly as they did in the daily
             # pass. Nothing here fetches news — the page never hits the
@@ -222,7 +225,7 @@ def trigger_detail(request: Request, ticker: str):
                 # One stock, but the delivery source streams the whole
                 # 3.5M-row file regardless (+153 MB peak, measured
                 # 2026-09-24) — a page tap must not cost a third of the box.
-                sources=external_panels.PROD_SOURCES,
+                sources=external_panels.PROD_SOURCES, prices=prices,
             ).for_ticker(ticker)
         except Exception:
             ext = None
@@ -296,6 +299,7 @@ def trigger_detail(request: Request, ticker: str):
             "user": user,
             "active": "triggers",
             "tw": state.portfolio().trigger_watch or {},
+            "price_info": price_info,
             "rows": [],
             "watchlist": [],
             "no_history": [],
