@@ -73,5 +73,5 @@ same after the file is made.
   (memory of a large download, a record moved during the download, the page's count, the silent failure, the unbounded archive read, the
   "sale only" state, a trade archived meanwhile). It checked and found right: the ids of moved records, the database projection, the
   per-segment numbers against the engine's own, no write to the book or the database, nothing private in the file.
-- Mutation check: every breakage caught (78 of 78). Full local suite SUITE.
+- Mutation check: every breakage caught (78 of 78). Full local suite 6,171 passed, none failed, in three parts and in GitHub's own order (on top of news and labels).
 - The Colab program for the owner's review (the formula web) reads a file made by this code: segment, record and settings arrive as written.
