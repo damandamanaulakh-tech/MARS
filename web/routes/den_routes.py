@@ -350,6 +350,19 @@ def _scan_history() -> tuple:
 _BLIND: Optional[dict] = None
 
 
+def _stop_on_close_block(cfg) -> dict:
+    """Row U18: what the Den prints about "stop judged on the close" - the
+    switch, the segments it covers (in the owner's words) and the clock, read
+    from trading/stop_on_close.py so the page cannot drift from the rule."""
+    from trading import stop_on_close as soc
+    names = {"nifty200_momentum": "Momentum", "intraday": "Intraday", "short": "Short",
+             "swing": "Swing", "positional": "Positional", "ocean": "Ocean"}
+    return {"enabled": soc.enabled(cfg),
+            "segments": [names.get(m, m) for m in soc.modes(cfg)],
+            "from": soc.CLOSE_CHECK_FROM.strftime("%H:%M"),
+            "multiple": soc.HARD_STOP_MULTIPLE}
+
+
 def _danger_blind() -> dict:
     """Which danger tripwires the layer can actually COUNT.
 
@@ -998,6 +1011,8 @@ def _engines(cfg, p) -> dict:
             "modes": list(T.ATR_STOP_MODES), "source": T.ATR_STOP_SOURCE,
             "enabled": bool(getattr(cfg, "atr_stop_enabled", True)),
             "window": T.ATR_WINDOW,
+            # Row U18: the stop judged on the day's close (a switch, off as shipped)
+            "on_close": _stop_on_close_block(cfg),
         },
         "target": {
             "k": dict(T.ATR_TARGET_K), "median_atr_pct": T.MEDIAN_ATR_PCT_OF_PRICE,

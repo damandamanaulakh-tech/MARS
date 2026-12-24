@@ -19,7 +19,7 @@ import uuid
 from contextlib import contextmanager
 from functools import wraps
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional
 
 import pandas as pd
@@ -81,6 +81,7 @@ from . import quote_evidence as qe
 from . import intraday_bars as ib, intraday_data as idata, intraday_scoring as isc
 from . import context_inputs as ci
 from . import stop_watch as sw
+from . import stop_on_close as soc
 from . import entry_rules as er
 from .calendars import is_market_open, market_state
 from .candles import candle_assessment
@@ -2354,8 +2355,14 @@ class TradingEngine:
         # Row S5: which holdings closed their last session at or under the
         # stop - judged for every holding, priced or not, so the flag reaches
         # the journal and the phone even when no sale is possible now.
-        stop_flags = self._stop_overdue_flags(history_raw, now, marking_only)
-        exits: list[str] = list(deadline_exits) + early_stops
+        stop_flags = self._stop_overdue_flags(history_raw, now, marking_only, prices)
+        # Row U18 (nothing with the switch off: the list is empty): a covered
+        # holding whose last close could not be judged keeps its plain stop.
+        # The early stop check ran before that was known, and a delayed quote
+        # expires in the slow loop below, so those names are judged here.
+        late_stops = ([] if marking_only else
+                      self._second_stop_check(prices, history, bench, refresh_context))
+        exits: list[str] = list(deadline_exits) + early_stops + late_stops
         score_universe = {t: f for t, f in history.items() if t not in basis_peer_paused}
         no_quote_held: list[str] = []
         # Row S13 review (9 Dec): the 15:20 check holds the mode lock, so the
@@ -2393,6 +2400,7 @@ class TradingEngine:
                                     "held", f"corporate_action_price_held:{ca_held[ticker]}")
                     continue
                 no_quote_held.append(ticker)
+                self._unnote_if_due(ticker, pos, ticker in stop_flags, price)     # row U18
                 de.journal_exit(self.portfolio, de.exit_decision(pos, prices, now, session=not marking_only), "held", "quote_unavailable_or_non_executable")
                 today_key = now.date().isoformat()
                 seen = any(e.get("action") == "EXIT_HELD_NO_QUOTE"
@@ -2454,6 +2462,8 @@ class TradingEngine:
                 fresh_px = self._fresh_fill_price(ticker, prices,
                                                   also=list(self.portfolio.positions))
                 if fresh_px is None:
+                    # row U18: also on the price the re-fetch brought and no sale may use
+                    self._unnote_if_due(ticker, pos, ticker in stop_flags, price, prices.get(ticker))
                     de.journal_exit(self.portfolio, de.exit_decision(pos, prices, datetime.utcnow(), session=True),
                                     "held", "quote_older_than_60s_no_fresh_price")
                     continue
@@ -2479,10 +2489,23 @@ class TradingEngine:
                     "current_interval": "5m", "comparable": decision["entry_score_comparable"],
                     "reason": "same proved timeframe" if decision["entry_score_comparable"] else "Legacy daily/unproved entry score cannot establish a drop in five-minute score"}
             if not qe.executable(prices, ticker, datetime.utcnow()):
+                # row U18 (`price` is the re-fetched one, when there was a re-fetch)
+                self._unnote_if_due(ticker, pos, ticker in stop_flags, price)
                 de.journal_exit(self.portfolio, decision, "held", "quote_expired_during_rescoring")
                 continue  # an expired candle cannot change the peak/trail either
+            # Row U18 (switch, default off): in the day check_exit is handed a
+            # copy of the holding whose stop is the hard stop, so a dip under
+            # the stop does not sell and every other rule is still judged.
+            # a holding whose last close was at or under its stop, or could
+            # not be judged this pass, keeps its plain stop (the stop-watch
+            # read is above)
+            seen, on_close = self._stop_on_close_view(pos, xcfg, datetime.utcnow(), judged_by="pass")
             with de.capture(decision):
-                should_exit, reason = check_exit(pos, price, current_score, xcfg, now)
+                should_exit, reason = check_exit(seen, price, current_score, xcfg, now)
+            soc.sync(pos, seen)
+            self._stop_on_close_gate(decision, on_close, price, reason)
+            stop_under = (not should_exit) and soc.under_stop(on_close, price)
+            stop_waits = stop_under and soc.waits(on_close, price)
             de.put(decision, "valuation_target", (getattr(pos, "val_target", None) or {}).get("exit_due"),
                    {"enabled": bool(getattr(cfg, "valuation_exit_enabled", True)), "target": pos.target_price},
                    state="skipped" if reason == "STOP_LOSS" or xcfg.disable_exits or not getattr(cfg, "valuation_exit_enabled", True) or not getattr(pos, "val_target", None) else None,
@@ -2509,6 +2532,14 @@ class TradingEngine:
                            reason=(f"Daily close on {late['date']} at or under the stop in force "
                                    f"then (₹{late['stop_then']:,.2f}) and now (₹{late['stop_now']:,.2f}), "
                                    f"and not sold that day (owner 8 Dec: day's close only)"))
+            # Row U18, the close check: a holding with a sale due (any rule)
+            # counts as judged only once that sale is booked; one with nothing
+            # due was judged above its stop on this fresh price. (A close that
+            # has decided its sale overrides any note: `close_check_state`.)
+            if should_exit:
+                self._unnote_close_check(ticker)
+            else:
+                self._note_close_check(ticker, datetime.utcnow(), on_close)
             if should_exit and marking_only:
                 # Owner order 2026-09-10: outside 09:15-15:30 the rule is SEEN
                 # and RECORDED, never executed — a fill after the close is a
@@ -2533,6 +2564,7 @@ class TradingEngine:
                     de.journal_exit(self.portfolio, decision, "held", str(exc))
                     continue
                 exits.append(ticker)
+                self._note_close_check(ticker, datetime.utcnow(), on_close)
             elif ticker not in held_today or held_today[ticker] != (ticker in basis_score_paused):
                 # WHY-RETAINED journal entry — why we kept it today
                 upct = (price / pos.entry_price - 1) * 100 if pos.entry_price else 0
@@ -2551,7 +2583,9 @@ class TradingEngine:
                     # check above really used) — it printed the live mode's,
                     # so a positional holding read "max 200d" under momentum.
                     "why": (
-                        f"{reason + chr(32) + 'pending valid quote;' if should_exit else 'No exit rule hit;'} ret {upct:+.1f}% with "
+                        (soc.words(on_close) + " Under its stop now, not sold. "
+                         if stop_under and not should_exit else "")
+                        + f"{reason + chr(32) + 'pending valid quote;' if should_exit else 'No exit rule hit;'} ret {upct:+.1f}% with "
                         f"stop({_level(pos.stop_price, xcfg.stop_loss_pct)})"
                         f"/target({_level(pos.target_price, xcfg.take_profit_pct)}), "
                         + (f"score {current_score:.0f} vs decay-floor {xcfg.score_decay_exit:.0f}, "
@@ -2565,8 +2599,15 @@ class TradingEngine:
                 })
 
             if ticker in self.portfolio.positions:
+                # the wait line is for the session only, on the clock of this
+                # moment (a pass can cross 15:30 between its start and here)
+                if stop_waits and not should_exit and self._trading_allowed(datetime.utcnow()):
+                    self._journal_stop_waits(pos, on_close, price, now)
                 de.journal_exit(self.portfolio, decision, "held",
-                    "quote_unavailable_or_non_executable" if not qe.executable(prices, ticker, datetime.utcnow()) else reason or "No exit trigger")
+                    "quote_unavailable_or_non_executable" if not qe.executable(prices, ticker, datetime.utcnow())
+                    else reason or ("stop_waits_for_close_check" if stop_waits
+                                    else "under_stop_market_closed_the_close_decides" if stop_under
+                                    else "No exit trigger"))
 
         now = datetime.utcnow()
         marking_only = not self._trading_allowed(now)
@@ -2590,6 +2631,8 @@ class TradingEngine:
                                                  also=list(self.portfolio.positions))
                     if ltp is None:
                         continue
+                    if self._under_covered_stop(pos, ltp):
+                        continue  # row U18: at or under its stop (it may be waiting for the close check)
                     plan = pyramid_plan(pos, ltp, self.portfolio.cash, cfg)
                     if plan is None:
                         continue
@@ -7382,7 +7425,7 @@ class TradingEngine:
             log.exception("owner one-time profit exit failed")
         return sold
 
-    def _stop_sweep(self, prices) -> tuple[list[str], list[dict]]:
+    def _stop_sweep(self, prices, only=None, judged_by="sweep", context=None) -> tuple[list[str], list[dict]]:
         """Row X2 part 1: sell every position whose stop loss is hit on its
         fresh, executable quote, before the slow part of the exit pass.
 
@@ -7403,30 +7446,55 @@ class TradingEngine:
         trade and decision id, and adds `market_context_after_sale` to the
         trade's exit evidence, once the context is read in the same pass
         (_journal_early_stop_context). The sale's journal row is never
-        rewritten. Returns (sold tickers, sale records for that line)."""
+        rewritten. Returns (sold tickers, sale records for that line).
+
+        Row U18: the second stop check (`_second_stop_check`) runs AFTER the
+        pass's history and context are loaded and hands them in as `context`:
+        its sale carries that context as its own and says which check sold
+        it, and gets no "read after the sale" line (it would not be true)."""
         from .exit_levels import stop_hit
         sold: list[str] = []
         records: list[dict] = []
         try:
             for ticker in list(self.portfolio.positions.keys()):
                 pos = self.portfolio.positions.get(ticker)
-                if pos is None:
+                if pos is None or (only is not None and ticker not in only):
                     continue
                 clock = datetime.utcnow()
                 price = prices.get(ticker)
                 if (not price or price <= 0 or not qe.executable(prices, ticker, clock)
                         or ir.is_due(pos, clock)):
+                    # row U18: a price no sale may use still says that an
+                    # earlier "above the stop" note does not stand
+                    self._unnote_if_due(ticker, pos, False, price)
                     continue
                 xcfg = self._exit_cfg(pos, self.cfg)
-                if not stop_hit(pos, price, xcfg):
+                # Row U18 (switch, default off): in the day the level that
+                # sells at once is the hard stop; `seen` is the holding itself
+                # whenever the rule does not apply or the close check is on.
+                seen, on_close = self._stop_on_close_view(pos, xcfg, clock, judged_by=judged_by)
+                if not stop_hit(seen, price, xcfg):
+                    # above the stop, on a price a sale could be booked at (a
+                    # real-time price older than 60 s judges nothing)
+                    if on_close and qe.fill_fresh(prices, ticker, clock):
+                        self._note_close_check(ticker, clock, on_close)
                     continue
+                # the stop is hit: an earlier "above the stop" note does not
+                # stand, whatever becomes of this pass; it is judged again
+                # only once the sale is booked
+                self._unnote_close_check(ticker)
                 decision = de.exit_decision(pos, prices, clock, session=True)
                 decision["score_available"] = False
                 decision["stop_checked_before_rescoring"] = True
-                decision["market_context"] = ci.unavailable(
-                    ticker, clock, "stop_sold_before_context_load")
+                if context is None:
+                    decision["market_context"] = ci.unavailable(
+                        ticker, clock, "stop_sold_before_context_load")
+                else:
+                    decision["stop_checked_after_stop_watch_read"] = True
+                    decision["market_context"] = self._loaded_context(ticker, xcfg, context, clock)
                 with de.capture(decision):
-                    should_exit, reason = check_exit(pos, price, pos.entry_score, xcfg, clock)
+                    should_exit, reason = check_exit(seen, price, pos.entry_score, xcfg, clock)
+                self._stop_on_close_gate(decision, on_close, price, reason)
                 clock = datetime.utcnow()
                 if (should_exit and reason == "STOP_LOSS" and qe.executable(prices, ticker, clock)
                         and self._trading_allowed(clock)):
@@ -7438,6 +7506,7 @@ class TradingEngine:
                             raise
                         continue   # the full loop re-fetches and decides (row X8)
                     sold.append(ticker)
+                    self._note_close_check(ticker, clock, on_close)
                     trade = self.portfolio.trades[-1] if self.portfolio.trades else None
                     ev = (getattr(trade, "trade_evidence", None) or {}) if trade is not None and trade.ticker == ticker else {}
                     records.append({"ticker": ticker, "pos": pos, "xcfg": xcfg,
@@ -7508,7 +7577,8 @@ class TradingEngine:
     # ...and each name is asked at most this many times a session.
     STOP_WATCH_FETCH_TRIES = 3
 
-    def _stop_overdue_flags(self, history: dict, now: datetime, marking_only: bool) -> dict:
+    def _stop_overdue_flags(self, history: dict, now: datetime, marking_only: bool,
+                            prices=None) -> dict:
         """Row S5: {ticker: flag} for every holding whose last completed
         session closed at or under its stop (stop_watch.overdue), with one
         STOP_OVERDUE journal line per holding per closing day. In session, a
@@ -7516,6 +7586,10 @@ class TradingEngine:
         top-up failed for it) gets its daily bars fetched once, bounded.
         Never raises: a failure here costs the flag, never the exit pass."""
         flags: dict = {}
+        # Row U18: this pass's own reading; None until the read has finished
+        # = "not known this pass". The screens keep the last finished one.
+        self._stop_close_pass = None
+        failed: set = set()
         try:
             utc_now = datetime.utcnow()
             frames = dict(history or {})
@@ -7539,7 +7613,13 @@ class TradingEngine:
                 missing = [t for t, pos, xcfg in judged
                            if sw.needs_bar(pos, frames.get(t), utc_now, xcfg)
                            and cache["tries"].get(t, 0) < self.STOP_WATCH_FETCH_TRIES]
-                missing.sort(key=lambda t: cache["tries"].get(t, 0))      # stable: book order within a count
+                # Fewest tries first, so the same names are never asked for
+                # ever. Row U18 (switch on only; with it off every name ranks
+                # the same and the order is as before): among names asked
+                # equally often, a covered holding at or under its stop goes
+                # first - whether it is sold now turns on that close.
+                first = self._stop_watch_first(judged, prices)
+                missing.sort(key=lambda t: (cache["tries"].get(t, 0), first.get(t, 1)))      # stable: book order within a count and rank
                 if missing:
                     asked = missing[:self.STOP_WATCH_FETCH_MAX]
                     try:
@@ -7570,10 +7650,37 @@ class TradingEngine:
                     late = sw.overdue(pos, frames.get(ticker), utc_now, xcfg)
                 except Exception:
                     log.exception("stop-watch check failed for %s", ticker)
+                    failed.add(ticker)
                     continue
                 if late:
                     flags[ticker] = late
                     self._journal_stop_overdue(pos, late, now, marking_only)
+            # Row U18 (switch, default off: `applies` is False for every
+            # holding and the map stays empty): the covered holdings whose
+            # stop acts as before at this pass, and why - the last completed
+            # close was at or under the stop (the close has decided the sale),
+            # or it could not be judged above.
+            plain: dict = {}
+            for ticker, pos, xcfg in judged:
+                try:
+                    if not soc.applies(pos, xcfg):
+                        continue
+                    if ticker in flags:
+                        plain[ticker] = soc.LAST_CLOSE_UNDER_STOP
+                    elif (ticker in due or ticker in failed
+                          or soc.close_unjudged(pos, frames.get(ticker), utc_now, xcfg)):
+                        plain[ticker] = soc.LAST_CLOSE_NOT_JUDGED
+                except Exception:
+                    plain[ticker] = soc.LAST_CLOSE_NOT_JUDGED
+            self._stop_close_pass = {"session": session, "plain": plain,
+                                     "at": utc_now.replace(tzinfo=timezone.utc),
+                                     # a reading taken with the rule off names no holding
+                                     "on": bool(getattr(self.cfg, "stop_on_close_enabled", False))}
+            if not marking_only:
+                # the screens read the last reading of a pass that could sell
+                # (one that cannot fetches no missing bar), and keep it while
+                # the next read runs
+                self._stop_close_page = self._stop_close_pass
         except Exception:
             log.exception("stop-watch pass failed")
         return flags
@@ -7604,6 +7711,286 @@ class TradingEngine:
                                   "stop_now": late["stop_now"], "at": de.stamp(now)}
         except Exception:
             log.exception("stop-overdue journal line failed for %s", getattr(pos, "ticker", "?"))
+
+    def _stop_on_close_view(self, pos, xcfg, clock, judged_by="page"):
+        """Row U18 (trading/stop_on_close.py): (the holding to hand to
+        check_exit, info or None). With the switch off, or for a holding the
+        rule does not cover, this is (pos, None) and nothing changes. In the
+        day it is a COPY of the holding whose stop is the hard stop; from
+        15:15 IST in a check that can sell it is the holding itself, so the
+        stop is judged on that check's price.
+
+        A holding whose last completed close was at or under its stop (the
+        close has decided the sale), or whose last close row S5 could not
+        judge, keeps its plain stop while a sale can be booked: that close is
+        the rule's safety net, and without it the old rule is the safe one.
+        Who asks decides which reading counts (`judged_by`):
+        - "pass", the main exit loop and the second stop check that follows
+          the stop-watch read: this pass's own read; a read that failed counts
+          as not judged for every covered holding;
+        - "sweep", the early stop check, which runs before that read: never
+          (it sells only at the hard stop or in the close check);
+        - "page", the screens: the last finished read of a pass that could
+          sell, when it is of the session judged now and the holding was in
+          the book when it was taken (a name sold and bought again is new).
+        For the early stop check and the screens a close that DECIDED is read
+        from the holding's own record instead (`_close_decided`: row S5's mark,
+        while it still holds), so neither needs a reading for it.
+        Out of session the reading is not used: the next check that can sell
+        judges a newer close, and fetches a bar this one could not.
+        Never raises: a fault here leaves the plain stop, exactly as before."""
+        try:
+            if not soc.applies(pos, xcfg):
+                return pos, None
+            entry_width, _ = self._entry_stop_width(pos)
+            tradable = self._trading_allowed(clock)
+            close_check = tradable and soc.is_close_check(self._ist(clock))
+            why, unread_yet = None, False
+            if tradable and judged_by == "pass":
+                read = getattr(self, "_stop_close_pass", None)
+                if read is not None and read.get("session") != sw.judged_session(clock):
+                    read = None
+                why = read["plain"].get(pos.ticker) if read is not None else soc.LAST_CLOSE_NOT_JUDGED
+            elif tradable:
+                if self._close_decided(pos, xcfg, clock):
+                    why = soc.LAST_CLOSE_UNDER_STOP
+                elif judged_by == "page":
+                    read = getattr(self, "_stop_close_page", None)
+                    session, entered = sw.judged_session(clock), sw.entered_at(pos)
+                    if read is not None and read.get("on") and read.get("session") == session:
+                        taken = read.get("at")
+                        if entered is None or taken is None or entered <= taken:
+                            why = read["plain"].get(pos.ticker)
+                    else:
+                        # no check has read that close with the rule on yet (a
+                        # new day, a restart, the switch just turned on); that
+                        # matters only for a holding in the book at that close
+                        close_at = datetime.combine(session, sw.CLOSE_TIME, sw.IST).astimezone(timezone.utc)
+                        unread_yet = entered is None or entered < close_at
+                    if why == soc.LAST_CLOSE_UNDER_STOP:
+                        why = None          # that reason is the mark's alone, above
+            seen, info = soc.view(pos, xcfg, close_check=close_check, entry_width=entry_width,
+                                  in_session=tradable, plain_why=why)
+            if unread_yet:
+                # for the screens only: the next check may find the close decided the sale
+                info = {**info, "last_close_unread_yet": True}
+            return seen, info
+        except Exception:
+            log.exception("stop-on-close view failed for %s; its plain stop stays",
+                          getattr(pos, "ticker", "?"))
+            return pos, None
+
+    def _close_decided(self, pos, xcfg, clock) -> bool:
+        """Row U18: has the last completed close DECIDED this holding's sale?
+        True while the holding's own record carries row S5's mark (written
+        with its STOP_OVERDUE line) and that mark still holds
+        (`stop_watch.still_due`: the session the next check judges, the
+        holding in the book at that close, the close still at or under the
+        stop). Read from the holding itself, so a name sold and bought again
+        is not "decided", and a restart loses nothing. Never raises."""
+        try:
+            ev = getattr(pos, "trade_evidence", None)
+            mark = ev.get("stop_overdue") if isinstance(ev, dict) else None
+            return isinstance(mark, dict) and bool(sw.still_due(pos, mark, clock, xcfg))
+        except Exception:
+            return False
+
+    def _unnote_close_check(self, ticker) -> None:
+        """Row U18: a sale of this holding is due and not booked yet: its stop
+        does not count as judged (a refused sale leaves it to the late looks).
+        Never raises."""
+        try:
+            done = getattr(self, "_close_check_judged", None)
+            if done:
+                done["tickers"].discard(ticker)
+        except Exception:
+            log.exception("close-check note could not be taken back for %s", ticker)
+
+    def _unnote_if_due(self, ticker, pos, flagged, *seen) -> None:
+        """Row U18: a check leaves this holding for want of a price a sale may
+        use. If row S5 flagged its last close in this pass (`flagged`), or a
+        price the check did see (the one the holding came with, or the one a
+        re-fetch brought) is at or under the holding's own stop, an earlier
+        "above the stop" note does not stand: the late looks try again. (A
+        close marked as decided overrides any note in `close_check_state`
+        too; the flag covers the rare mark that no longer says so.) Nothing
+        with the switch off: no note exists and no holding is covered. Never
+        raises."""
+        try:
+            if flagged or any(self._under_covered_stop(pos, price) for price in seen):
+                self._unnote_close_check(ticker)
+        except Exception:
+            log.exception("close-check note could not be re-read for %s", ticker)
+
+    def _note_close_check(self, ticker, clock, on_close) -> None:
+        """Row U18: this holding's stop has been JUDGED in today's close check
+        (`close_check_state`): a check that can sell had a price a sale could
+        be booked at, and sold the holding or found nothing due on it. A sale
+        that is due and not booked (refused, or no such price) is not noted
+        (`_unnote_close_check`), so the late looks try again. Nothing with the
+        switch off. Never raises."""
+        try:
+            if not on_close or not on_close.get("in_close_check"):
+                return
+            day = self._ist(clock).date()
+            done = getattr(self, "_close_check_judged", None)
+            if not done or done.get("day") != day:
+                done = self._close_check_judged = {"day": day, "tickers": set()}
+            done["tickers"].add(ticker)
+        except Exception:
+            log.exception("close-check note failed for %s", ticker)
+
+    def _loaded_context(self, ticker, xcfg, context, clock) -> dict:
+        """The market context of a sale by the second stop check, from the
+        daily inputs this pass has already loaded (the same reading the early
+        stop check adds after its sale). Never raises."""
+        try:
+            inputs = context.get("inputs")
+            if inputs is None:
+                return ci.unavailable(ticker, clock, "context_inputs_unavailable")
+            return ci.observation(inputs, ticker, (context.get("history") or {}).get(ticker),
+                                  context.get("bench"), xcfg, clock)
+        except Exception:
+            log.exception("context for the second stop check failed for %s", ticker)
+            return ci.unavailable(ticker, clock, "context_inputs_unavailable")
+
+    @staticmethod
+    def _stop_on_close_gate(decision, on_close, price, reason) -> None:
+        """Row U18: put the rule on the decision record, so a sale or a hold
+        says which stop judged it. check_exit recorded the gate "stop" against
+        the level it was handed (the hard stop in the day); this adds the
+        holding's own stop beside it. Never raises."""
+        if not on_close:
+            return
+        try:
+            stop = on_close.get("stop")
+            under = stop is not None and float(price) <= float(stop)
+            rule = on_close.get("rule")
+            sold_by = None
+            if reason == "STOP_LOSS":
+                sold_by = "hard_stop" if rule in (soc.IN_DAY, soc.OUT_OF_SESSION) else rule
+            decision["stop_on_close"] = {**on_close, "under_stop": under, "sold_by": sold_by}
+            de.put(decision, "stop_on_close", price, stop, passed=under,
+                   reason=soc.words(on_close), role="advisory")
+        except Exception:
+            log.exception("stop-on-close record failed")
+
+    def close_check_state(self, clock=None) -> dict:
+        """Row U18, for the scheduler: {"judged": how many holdings' stops a
+        check judged in today's close-check window (sold, or priced above the
+        stop: `_note_close_check`), "left": the covered holdings in the book no
+        check has judged there yet (no price then, a sale that was refused,
+        or no check yet)}. A covered holding whose last close has DECIDED its
+        sale (`_close_decided`) is left, whatever was noted for it and by
+        whichever route: that sale is due until it is booked. Nothing is
+        covered with the switch off. Never raises."""
+        try:
+            clock = clock or datetime.utcnow()
+            day = self._ist(clock).date()
+            done = getattr(self, "_close_check_judged", None) or {}
+            judged = set(done.get("tickers") or ()) if done.get("day") == day else set()
+            covered = []
+            for t, pos in list(self.portfolio.positions.items()):
+                xcfg = self._exit_cfg(pos, self.cfg)
+                if not soc.applies(pos, xcfg):
+                    continue
+                covered.append(t)
+                if self._close_decided(pos, xcfg, clock):
+                    judged.discard(t)
+            left = sorted(t for t in covered if t not in judged)
+            return {"judged": len(judged), "left": left}
+        except Exception:
+            log.exception("close-check state could not be read")
+            return {"judged": 0, "left": []}
+
+    def _under_covered_stop(self, pos, price) -> bool:
+        """Row U18: a holding the rule covers whose price is at or under its
+        own stop. False with the switch off. Never raises."""
+        try:
+            xcfg = self._exit_cfg(pos, self.cfg)
+            if not soc.applies(pos, xcfg):
+                return False
+            stop = sw.stop_level(pos, xcfg)
+            return stop is not None and float(price) <= float(stop)
+        except Exception:
+            return False
+
+    def _stop_watch_first(self, judged, prices) -> dict:
+        """Row U18: {ticker: 0} for each holding the rule covers whose price
+        this pass is at or under its stop; every other name ranks behind it.
+        Empty with the switch off. Never raises."""
+        first: dict = {}
+        try:
+            for ticker, pos, xcfg in judged:
+                if not soc.applies(pos, xcfg):
+                    continue
+                price = pm.positive_price((prices or {}).get(ticker))
+                stop = sw.stop_level(pos, xcfg)
+                if price is not None and stop is not None and price <= stop:
+                    first[ticker] = 0
+        except Exception:
+            log.exception("stop-watch order could not be read")
+        return first
+
+    def _second_stop_check(self, prices, history, bench, refresh_context) -> list[str]:
+        """Row U18: the stop check that follows the stop-watch read, for the
+        covered holdings whose stop acts as before at this pass - the last
+        close was at or under the stop, or could not be judged; every covered
+        holding when the read itself failed. The early stop check held them
+        only to their hard stop, and the slow loop below can find their price
+        expired (a 1-minute delayed quote), so they are judged here, on a
+        price fetched again when theirs has expired: at or under the stop =
+        sold, exactly as with the switch off. Same rule and sale path as the
+        early stop check. [] with the switch off (no name) or when no sale
+        can be booked. Never raises."""
+        try:
+            clock = datetime.utcnow()
+            if not self._trading_allowed(clock):
+                return []
+            read = getattr(self, "_stop_close_pass", None)    # this pass's own; None = it failed
+            # only holdings the rule covers NOW (none with the switch off,
+            # whatever an older reading says)
+            names = [t for t, pos in list(self.portfolio.positions.items())
+                     if soc.applies(pos, self._exit_cfg(pos, self.cfg))
+                     and (read is None or t in read["plain"])]
+            if not names:
+                return []
+            if any(not qe.executable(prices, t, clock) for t in names):
+                self._refetch_quotes(names, prices)
+            sold, _ = self._stop_sweep(prices, only=set(names), judged_by="pass",
+                                       context={"history": history, "bench": bench,
+                                                "inputs": refresh_context})
+            return sold
+        except Exception:
+            log.exception("second stop check failed; the full exit loop still runs")
+            return []
+
+    def _journal_stop_waits(self, pos, on_close, price, now) -> None:
+        """Row U18: one STOP_WAITS_FOR_CLOSE line per holding per day, the
+        first time a check in the session finds it under its stop and leaves
+        it for the close check. The mark lives on the holding's own record
+        (as the stop-overdue mark does). Never raises."""
+        try:
+            ev = de.ensure_trade(pos)
+            day = self._ist(now).date().isoformat()
+            seen = ev.get("stop_waits") if isinstance(ev.get("stop_waits"), dict) else {}
+            if seen.get("day") == day:
+                return
+            self.portfolio.decision_journal.append({
+                "ts": now.isoformat(), "action": "STOP_WAITS_FOR_CLOSE", "ticker": pos.ticker,
+                "price": round(float(price), 2), "stop": on_close.get("stop"),
+                "hard_stop": on_close.get("hard_stop"),
+                "why": (f"{pos.ticker} is at ₹{float(price):,.2f}, at or under its stop "
+                        f"₹{on_close['stop']:,.2f}, and is not sold now. " + soc.words(on_close)
+                        + " If the day's official close ends at or under the stop without a sale, "
+                          "it is sold at the next in-session check; if that close cannot be read, "
+                          "its stop acts at that check as before."),
+            })
+            ev["stop_waits"] = {"day": day, "price": round(float(price), 2),
+                                "stop": on_close.get("stop"), "hard_stop": on_close.get("hard_stop"),
+                                "at": de.stamp(now)}
+        except Exception:
+            log.exception("stop-waits journal line failed for %s", getattr(pos, "ticker", "?"))
 
     def _exit_cfg(self, pos, cfg: Config) -> Config:
         """The exit rules of the trade category this position was BOUGHT

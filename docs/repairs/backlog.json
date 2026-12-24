@@ -7110,5 +7110,33 @@
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": "P7, P8, B3, B2, P4, A24, U7, U19"
+  },
+  {
+    "id": "NEW-54",
+    "priority": "P2",
+    "area": "Money path",
+    "finding": "A stop acts on any price at a 30-minute check, so a dip that recovers by the close sells the holding. The stop judged on the day's close was the one rule of 41 tried that passed its 12-year test (row U18), and MARS had no way to run it.",
+    "impact": "MONEY, only when the owner switches it on: fewer stop sales on dips that recover; a loss on one Momentum holding can reach twice its stop distance in a day. Off (as shipped): none.",
+    "source_severity": "MEDIUM",
+    "source_status": "Owner request 24 Dec 2026 (row U18; Shipment set 2, part 8)",
+    "updated_state": "LOCAL_TESTED",
+    "review_note": "",
+    "draft_state": "BUILT",
+    "proposed_fix": "A switch that starts off, Momentum only: in the day only a hard stop one more stop distance lower sells; from 15:15 IST the check judges the stop on its own price; a day that closed under the stop is sold at the next check by row S5's rule, unchanged. The sealed exit code is not touched: the engine hands it a copy of the holding.",
+    "effort": "M",
+    "source_evidence": "MARS Upgrade Table row U18; research/formula_batch_2026_12_24 (rule X08)",
+    "source_origin": "MARS Upgrade Table, Shipment set 2, part 8",
+    "owner_decision": "24 Dec 2026: build part 8 switched off and ship it with set 2.",
+    "owner_note": "",
+    "current_evidence": "docs/repairs/releases/2026-12-24-stop-on-close-switch.md",
+    "related_id": "OWN-STOP-02",
+    "acceptance": "With the switch off every stop sale is the same as before. With it on a Momentum holding under its stop is not sold in the day above its hard stop, is sold at the 15:20 check when still at or under its stop, and every screen says which.",
+    "workflow": "IN_PROGRESS",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "trading/tests/test_stop_on_close_2026_12_24.py (109), web/tests/test_stop_on_close_page_2026_12_24.py (72); mutation check 224 of 224; eight independent review rounds, every upheld point fixed or stated as a limit. Full suite pending.",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": "U18"
   }
 ]

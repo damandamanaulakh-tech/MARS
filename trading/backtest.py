@@ -245,6 +245,10 @@ def run_backtest(
         "The valuation exit target is not modelled (live since 2026-10-21: "
         "a judged valuation base replaces k x ATR and is re-marked monthly; "
         "measured in its own pre-registered study)."
+        + (" Stop judged on the close is ON: live, a covered holding's stop is "
+           "judged at the 15:20 check and a hard stop sells in the day; this "
+           "replay judges every stop on the day's close and has no hard stop."
+           if bool(getattr(cfg, "stop_on_close_enabled", False)) else "")
         + (" It runs ONE category with that category's cash share; other "
            "categories are not replayed concurrently "
            f"({cfg.mode}: {_category_share(cfg) * 100:.0f}% of deployable "

@@ -68,6 +68,24 @@ _DUE = {"STOP_LOSS": ("stop_due", "stop"),
         "STOP_OVERDUE": ("stop_overdue_due", "day's close under the stop")}
 
 
+# Row U18: sentences the "stop judged on the close" texts share.
+UNREAD_CLOSE = "If that close cannot be read, its stop acts at that check as before."
+CLOSED_CLOSE = (" Markets are closed: if the last session's official close was at or under the stop, "
+                "the first in-session check sells it (if that close cannot be read, its stop acts "
+                "at that check as before).")
+# no check has read the last close yet today (a new day, or a restart): for the in-day texts
+NOT_READ_YET = (" The next check has still to read the last session's close: if that was at or under "
+                "the stop, it sells the holding then; if it cannot read that close, the holding's stop "
+                "acts at that check as before.")
+# what the next check does once it CAN read a close that was not read
+READ_THEN = ("If it reads that close: at or under the stop, it is sold then whatever the price; "
+             "above it, the stop waits for the 15:20 check and in the day only its hard stop sells.")
+# inside 15:15 to 15:30 the page cannot know whether today's close check has run
+CHECK_THEN_CLOSE = ("If today's close check (15:20, any check from {frm} IST) has not run yet, it "
+                    "sells it; if it has, the day's official close decides: at or under the stop, "
+                    "the first check of the next session sells it.")
+
+
 def assess(row: dict, near_stop_pct: float = NEAR_STOP_PCT,
            market_open: bool = True) -> Optional[dict]:
     """One Positions row -> an At-risk entry, or None when it is not below its
@@ -104,9 +122,32 @@ def assess(row: dict, near_stop_pct: float = NEAR_STOP_PCT,
     close = row.get("intraday_close") or {}
 
     late = row.get("stop_overdue") if isinstance(row.get("stop_overdue"), dict) else None
+    # Row U18 ("stop judged on the close", a switch): how the exit pass judges
+    # this holding's stop right now. `in_day` = of its two stops only the hard
+    # stop sells at the next check; the stop is judged at the close check
+    # ("in_day"), or - with the market closed ("out_of_session") - by the last
+    # session's close at the first check.
+    soc = row.get("stop_on_close") if isinstance(row.get("stop_on_close"), dict) else None
+    in_day = (bool(soc) and soc.get("rule") in ("in_day", "out_of_session")
+              and isinstance(soc.get("hard_stop"), (int, float)))
+    hard = float(soc["hard_stop"]) if in_day else None
+    closed = in_day and soc.get("rule") == "out_of_session"     # the engine's own reading
+    # in today's close-check window, for a holding the rule covers: its stop is
+    # judged by the close check and, once that has run, by the day's close
+    in_check = (bool(soc) and bool(market_open) and (soc.get("rule") == "close_check" or (
+        soc.get("rule") == "plain_stop" and bool(soc.get("in_close_check"))
+        and soc.get("why") == "last_close_not_judged")))
+    # its last close could not be read: the stop acts at the next check only
+    # if that check cannot read it either
+    unread = (bool(soc) and soc.get("rule") == "plain_stop"
+              and soc.get("why") == "last_close_not_judged" and not in_check)
+    check_from = (soc or {}).get("close_check_from", "15:15")
+    # in the day, before any check has read the last close: it may have decided the sale
+    # (the engine sets that only while a sale can be booked, so never with the market closed)
+    not_read_yet = NOT_READ_YET if (in_day and soc.get("last_close_unread_yet")) else ""
     if "rule_due" in row:
         due_reason = row.get("rule_due") or ("STOP_OVERDUE" if late else None)
-    elif gap is not None and gap <= 0:
+    elif gap is not None and gap <= 0 and (not in_day or ltp <= hard):
         due_reason = "STOP_LOSS"
     elif trail_gap is not None and trail_gap <= 0:
         due_reason = "TRAILING_STOP"
@@ -135,6 +176,9 @@ def assess(row: dict, near_stop_pct: float = NEAR_STOP_PCT,
     if gap is not None:
         facts.append(f"{gap:.1f}% above its stop ({_money(stop)})" if gap > 0
                      else f"at or under its stop ({_money(stop)})")
+    if in_day and not late:      # a close that has decided the sale: the advice says so, not this
+        facts.append(f"stop judged on the close; of its two stops only the hard stop "
+                     f"({_money(hard)}) sells in the day")
     if trail is not None:
         facts.append((f"{trail_gap:.1f}% above its trailing stop ({_money(trail)})" if trail_gap > 0
                       else f"at or under its trailing stop ({_money(trail)})")
@@ -147,14 +191,24 @@ def assess(row: dict, near_stop_pct: float = NEAR_STOP_PCT,
     if intraday and close.get("label"):
         facts.append(close["label"])
 
-    levels = [(lvl, name) for lvl, name in ((stop if stop > 0 else None, "stop"),
-                                             (trail, "trailing stop")) if lvl]
+    # The level that sells at the next check: the stop, or (row U18, in the
+    # day) the hard stop; and the trailing stop.
+    levels = [(lvl, name) for lvl, name in (((hard, "hard stop") if in_day
+                                             else (stop if stop > 0 else None, "stop")),
+                                            (trail, "trailing stop")) if lvl]
     level, level_name = max(levels) if levels else (None, None)
     level_gap = _gap_pct(ltp, level)
+    # Row U18: what sells this holding at once in the day - its hard stop, or
+    # its trailing stop when that stands above the hard stop.
+    day_sale = None
+    if in_day:
+        day_sale = (f"its hard stop ({_money(hard)})" if level_name == "hard stop" else
+                    f"its trailing stop ({_money(trail)}), which stands above its hard stop "
+                    f"({_money(hard)})")
 
     def rule_text(reason: str) -> str:
         if reason == "STOP_LOSS":
-            return f"stop ({_money(stop)})"
+            return f"hard stop ({_money(hard)})" if in_day else f"stop ({_money(stop)})"
         if reason == "TRAILING_STOP":
             return f"trailing stop ({_money(trail)})" if trail else "trailing stop"
         if reason == "TAKE_PROFIT":
@@ -176,13 +230,32 @@ def assess(row: dict, near_stop_pct: float = NEAR_STOP_PCT,
                     f"({_money(late['stop'])}), and was not sold that day; {sold} "
                     f"(your rule: a day's close under the stop sells).")
         what = rule_text(reason)
+        # a price the engine will not trade on sells nothing by itself
+        live = "" if tradable else (" Every sale needs a live price; a sale on the stop itself also "
+                                    "needs that price at or under it.")
+        sell_now = " You can also sell it now." if tradable else ""
+        if reason == "STOP_LOSS" and in_check:
+            return (f"Its {what} is met at its last price{price_note}. "
+                    f"{CHECK_THEN_CLOSE.format(frm=check_from)}{live}{sell_now}")
+        if reason == "STOP_LOSS" and unread and market_open:
+            return (f"Its {what} is met at its last price{price_note}. Its last close could not be "
+                    f"read: if the next in-session check cannot read it either, it sells on this "
+                    f"stop. {READ_THEN}{live}{sell_now}")
         if not market_open:
+            # row U18: with the price at or under the stop the day's close can
+            # sell it whatever rule is named here
             return (f"Its {what} is met at its last price{price_note}. Markets are closed: the "
                     f"next in-session check (from 09:15 IST) sells it if a live price still "
-                    f"meets the rule.")
+                    f"meets the rule."
+                    + (f" If the last session's official close was at or under its stop "
+                       f"({_money(stop)}), the first in-session check sells it whatever the "
+                       f"price. {UNREAD_CLOSE}"
+                       if closed and (reason == "STOP_LOSS" or (gap is not None and gap <= 0)) else ""))
         if not tradable:
+            # row U18: the unread last close is the one exception to "only"
             return (f"Its {what} is met at its last price{price_note}. The next in-session "
-                    f"check sells it only if a live price also meets the rule.")
+                    f"check sells it only if a live price also meets the rule"
+                    + (f", with one exception.{not_read_yet}" if not_read_yet else "."))
         return (f"Its {what} is already met. The next in-session check (every 30 minutes) "
                 f"sells it; you can also sell it now.")
 
@@ -194,28 +267,71 @@ def assess(row: dict, near_stop_pct: float = NEAR_STOP_PCT,
     elif due_reason:
         key, _ = _DUE[due_reason]
         advice = due(due_reason)
+    elif in_day and gap is not None and gap <= 0 and closed:
+        # Row U18: under its stop with the market closed. The day's close decides.
+        key = "stop_close_decides"
+        advice = (f"It is at or under its stop ({_money(stop)}) and markets are closed. With "
+                  f"\"stop judged on the close\" on: if the last session's official close was at "
+                  f"or under the stop, the first in-session check (from 09:15 IST) sells it; "
+                  f"otherwise the stop is judged at the next 15:20 check, and in the day it is "
+                  f"sold at once at {day_sale}. {UNREAD_CLOSE}")
+    elif in_day and gap is not None and gap <= 0:
+        # Row U18: under its stop in the day, above the hard stop. Not sold now.
+        key = "stop_waits_close"
+        advice = (f"It is at or under its stop ({_money(stop)}) at its last price{price_note} and is "
+                  f"NOT sold now: with "
+                  f"\"stop judged on the close\" on, the stop is judged at the 15:20 check "
+                  f"(any check from {soc.get('close_check_from', '15:15')} IST), on the price then. "
+                  f"In the day it is sold at once at {day_sale}; two danger alarms still sell "
+                  f"half. If the day's official close ends at or under the stop without a sale, "
+                  f"the next in-session check sells it. {UNREAD_CLOSE}"
+                  + (" You can also sell it now." if tradable else "") + not_read_yet)
     elif intraday and close:
         key = "intraday_square_off"
         advice = ("It is squared off by 15:25 IST today if its "
                   + (f"{level_name} ({_money(level)}, {level_gap:.1f}% away)" if level else "stop")
                   + " does not sell it first.")
-    elif level_gap is not None and level_gap <= near_stop_pct:
+    elif (level_gap is not None and level_gap <= near_stop_pct
+          and (not in_day or level_name == "trailing stop")):
         key = "near_stop" if level_name == "stop" else "near_trail"
         advice = (f"Only {level_gap:.1f}% above its {level_name}. If the price falls that far, "
                   f"the {level_name} sells it automatically at about {_money(level)}; you can "
-                  f"also sell it sooner.")
+                  f"also sell it sooner."
+                  + (f" Its stop ({_money(stop)}) is judged on the close (the 15:20 check)."
+                     if in_day else "")
+                  + (CLOSED_CLOSE if closed else "") + not_read_yet
+                  # row U18: in the close-check window a fall to the STOP sells
+                  # only if today's close check has not run yet
+                  + (f" That is so while today's close check (15:20, any check from {check_from} "
+                     f"IST) has not run; once it has, the day's official close decides: at or "
+                     f"under the stop, the first check of the next session sells it."
+                     if in_check and level_name == "stop" else "")
+                  + (f" That is so if the next check cannot read its last close either. {READ_THEN}"
+                     if unread and level_name == "stop" else ""))
+    elif in_day and gap is not None and 0 < gap <= near_stop_pct:
+        # Row U18: near its stop, which does not sell in the day.
+        key = "near_stop"
+        advice = (f"Only {gap:.1f}% above its stop ({_money(stop)}). With \"stop judged on the "
+                  f"close\" on, the stop is judged at the 15:20 check: at or under it then, it is "
+                  f"sold. In the day it is sold at once at {day_sale}; you can also sell it sooner."
+                  + (CLOSED_CLOSE if closed else "") + not_read_yet)
     elif (score is not None and floor is not None and not score_exempt
           and score <= floor + 5):
         key = "score_decay_soon"
         advice = (f"Its score ({score:.0f}) is within 5 points of its floor ({floor:.0f}); a "
-                  f"score sale is likely on a coming check.")
+                  f"score sale is likely on a coming check." + not_read_yet)
     elif days_left is not None and 0 < days_left <= TIME_EXIT_SOON_DAYS:
         key = "time_exit_soon"
         advice = (f"Its time limit ends in {days_left} day(s); it is sold then if no other "
-                  f"rule fires first.")
+                  f"rule fires first." + not_read_yet)
     else:
         key = "protected"
-        advice = (f"Losing, but {level_gap:.1f}% above its {level_name} ({_money(level)}): "
+        advice = ((f"Losing, but {gap:.1f}% above its stop ({_money(stop)}), which is judged at "
+                   f"the 15:20 check; in the day it is sold at once at {day_sale}. The "
+                   f"danger checks protect it too, and no other sale rule is close yet."
+                   + (CLOSED_CLOSE if closed else "") + not_read_yet)
+                  if in_day and gap is not None and gap > 0 else
+                  f"Losing, but {level_gap:.1f}% above its {level_name} ({_money(level)}): "
                   f"the {level_name} and the danger checks protect it, and no other sale "
                   f"rule is close yet."
                   if level_gap is not None else
@@ -235,6 +351,8 @@ def assess(row: dict, near_stop_pct: float = NEAR_STOP_PCT,
         "markers": [m.get("label") for m in (row.get("markers") or [])],
         "below_buy": below_buy, "near_stop": near_stop, "near_trail": near_trail,
         "rule_due": due_reason, "due": key.endswith("_due"),
+        "stop_on_close": soc, "stop_waits_close": key == "stop_waits_close",
+        "stop_close_decides": key == "stop_close_decides",
         "facts": facts, "advice": advice, "advice_key": key,
     }
 

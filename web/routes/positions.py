@@ -316,6 +316,9 @@ def positions_view(
         exit_cfg_of = state.engine()._exit_cfg
     except Exception:
         exit_cfg_of = None
+    # Row U18: the engine's own reading of each stop, fetched ONCE (the engine
+    # getter takes the state lock), and not at all with the switch off.
+    soc_view_of = _stop_on_close_reader(cfg)
     for pos in p.positions.values():
         # Owner pick 2026-12-01 "Show only": the label stored at the buy (or
         # the app's map) as before; a name both leave "Unknown" shows NSE's
@@ -358,6 +361,8 @@ def positions_view(
         entry_day = _entry_day(pos.entry_date)
         days_held = (max((today - entry_day).days, 0)
                      if entry_day is not None else None)
+        # Row U18: how the exit pass judges this holding's stop right now.
+        soc_seen, soc_info = _stop_on_close_for(pos, cfg, exit_cfg_of, soc_view_of)
         rows.append({
             "ticker": pos.ticker,
             "category": category,
@@ -372,7 +377,9 @@ def positions_view(
             "mode": getattr(pos, "mode", "") or "",
             "trail_level": _trail_level(pos, ltp if available else None, cur_score,
                                         cfg, exit_cfg_of),
-            "rule_due": _rule_due(pos, ltp if available else None, cur_score, cfg, exit_cfg_of),
+            "rule_due": _rule_due(pos, ltp if available else None, cur_score, cfg, exit_cfg_of,
+                                  seen=soc_seen),
+            "stop_on_close": soc_info,
             "stop_overdue": _overdue_for(pos, cfg, exit_cfg_of),
             "price_kind": _price_kind(quote_ev, ltp_is_live,
                                       qe.executable(prices, pos.ticker) if available else False),
@@ -518,11 +525,51 @@ def _entry_score_comparable(pos) -> bool:
     return entry_bar.get("interval") == "5m" and entry_bar.get("status") == "ready"
 
 
-def _rule_due(pos, ltp, cur_score, cfg, exit_cfg_of):
+def _stop_on_close_segments() -> list:
+    """Row U18: the segments "stop judged on the close" covers while it is on
+    (for a page that replays sales the old way to say so), else []."""
+    try:
+        from trading import stop_on_close as soc
+        cfg = state.cfg()
+        return list(soc.modes(cfg)) if soc.enabled(cfg) else []
+    except Exception:
+        return []
+
+
+def _stop_on_close_reader(cfg):
+    """Row U18: the engine's `_stop_on_close_view`, or None with the switch off
+    (nothing to read, and no engine call) or when the engine cannot be had."""
+    try:
+        from trading import stop_on_close as soc
+        if not soc.enabled(cfg):
+            return None
+        return state.engine()._stop_on_close_view
+    except Exception:
+        return None
+
+
+def _stop_on_close_for(pos, cfg, exit_cfg_of, view_of):
+    """Row U18: (the holding as the exit pass would judge its stop right now,
+    info or None) - the engine's own view (trading/stop_on_close.py), so the
+    page and the exit pass cannot disagree. (pos, None) with the switch off,
+    for a holding the rule does not cover, or when it cannot be read. Display
+    only."""
+    if view_of is None:
+        return pos, None
+    try:
+        xcfg = exit_cfg_of(pos, cfg) if exit_cfg_of else cfg
+        return view_of(pos, xcfg, datetime.utcnow())
+    except Exception:
+        return pos, None
+
+
+def _rule_due(pos, ltp, cur_score, cfg, exit_cfg_of, seen=None):
     """Row X2 review (7 Dec): which sale rule the exit pass would fire at this
     price - check_exit itself on a copy of the position (it moves the peak;
     the copy keeps the real one untouched), then the valuation target as the
-    engine applies it. None = no rule met, or no price. Display only."""
+    engine applies it. None = no rule met, or no price. Display only.
+    `seen` (row U18) is the holding as the exit pass judges its stop now: in
+    the day, with "stop judged on the close" on, its stop is the hard stop."""
     if not ltp:
         return None
     try:
@@ -532,7 +579,7 @@ def _rule_due(pos, ltp, cur_score, cfg, exit_cfg_of):
         ctx = {"score_available": cur_score is not None,
                "entry_score_comparable": _entry_score_comparable(pos)}
         with de.capture(ctx):
-            hit, reason = check_exit(_copy.copy(pos), float(ltp),
+            hit, reason = check_exit(_copy.copy(seen if seen is not None else pos), float(ltp),
                                      cur_score if cur_score is not None else pos.entry_score,
                                      xcfg, datetime.utcnow())
         if (reason != "STOP_LOSS"
@@ -708,6 +755,7 @@ def trades_view(request: Request):
         request, "trades.html",
         {
             "ns": new_strategy.page(request.query_params) if user and user.get("role") == "owner" else None,
+            "ns_stop_on_close": _stop_on_close_segments(),
             "ns_said": request.query_params.get("ns_said", ""),
             "audit": audit,
             "trade_check": trade_check,
@@ -1596,7 +1644,32 @@ def risk_sheet_view(request: Request):
     user = auth.current_user(request)
     if not user or user.get("role") != "owner":
         return RedirectResponse("/login", status_code=303)
-    return templates.TemplateResponse(request, "risk_sheet.html", {"user": user, "active": "positions", "r": risk_sheet.view()})
+    return templates.TemplateResponse(request, "risk_sheet.html", {"user": user, "active": "positions", "r": risk_sheet.view(),
+                                                                   "stop_on_close": _hard_stop_gap()})
+
+
+def _hard_stop_gap():
+    """Row U18, for the risk sheet: None with the switch off; else {n}: how many
+    holdings are sold in the day only at their hard stop right now (the sheet's
+    "at risk" figures stop at the stop). n is None when it cannot be read.
+    Reads only."""
+    try:
+        cfg = state.cfg()
+        view_of = _stop_on_close_reader(cfg)
+        if view_of is None:
+            return None
+        exit_cfg_of = state.engine()._exit_cfg
+        n = 0
+        for pos in list(state.portfolio().positions.values()):
+            _, info = _stop_on_close_for(pos, cfg, exit_cfg_of, view_of)
+            # also inside 15:15 to 15:30: the same holdings, whose stop the
+            # close check judges and which hold to the hard stop again tomorrow
+            if (info and info.get("rule") in ("in_day", "out_of_session", "close_check")
+                    and isinstance(info.get("hard_stop"), (int, float))):
+                n += 1
+        return {"n": n}
+    except Exception:
+        return {"n": None}
 
 
 @router.get("/trades/report", response_class=HTMLResponse)

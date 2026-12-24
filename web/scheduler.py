@@ -100,6 +100,14 @@ def place_exit_checks() -> None:
             day_of_week="mon-fri", hour=15, minute=20,
             id="session_refresh_1520", replace_existing=True,
         )
+    # Row U18 (a switch that starts off): two late looks for a close check
+    # still owed - the 15:20 check stood down behind a scan, or a restart
+    # crossed it. With the switch off each look returns at once.
+    _SCHED.add_job(
+        _close_check_catchup, "cron",
+        day_of_week="mon-fri", hour=15, minute="23,27",
+        id="close_check_catchup", replace_existing=True,
+    )
 
 
 def start_if_enabled() -> None:
@@ -4895,6 +4903,11 @@ def _session_refresh() -> None:
     """Every `cfg.intraday_refresh_minutes` inside the session (owner order
     2026-09-10, "A - instead of 20 u can do in 30").
 
+    Row U18: called by one of the two late looks (`_LATE_LOOK`, set on that
+    look's own thread), it asks once the lock is held whether the day's close
+    check is still owed - the check it was waiting behind may just have made
+    it - and runs no pass if it is not.
+
     Updates prices, fires stops AND targets on the same clock, then checks
     the owner's resting limit orders (audit S-7, 2026-10-02 — before this
     they were only checked after the 09:20 and 14:30 scans, so an order the
@@ -4939,11 +4952,14 @@ def _session_refresh() -> None:
     wait = max(SESSION_EXIT_LOCK_WAIT_S, SESSION_EXIT_SCAN_WAIT_S)
     try:
         with _exit_check_mode_lock():
+            if getattr(_LATE_LOOK, "on", False) and not _close_check_owed(state.cfg(), late=True):
+                return
             # Owner order 2026-10-21: a split must be absorbed before any exit
             # pass of an ex-date (BLSE). With the 30-minute interval the first
             # one is the 09:20 rotation's refresh or this 09:30 pass, not 09:15
             # (EXR-03; row S21 holds an old price out until the new basis trades).
             apply_corporate_actions_job("session")
+            _exit_pass_begins()
             state.engine().refresh()
             _mark_exit_pass()
     except ModeBusy:
@@ -5021,8 +5037,87 @@ def _exit_check_mode_lock():
         MODE_LOCK.release()
 
 
+def _exit_pass_begins() -> None:
+    """Row U18: note the IST minute an exit pass starts, for _close_check_owed."""
+    try:
+        from .clock import ist_now
+        _LAST_EXIT_PASS["begins"] = ist_now()
+    except Exception:
+        _LAST_EXIT_PASS["begins"] = None
+
+
 def _mark_exit_pass() -> None:
     _LAST_EXIT_PASS["t"] = time.monotonic()
+    # Row U18: when the pass that just ended began (IST)
+    _LAST_EXIT_PASS["began"] = _LAST_EXIT_PASS.pop("begins", None)
+
+
+# Row U18: set on the thread of a late look (15:23, 15:27) while it runs the
+# exit check, so that check runs a pass only if the close check is still owed.
+_LATE_LOOK = threading.local()
+
+
+def _close_check_owed(cfg, now=None, eng=None, late=False) -> bool:
+    """Row U18 ("stop judged on the close", a switch that starts off): from
+    15:15 IST the day's close check is owed until one exit pass has BEGUN
+    inside 15:15-15:30 and judged a covered holding's stop. With the switch
+    off this is always False, so nothing changes. Why: the 15:20 check stands
+    down behind a running rotation, and the rotation's own exit pass was due
+    only every 30 minutes - with the switch on that could leave a Momentum
+    stop unjudged for the day (it is then sold next morning on the day's
+    close, row S5).
+
+    A pass that began in the window but judged NO covered stop though the
+    book holds one (no quotes came back, or the one sale was refused) is not
+    the close check: it stays owed. `late` (the 15:23 and 15:27 looks) also
+    counts it owed while ANY covered holding is left unjudged (one name had no
+    price at 15:20); the rotation does not, so one name without a price does
+    not cost it a pass before every category once another was judged.
+    COST, stated in the record: while NO covered stop can be judged (no
+    quotes), a rotation inside the window runs an exit pass before each of its
+    remaining categories and one at its end - at most six short passes, all
+    before 15:30. Never raises."""
+    try:
+        from trading import stop_on_close as soc
+        if not soc.enabled(cfg):
+            return False
+        if now is None:
+            from .clock import ist_now
+            now = ist_now()
+        if not soc.is_close_check(now):
+            return False
+        began = _LAST_EXIT_PASS.get("began")
+        if not (began is not None and began.date() == now.date() and soc.is_close_check(began)):
+            return True
+        if eng is None:
+            from . import state
+            eng = state.engine()
+        done = eng.close_check_state()
+        return bool(done["left"]) and (late or not done["judged"])
+    except Exception:
+        return False
+
+
+def _close_check_catchup() -> None:
+    """Row U18: at 15:23 and 15:27 IST, run the exit check once more when the
+    day's close check is still owed (`_close_check_owed`). With the switch off
+    it is never owed and this returns at once. The check itself is the same
+    `_session_refresh` as every 30-minute slot (same lock wait, same stand-down
+    behind a rotation, which then runs the owed check itself); it asks again
+    once it holds the lock, so a check it waited behind is not run twice.
+    Never raises."""
+    try:
+        from . import state
+        if not _close_check_owed(state.cfg(), late=True):
+            return
+    except Exception:
+        log.exception("close-check catch-up could not read its state")
+        return
+    _LATE_LOOK.on = True                   # the check asks again once it holds the lock
+    try:
+        _session_refresh()
+    finally:
+        _LATE_LOOK.on = False
 
 
 def _exit_pass_due(cfg) -> bool:
@@ -5033,6 +5128,21 @@ def _exit_pass_due(cfg) -> bool:
         return True
     mins = max(5, int(getattr(cfg, "intraday_refresh_minutes", 30) or 30))
     return (time.monotonic() - last) >= mins * 60
+
+
+def _rotation_exit_pass(eng, where: str) -> None:
+    """The exit pass a rotation runs itself while it holds the mode lock (the
+    30-minute checks stand down behind it). Never raises."""
+    try:
+        # row S7 review: the 30-minute checks stand down while a
+        # rotation runs, so it asks NSE itself (one bounded call,
+        # nothing once today's list is held); refresh() applies it
+        ask_nse_before_exit_check(where)
+        _exit_pass_begins()
+        eng.refresh()
+        _mark_exit_pass()
+    except Exception:
+        log.exception("[%s] exit pass inside the rotation failed", where)
 
 
 def _run_category_rotation(eng, cfg, where: str, lock_wait=None) -> list:
@@ -5086,16 +5196,10 @@ def _run_category_rotation(eng, cfg, where: str, lock_wait=None) -> list:
             if progress.done(rot, m, live=live):
                 summary.append(f"{m}=already completed")
                 continue
-            if is_market_open() and _exit_pass_due(cfg):
-                try:
-                    # row S7 review: the 30-minute checks stand down while a
-                    # rotation runs, so it asks NSE itself (one bounded call,
-                    # nothing once today's list is held); refresh() applies it
-                    ask_nse_before_exit_check(where)
-                    eng.refresh()
-                    _mark_exit_pass()
-                except Exception:
-                    log.exception("[%s] exit pass inside the rotation failed", where)
+            # row U18 (switch, default off: never owed): or the day's close
+            # check is still owed
+            if is_market_open() and (_exit_pass_due(cfg) or _close_check_owed(cfg, eng=eng)):
+                _rotation_exit_pass(eng, where)
             j0 = len(eng.portfolio.decision_journal)
             try:
                 cfg.mode = m
@@ -5156,6 +5260,17 @@ def _run_category_rotation(eng, cfg, where: str, lock_wait=None) -> list:
             cfg.mode = original_mode
             cfg.apply_mode_preset()
         finally:
+            # Row U18 (switch, default off: never owed): the 15:20 check stood
+            # down behind this rotation, and the check above runs only BEFORE
+            # a category. A close check still owed when the rotation ends -
+            # after its last category, or stopped early - runs here, while the
+            # lock is still held (an exit pass reads each holding's own
+            # segment rules, never cfg.mode).
+            try:
+                if is_market_open() and _close_check_owed(cfg, eng=eng):
+                    _rotation_exit_pass(eng, where)
+            except Exception:
+                log.exception("[%s] owed close check after the rotation failed", where)
             _ROTATION_HOLDS_MODE["on"] = False
             MODE_LOCK.release()
     return summary

@@ -13,7 +13,8 @@
   +{{ trail_warn.target }}%, a {{ trail_warn.trail }}% trail only triggers if the peak lands between
   +{{ trail_warn.need }}% and +{{ trail_warn.target }}% — a {{ trail_warn.window }}-point window.
   The target closes the trade first. Nothing was changed (exits are your decision) — this is just
-  no longer implied to be protecting you.
+  no longer implied to be protecting you.{% if stop_on_close_on %} <span data-trail-stop-on-close>With "stop judged on the
+  close" on, a Momentum holding's trailing stop can still fire in the day below its stop, down to its hard stop.</span>{% endif %}
 </div>
 {% endif %}
 {% if trail_dead %}
@@ -22,7 +23,8 @@
   where the trailing stop cannot fire.</strong> Each trade carries its own target (k × ATR since
   10 Sep), and for these the target sits inside the zone where the trail would need the peak:
   <span class="font-mono">{% for r in trail_dead %}{{ r.ticker }} (target +{{ r.target_pct }}%, trail {{ r.trail_pct }}% needs a +{{ r.need_pct }}% peak){% if not loop.last %} · {% endif %}{% endfor %}</span>.
-  The target or the stop closes these first. Nothing was changed — display only.
+  The target or the stop closes these first. Nothing was changed — display only.{% if stop_on_close_on %} <span data-trail-stop-on-close>With
+  "stop judged on the close" on, a Momentum holding's trailing stop can still fire in the day below its stop, down to its hard stop.</span>{% endif %}
 </div>
 {% endif %}
 {% if preset_fields %}

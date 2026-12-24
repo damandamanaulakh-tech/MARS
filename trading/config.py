@@ -405,6 +405,27 @@ class Config:
     # they were opened with. The owner's switch; the numbers are measured
     # constants in targets.py, not knobs.
     atr_stop_enabled: bool = True
+    # OWNER ORDER 2026-12-24 (MARS Upgrade Table row U18; Shipment set 2,
+    # part 8: "build part 8 switched off and ship it with set 2"): the stop
+    # JUDGED ON THE DAY'S CLOSE. ON = a holding of the segments below is not
+    # sold when the price dips under its stop in the day; the stop is judged
+    # at the 15:20 check (any check from 15:15 IST) on its own price, and a
+    # hard stop one more buy-time stop distance below it (twice the distance
+    # below the buy price for an unmoved stop) still sells at once. A day
+    # that closes at or under the stop without a sale is sold at the next
+    # in-session check by row S5's rule, which is not changed. Target, trail,
+    # score floor, holding limit and the danger layer work in the day as before.
+    # OFF (the default) = every stop acts at each check, exactly as before.
+    # DEFAULT OFF: the 12-year test of 24 Dec 2026 (rule X08; files named in
+    # docs/repairs/releases/2026-12-24-stop-on-close-switch.md) passed it
+    # narrowly - the one pass of 41 tried rules, worse in two of the three
+    # losing periods, Momentum only, sold at the day's own close in the test.
+    # The owner owns the switch; the measurement owns the default.
+    # trading/stop_on_close.py holds the rule (beside the sealed exits.py).
+    stop_on_close_enabled: bool = False
+    # The segments it covers. Momentum only: the test had no other segment.
+    # Not a Settings box (a typed tuple would be stored as text).
+    stop_on_close_modes: tuple = ("nifty200_momentum",)
     # OWNER ORDER 2026-10-21 (item 19, "Wire A3" + "Exit as tested"): a new
     # buy whose stored valuation record is judged (attractive / watch,
     # range OK, base above fill x 1.05, record <= 35 days old) takes the
