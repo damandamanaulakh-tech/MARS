@@ -66,3 +66,5 @@ nothing new is bought until they are read (before: bought on the app's own numbe
   nothing blocked for good); its eight points: seven fixed, one is the start-of-day figure above. A reader of New strategy (row A20) found the last two:
   "read" was said before every value was in, and a settings save had no time limit.
 - Full local suite on top of more data: 5,972 passed, none failed.
+  GitHub's first run failed ten tests of the 14:30 catch-up: it runs every test in one process, and an older test had left the shared book marked "save not confirmed", which the
+  catch-up now reads first. No fault of the app; every web test starts with a clean mark now, and the suite was run in GitHub's order too: 5,972 passed.
