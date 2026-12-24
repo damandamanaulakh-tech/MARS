@@ -20,6 +20,8 @@ import logging
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
+from trading import entry_rules
+
 from .. import auth, state
 from ..templating import templates
 
@@ -105,7 +107,7 @@ def lens_page(request: Request, ticker: str | None = None):
         v1_rs, _diag = position_notional_for(
             cfg, equity, score=r["score"], close=df["Close"].dropna())
         view["v1_size_rupees"] = v1_rs
-        view["v1_eligible"] = r["score"] >= float(cfg.min_score_to_enter)
+        view["v1_eligible"] = r["score"] >= entry_rules.floor_of(cfg)
         view["trap"] = is_trap(view["flags"])
         rows.append(view)
 
@@ -137,7 +139,7 @@ def lens_page(request: Request, ticker: str | None = None):
         "data_asof": (data_asof.strftime("%d %b %Y")
                       if data_asof is not None and hasattr(data_asof, "strftime")
                       else None),
-        "floor": cfg.min_score_to_enter,
+        "floor": entry_rules.floor_of(cfg),
         "no_data": no_data[:12],
     }
 

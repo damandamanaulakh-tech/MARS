@@ -183,6 +183,7 @@ def dashboard(request: Request):
         "sector_exposure_cap": "sector cap", "below_min_value": "too small",
         "correlated": "correlated", "liquidity": "illiquid", "stale": "stale data",
         "throttle_zero": "throttled", "already_held": "held",
+        "new_strategy": "your limit",
     }
     def _blocked_reason(tkr: str) -> str:
         for s in (p.last_scan_skipped or []):

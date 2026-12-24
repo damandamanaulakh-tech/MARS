@@ -250,6 +250,9 @@ def start_if_enabled() -> None:
         _SCHED.add_job(_fpi_sector_refresh, "cron", day_of_week="mon-fri", hour=19, minute=55, id="fpi_sector", max_instances=1)
         _SCHED.add_job(_ca_window_evening, "cron", day_of_week="mon-fri", hour=18, minute=40,
                        id="ca_window_evening")
+        # rows A20 / A21: the evening search over the closed trades (New strategy)
+        from .new_strategy import nightly as _strategy_run
+        _SCHED.add_job(_strategy_run, "cron", day_of_week="mon-fri", hour=18, minute=52, id="new_strategy", max_instances=1)
         # row S7 part 2: a held stock whose past prices Upstox has divided; after a restart
         # the first exit check asks before it reads a stop (apply_corporate_actions_job)
         from .split_from_upstox import run as _split_run
@@ -1539,6 +1542,8 @@ def _intraday_side_pass() -> str:
                     cfg.mode = "intraday"
                     cfg.apply_mode_preset()
                 res = eng.scan(side_pass=True)
+                from . import new_strategy
+                new_strategy.capture(eng)       # rows A20 / A21; never raises
             finally:
                 if cfg.mode != original_mode:
                     cfg.mode = original_mode
@@ -5040,6 +5045,7 @@ def _run_category_rotation(eng, cfg, where: str, lock_wait=None) -> list:
     position's OWN category rules (`engine._exit_cfg`), never the shared
     cfg.mode the rotation is flipping, so running it mid-rotation is safe.
     Caller holds `_ROTATION_LOCK`."""
+    from trading import entry_rules
     from trading.calendars import is_market_open
     from trading.modes import MODE_LOCK
     from .memory_relief import release as release_memory
@@ -5100,7 +5106,7 @@ def _run_category_rotation(eng, cfg, where: str, lock_wait=None) -> list:
                 try:
                     rot["passes"][m] = wnb.pass_record(
                         m, res, eng.portfolio.decision_journal[j0:],
-                        float(getattr(cfg, "min_score_to_enter", 0) or 0),
+                        entry_rules.floor_of(cfg),
                         getattr(eng.portfolio, "breadth_today", None))
                     rot["passes"][m].update(completed=True,
                                             live=pass_live and is_market_open())
@@ -5115,6 +5121,8 @@ def _run_category_rotation(eng, cfg, where: str, lock_wait=None) -> list:
                 # positions/reports agent 2026-10-12). Never raises.
                 if m == "nifty200_momentum":
                     _capture_watchlist(eng, cfg, where)
+                from . import new_strategy
+                new_strategy.capture(eng)       # rows A20 / A21; never raises
             except Exception as e:
                 log.exception("[%s] scan for mode=%s failed: %s", where, m, e)
                 summary.append(f"{m}=error")
@@ -5354,6 +5362,8 @@ def _portfolio_save_retry() -> None:
     from . import universe_store
     if state.settings_ready() and universe_store.STATUS.get("unread"):
         universe_store.restore()                    # the stock list of the last fetch
+    from . import new_strategy
+    new_strategy.retry()                            # rows A20 / A21; never raises
 
 
 def _daily_multi_mode_scan(lock_wait=None) -> None:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 
-from trading import decision_evidence as de, quote_evidence as qe
+from trading import decision_evidence as de, entry_rules, quote_evidence as qe
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
@@ -130,7 +130,7 @@ def scan_view(request: Request, error: str | None = None):
     try:
         from .. import market_panels as _mp
         _m = p.scan_matrix if isinstance(p.scan_matrix, dict) else {}
-        _buy = float(_m.get("score_floor", cfg.min_score_to_enter))
+        _buy = float(_m.get("score_floor", entry_rules.floor_of(cfg)))
         _watch = float(getattr(cfg, "watch_floor", 55.0) or 0.0)
         watch = {"floor": _watch, "buy_floor": _buy,
                  "segment": LABELS.get(scan_mode, "this segment"),
@@ -415,7 +415,7 @@ def _build_piano(matrix: dict) -> dict | None:
                  for t in tickers]
         _add(f.replace("_", " "), cells, key=f)
 
-    _add(f"score ≥ {floor:.0f}", [
+    _add(f"score ≥ {floor:g}", [
         {"t": t, "cls": "hit" if rows[t].get("score", 0) >= floor else "blocked",
          "tip": f"{t} · total {rows[t].get('score', 0)}"} for t in tickers],
         key="score")
@@ -685,7 +685,7 @@ def parameter_page(request: Request, key: str):
     d = dict(_PARAM_DEFS.get(key) or dict(_GENERIC_DEF,
                                           title=key.replace("_", " ").title()))
     if key == "score":
-        d["rule"] = f"Weighted total must be ≥ {floor:.0f} (this mode's floor)."
+        d["rule"] = f"Weighted total must be ≥ {floor:g} (this mode's floor)."
     # live weight for factor keys, straight from the mode's recipe
     try:
         from trading.modes import WEIGHTS
@@ -818,9 +818,11 @@ def scan_run(request: Request):
             # AUDIT S-6: a manual scan reads the active mode's preset for the
             # whole pass — hold the shared lock so nothing flips it mid-run.
             from trading.modes import holding_mode_lock
+            from ..new_strategy import capture
             state.settings_ready()              # unread since the start: asked for again, before the lock an exit check needs
             with holding_mode_lock():
                 state.engine().scan()
+                capture(state.engine())         # rows A20 / A21; never raises
             try:
                 from trading.orders import process_open_orders
                 process_open_orders(state.engine())

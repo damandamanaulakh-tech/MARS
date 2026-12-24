@@ -60,7 +60,7 @@
       {% for r in card.segments %}
       <tr class="border-b border-line/60 last:border-0 align-top" data-stock-card-segment="{{ r.mode }}">
         <td class="px-4 py-2 font-semibold whitespace-nowrap">{{ r.label }}{% if r.share is not none %} <span class="text-[10px] font-normal text-ink-faint">{{ (r.share * 100) | round(0) | int }}% of capital</span>{% endif %}</td>
-        <td class="px-2 py-2 text-right tabular-nums">{{ r.buy_mark | round(0) | int }}</td>
+        <td class="px-2 py-2 text-right tabular-nums">{{ r.buy_mark | num }}</td>
         <td class="px-2 py-2 text-right tabular-nums" title="{{ r.score_source }}">{% if r.score is not none %}{{ '%.1f' % r.score }}{% else %}<span class="text-ink-faint">—</span>{% endif %}</td>
         <td class="px-2 py-2"><span data-stock-card-verdict="{{ r.verdict }}" class="px-1.5 py-0.5 text-[10px] font-semibold tracking-wide border whitespace-nowrap {% if r.tone == 'good' %}bg-emerald-50 text-emerald-800 border-emerald-200{% elif r.tone == 'warn' %}bg-amber-50 text-amber-800 border-amber-200{% else %}bg-white text-ink-faint border-line{% endif %}">{{ r.verdict_label }}</span>
           <div class="text-[10px] text-ink-faint mt-0.5 max-w-[16rem]">{{ r.score_source }}</div></td>

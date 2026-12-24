@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import os
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Optional
 
 log = logging.getLogger(__name__)
@@ -1983,6 +1983,47 @@ def save_watchlist_snapshot(doc: dict) -> bool:
     except Exception as e:
         log.warning("Mongo watchlist_snapshots trim failed: %s", e)
     return True
+
+
+# Rows A20 / A21: the readings of every scanned stock, one compressed document per pass
+SCAN_READINGS_DAYS = 500
+
+
+def save_scan_readings(doc: dict) -> bool:
+    """Upsert one pass and drop those older than SCAN_READINGS_DAYS. Never raises."""
+    if not _CONNECTED or _DB is None:
+        return False
+    try:
+        with bounded('scan readings'):
+            _DB.scan_readings.replace_one({"_id": doc["_id"]}, doc, upsert=True)
+            _DB.scan_readings.delete_many({"_id": {"$lt": (datetime.fromisoformat(doc["day"]) - timedelta(days=SCAN_READINGS_DAYS)).date().isoformat()}})
+        return True
+    except Exception as e:
+        log.warning("Mongo save_scan_readings failed: %s", e)
+        return False
+
+
+def load_scan_readings(segment: str, since: str):
+    """The stored passes of one segment from `since` on, oldest first, one at a time.
+    Raises when a configured database cannot be read: half an answer would be judged."""
+    if not _CONNECTED or _DB is None:
+        if mongo_expected():
+            raise RuntimeError("scan readings: no database")
+        return
+    yield from _DB.scan_readings.find({"_id": {"$gte": since}, "segment": segment}).sort("_id", 1).batch_size(10)
+
+
+def buy_records(trade_ids: list) -> dict:
+    """{trade id: the buy's score, its parts and volume readings} of trades whose record
+    was moved out of the book (state._archive_trade_overflow). Raises as above."""
+    if not trade_ids:
+        return {}
+    if not _CONNECTED or _DB is None:
+        raise RuntimeError("buy records: no database")
+    gates = {f"entry.gates.{g}.value": 1 for g in ("score", "volume", "volume_spike")}
+    _DB.trade_evidence.create_index("trade_id")
+    rows = _DB.trade_evidence.find({"trade_id": {"$in": list(trade_ids)}}, {"_id": 0, "trade_id": 1, "entry.components": 1, **gates})
+    return {r["trade_id"]: r["entry"] for r in rows if r.get("entry")}
 
 
 def list_watchlist_snapshots(limit: int = 60, fields=None) -> list:

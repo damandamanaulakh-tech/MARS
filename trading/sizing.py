@@ -170,6 +170,17 @@ def position_notional_for(cfg, equity: float, score: Optional[float] = None,
     estimate an edge must not guess one."""
     mode = str(getattr(cfg, "sizing_mode", "fixed")).lower()
 
+    # Rows A20 / A21: a lower floor put to use in 'New strategy' lets in stocks at or
+    # below the segment's own floor, the point the size is counted from. They get the
+    # size of a buy without a score (the smallest), as its test counted them; every
+    # other buy keeps the size it had.
+    if score is not None and mode != "fixed":
+        from .entry_rules import new_floor
+        low = new_floor(cfg, getattr(cfg, "mode", ""))
+        if low is not None and low <= float(score) <= float(getattr(cfg, "min_score_to_enter", 62.0)):
+            notional, diag = position_notional_for(cfg, equity)
+            return notional, {**diag, "reason": "let_in_by_new_strategy_floor"}
+
     # ---- SLAB MODEL (owner order 2026-09-10) -------------------------------
     # "no flat size to follow / so we can put 150000 slab as minimum and rest
     # on the score basis and your arithmetic".

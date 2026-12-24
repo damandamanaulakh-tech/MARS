@@ -343,6 +343,10 @@ class Config:
     # halves (-0.77 train / -0.45 test). The owner owns the switch; the
     # measurement owns the default.
     multi_formula_gate: bool = False
+    # Rows A20 / A21: limits on a stock's readings the owner has put to use from
+    # 'New strategy' (Closed Trades), each {"segment", "param", "min", "max"}; empty
+    # until then. A stock outside one is not bought by a scan (trading/entry_rules.py).
+    entry_rules: list = field(default_factory=list)
     # OWNER ORDER 2026-09-04 ("skipper exit suggestion is there but not
     # executed — make it happen"): the F6 rotation suggester now EXECUTES.
     # At the scan, a position >= rotation_min_progress of the way to its

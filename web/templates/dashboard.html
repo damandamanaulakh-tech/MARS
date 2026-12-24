@@ -464,7 +464,7 @@
     <tbody>
       {% for r in wnb.rows %}
       <tr class="border-b border-line/60 last:border-0" data-why-no-buy-row="{{ r.mode }}">
-        <td class="px-4 lg:px-6 py-2 font-semibold whitespace-nowrap">{{ r.label }} <span class="text-[10px] font-normal text-ink-faint">floor {{ r.floor | round(0) | int }}</span></td>
+        <td class="px-4 lg:px-6 py-2 font-semibold whitespace-nowrap">{{ r.label }} <span class="text-[10px] font-normal text-ink-faint">floor {{ r.floor | num }}</span></td>
         <td class="px-2 py-2 text-right tabular-nums">{{ r.scanned }}</td>
         <td class="px-2 py-2 text-right tabular-nums">{{ r.above_floor }}</td>
         <td class="px-2 py-2 text-right tabular-nums">{{ r.picks }}</td>
@@ -538,7 +538,7 @@
   <div class="border border-line bg-white">
     <div class="px-4 lg:px-6 py-4 border-b border-line flex flex-wrap items-center justify-between gap-2">
       <div class="font-bold">👀 Watchlist</div>
-      <div class="text-xs text-ink-faint" data-watch-rule="watch_rule_marker">Not held, score {{ watch.floor | round(0) | int }} and above · WATCH = {{ watch.floor | round(0) | int }} up to the {{ watch.segment }} buy mark {{ watch.buy_floor | round(0) | int }} · CLEARED = at or above it{% if watch.below %} · {{ watch.below }} more scored below {{ watch.floor | round(0) | int }} or carry no score{% endif %}</div>
+      <div class="text-xs text-ink-faint" data-watch-rule="watch_rule_marker">Not held, score {{ watch.floor | num }} and above · WATCH = {{ watch.floor | num }} up to the {{ watch.segment }} buy mark {{ watch.buy_floor | num }} · CLEARED = at or above it{% if watch.below %} · {{ watch.below }} more scored below {{ watch.floor | num }} or carry no score{% endif %}</div>
     </div>
     {% if watchlist %}
     <div class="overflow-x-auto">
@@ -572,7 +572,7 @@
     </table>
     </div>
     {% else %}
-    <div class="px-4 lg:px-6 py-8 text-center text-ink-faint text-sm">Empty — every scored pick at {{ watch.floor | round(0) | int }} or above is already in the book, or no scan yet.</div>
+    <div class="px-4 lg:px-6 py-8 text-center text-ink-faint text-sm">Empty — every scored pick at {{ watch.floor | num }} or above is already in the book, or no scan yet.</div>
     {% endif %}
   </div>
 </div>
@@ -744,7 +744,7 @@
   <!-- the entry rules in force, read from config/code (the 2026-07-27 truth-pass
        pins live on here now that the capability panel is gone) -->
   <div class="px-4 lg:px-6 py-2.5 text-[11px] text-ink-faint" data-gates-in-force="1">
-    Entry gates in force: score floor {{ gates.floor | round(0) | int }} · ticker correlation &gt; {{ gates.correlation }} · {% if gates.turnover_cr is not none %}₹{{ gates.turnover_cr | round(0) | int }} Cr/day rupee-turnover floor · {% endif %}portfolio-heat cap · consecutive-loss halt · no limit on the number of positions (only money) ·
+    Entry gates in force: score floor {{ gates.floor | num }} · ticker correlation &gt; {{ gates.correlation }} · {% if gates.turnover_cr is not none %}₹{{ gates.turnover_cr | round(0) | int }} Cr/day rupee-turnover floor · {% endif %}portfolio-heat cap · consecutive-loss halt · no limit on the number of positions (only money) ·
     regime cash reserve ladder {{ gates.ladder }} — fully deployed in normal markets, protective cash forced back in stress.
   </div>
   {% endif %}
@@ -796,7 +796,7 @@
       </div>
       <div class="space-y-2.5 text-sm">
         {% for lab, val, tip in [
-              ('Passing the score floor (' ~ (breadth.floor | round(0) | int) ~ ')', breadth.pass_pct, 'share of scanned names eligible to buy'),
+              ('Passing the score floor (' ~ (breadth.floor | num) ~ ')', breadth.pass_pct, 'share of scanned names eligible to buy'),
               ('Own 6-month return positive', breadth.abs_mom_pct, 'absolute-momentum gate'),
               ('Entry timing confirmed', breadth.timing_pct, 'daily entry-timing check')] %}
         <div title="{{ tip }}">

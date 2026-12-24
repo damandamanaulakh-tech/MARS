@@ -42,6 +42,8 @@ from urllib.parse import quote
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
+from trading import entry_rules
+
 from .. import auth, db, state
 from ..templating import templates
 
@@ -539,7 +541,7 @@ def _category_rows(cfg) -> list[dict]:
         rows.append({
             "key": m, "name": _MODE_LABELS.get(m, m),
             "active": m == getattr(cfg, "mode", ""),
-            "floor": float(over.get("min_score_to_enter", pr.min_score_to_enter)),
+            "floor": float(over.get("min_score_to_enter", pr.min_score_to_enter)) if (used := entry_rules.new_floor(cfg, m)) is None else used,
             "preset_floor": float(pr.min_score_to_enter),
             "overrides": sorted(over.keys()),
             "scorer": ("6m+12m momentum blended with quality"
@@ -669,6 +671,8 @@ def _sizing_block(cfg) -> dict:
         "z_div": z_div,
         "slab": slab, "m": m, "ic": ic, "cap_pct": _pct(cap),
         "cap_rupees": cap * equity, "equity": equity, "floor": floor,
+        # a lower floor in use in New strategy: those stocks open at the smallest size
+        "low_floor": low if (low := entry_rules.new_floor(cfg, "nifty200_momentum")) is not None and low < floor else None,
         "min_position_value": float(getattr(cfg, "min_position_value", 0.0)),
         "position_size_value": float(getattr(cfg, "position_size_value", 0.0)),
         "sigma_pct": _pct(sigma, 0), "ladder": ladder,
@@ -1378,6 +1382,7 @@ def _draft_cfg(cfg, draft: dict):
     c2 = copy.copy(cfg)
     c2.mode = "nifty200_momentum"
     c2.sizing_mode = "slab"
+    c2.entry_rules = []                         # a draft speaks for itself, not for New strategy
     c2.min_score_to_enter = float(draft["floor"])
     c2.quality_blend_pct = float(draft["blend_pct"]) / 100.0
     c2.position_slab_value = float(draft["slab"])
@@ -1409,7 +1414,8 @@ def _sandbox_readings(cfg, p, draft: dict) -> list[dict]:
     # The live MOMENTUM floor (preset + owner override), the same number the
     # prefill shows — cfg.min_score_to_enter is whichever category the
     # config is switched to at this moment.
-    live_floor = float(_live_draft(cfg)["floor"])
+    used = entry_rules.new_floor(cfg, "nifty200_momentum")
+    live_floor = float(_live_draft(cfg)["floor"]) if used is None else used
     equity = float(p.equity(_entry_prices(p)))
     lo, hi = T.TARGET_BAND.get("nifty200_momentum", (0.0, 1.0))
     out = []
@@ -1630,6 +1636,8 @@ def den_page(request: Request, draft: Optional[str] = None,
     }
     # Section 9: the algo half of Settings, same form/action/field names.
     ctx.update(_safe(settings_routes.algo_context, default={}) or {})
+    from .. import new_strategy
+    ctx["ns"], ctx["ns_said"] = {"labels": new_strategy.SEGMENT_NAMES, "in_use": new_strategy.in_use(), "unsaved": new_strategy.UNSAVED["on"], "unread": not state.SETTINGS_READ["ok"]}, request.query_params.get("ns_said", "")
     return templates.TemplateResponse(request, "den.html", ctx)
 
 

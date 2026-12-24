@@ -202,3 +202,17 @@ def test_viewer_sees_the_card_too(tmp_path, monkeypatch):
         assert r.status_code == 200
         r = c.get("/")
     assert r.status_code == 200 and "why_no_buy_marker" in r.text
+
+
+# ---- twelfth review of New strategy, 24 Dec: the limits are named as the reason --
+def _said(**kw):
+    return wnb.stopped_by({"mode": "swing", "floor": 40.0, "scanned": 90, **kw})
+
+
+def test_a_limit_or_the_volume_gate_is_never_told_as_momentum_timing_or_liquidity():
+    assert _said(above_floor=60, picks=0, skipped=[["new_strategy:", 60]]) == "60 above the floor 40: 60 refused by your New strategy limits"
+    assert _said(above_floor=60, picks=0, skipped=[["new_strategy:", 20], ["volume_spike", 5], ["liquidity_rupee_vol", 35]]) == (
+        "60 above the floor 40: 20 refused by your New strategy limits, 5 without the volume jump it needs, 35 did not pass the other checks")
+    assert _said(above_floor=60, picks=0, skipped=[["liquidity_rupee_vol", 60]]) == "60 above the floor 40 but none passed momentum, timing or liquidity"
+    assert _said(above_floor=25, picks=1, skipped=[["new_strategy:", 24], ["already_held", 1]]) == "1 picks refused: already held 1; besides, 24 refused by your New strategy limits"
+    assert _said(above_floor=0, picks=0, skipped=[]) == "no name cleared the floor 40 (90 scanned)"

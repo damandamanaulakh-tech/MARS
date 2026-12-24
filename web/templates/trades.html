@@ -229,6 +229,8 @@
   {% if performance.invalid_records or performance.future_exits %}<p class="text-xs text-amber-800 mt-2">Excluded from this table: {{ performance.invalid_records }} record(s) with an unreadable exit date or net P&amp;L; {{ performance.future_exits }} with an exit timestamp later than this report.</p>{% endif %}
 </section>
 
+{% if ns %}{% include "_new_strategy.html" %}{% endif %}
+
 {% if rows %}
 <div class="bg-white border border-line">
   <div class="overflow-x-auto">

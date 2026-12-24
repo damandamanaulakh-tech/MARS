@@ -1,0 +1,121 @@
+{# rows A20 / A21 (owner, 2-3 Dec 2026) #}
+{% macro rupees(x) %}{{ '+' if x > 0 else '−' if x < 0 else '' }}₹{{ (x | abs) | inr }}{% endmacro %}
+{% macro half_rows(test, added) %}
+{% for h in test.halves %}
+<tr class="border-b border-line last:border-0 whitespace-nowrap">
+  <td class="py-2 pr-3">{{ 'Older half' if h.half == 'older' else 'Newer half' }}</td>
+  <td class="py-2 pr-3 text-xs">{% if not h.enough %}<span class="text-amber-800">too few trades yet</span>{% elif h.better %}<span class="text-emerald-700">passes</span>{% elif not added and not h.tells %}<span class="text-amber-800">cannot tell</span>{% else %}<span class="text-red-700">fails</span>{% endif %}</td>
+  <td class="py-2 pr-3 text-right tabular-nums">{{ rupees(h.net if added else h.saved) }}</td>
+  {% if not added %}
+  <td class="py-2 pr-3 text-right tabular-nums">{{ h.left_out.losses }} losers, {{ h.left_out.wins }} winners</td>
+  <td class="py-2 pr-3 text-right tabular-nums">{% if h.beats is not none %}{{ (h.beats * 100) | round(0) | int }} of 100{% else %}—{% endif %}</td>
+  {% endif %}
+  <td class="py-2 pr-3 text-right tabular-nums">{{ h.n }}</td>
+  <td class="py-2 pr-3 text-right tabular-nums">{{ h.wins }} / {{ h.losses }}</td>
+  <td class="py-2 text-right tabular-nums">{{ h.days }}</td>
+</tr>
+{% endfor %}
+{% endmacro %}
+{% macro reading(i) %}
+<label class="text-xs text-ink-soft col-span-2 lg:col-span-1">{{ 'One more reading' if i == 1 else 'Another reading' }}
+  <select name="ns_param{{ i }}" class="block w-full border border-line px-2 py-2 mt-1 bg-white text-sm">
+    <option value="">—</option>
+    {% for key, name in ns.choices %}<option value="{{ key }}"{% if ns.asked['ns_param' ~ i] == key %} selected{% endif %}>{{ name }}</option>{% endfor %}
+  </select>
+</label>
+<label class="text-xs text-ink-soft">At least
+  <input name="ns_min{{ i }}" inputmode="decimal" value="{{ ns.asked['ns_min' ~ i] or '' }}" class="block w-full border border-line px-2 py-2 mt-1 text-sm">
+</label>
+<label class="text-xs text-ink-soft">At most
+  <input name="ns_max{{ i }}" inputmode="decimal" value="{{ ns.asked['ns_max' ~ i] or '' }}" class="block w-full border border-line px-2 py-2 mt-1 text-sm">
+</label>
+{% endmacro %}
+<section class="bg-white border border-line p-4 lg:p-6 mb-6 lg:mb-8 scroll-mt-20" id="new-strategy" data-new-strategy>
+  <h2 class="font-bold text-lg">New strategy</h2>
+  <p class="text-xs text-ink-soft mt-1 max-w-3xl">Change a segment's score floor or limits and press Run. Your closed trades are read again: which the change would have left out, winners too, and what the stocks it would have added would have made. Rupees after charges. Run changes nothing in the app.</p>
+
+  <h3 class="font-semibold text-sm mt-5 mb-2">In use now</h3>
+  {% include "_new_strategy_in_use.html" %}
+
+  <form method="get" action="/trades#new-strategy" class="mt-6" data-ns-form>
+    <input type="hidden" name="ns_run" value="1">
+    <div class="grid gap-3 grid-cols-2 lg:grid-cols-3 max-w-4xl">
+      <label class="text-xs text-ink-soft col-span-2 lg:col-span-1">Segment
+        <select name="ns_segment" class="block w-full border border-line px-2 py-2 mt-1 bg-white text-sm">
+          {% for key, name in ns.segments %}<option value="{{ key }}"{% if ns.asked.ns_segment == key %} selected{% endif %}>{{ name }} (floor now {{ '%g' % ns.floors[key] if key in ns.floors else '?' }})</option>{% endfor %}
+        </select>
+      </label>
+      <label class="text-xs text-ink-soft">Score from
+        <input name="ns_min0" inputmode="decimal" value="{{ ns.asked.ns_min0 or '' }}" placeholder="for example 58" class="block w-full border border-line px-2 py-2 mt-1 text-sm">
+      </label>
+      <label class="text-xs text-ink-soft">Score to
+        <input name="ns_max0" inputmode="decimal" value="{{ ns.asked.ns_max0 or '' }}" placeholder="no upper limit" class="block w-full border border-line px-2 py-2 mt-1 text-sm">
+      </label>
+      {{ reading(1) }}
+    </div>
+    <details class="mt-3 max-w-4xl"{% if ns.asked.ns_param2 or ns.asked.ns_param3 %} open{% endif %}><summary class="cursor-pointer underline text-xs">Two more readings</summary>
+      <div class="grid gap-3 grid-cols-2 lg:grid-cols-3 mt-3">{{ reading(2) }}{{ reading(3) }}</div></details>
+    <p class="text-xs text-ink-faint mt-2">For a candle: at least 1 means it must be there, at most 0 means it must not.</p>
+    <button type="submit" class="mt-3 border border-ink bg-ink text-white px-5 py-2 text-sm font-semibold">Run</button>
+  </form>
+
+  {% if ns.error %}<p class="text-sm text-amber-800 mt-4" data-ns-error>{{ ns.error }}</p>{% endif %}
+
+  {% set r = ns.result %}
+  {% if r %}
+  <div class="mt-6 border-t border-line pt-4" data-ns-result="{{ 'passed' if r.passed else 'not-passed' }}">
+    <h3 class="font-semibold text-sm">{{ ns.labels[r.segment] }}: {{ r.words | join('; ') }}</h3>
+    <p class="text-sm mt-2">
+      {% if r.cannot == 'intraday' %}A lower floor cannot be tested for Intraday. The app keeps daily prices only, and what an Intraday buy earns is decided inside one day.
+      {% elif r.cannot %}{{ ns.labels[r.segment] }} sells any holding whose score falls under {{ '%g' % r.sells_under }}. A floor below that would buy stocks and sell them again at the next check.
+      {% elif not r.changes %}This change would have left out no closed trade and added none.
+      {% else %}Of {{ r.skip.all.n }} closed trades it would have left out <strong>{{ r.skip.left_out.n }}</strong>: {{ r.skip.left_out.losses }} losers and {{ r.skip.left_out.wins }} winners, together {{ rupees(r.skip.left_out.net) }}.{% endif %}
+    </p>
+    {% if r.skip.left_out.n %}
+    <div class="overflow-x-auto mt-3"><table class="text-sm min-w-[640px]">
+      <thead class="text-xs text-ink-faint border-b border-line"><tr class="whitespace-nowrap"><th class="text-left py-1 pr-3 font-normal">Trades left out</th><th class="text-left pr-3 font-normal"></th><th class="text-right pr-3 font-normal">Saved</th><th class="text-right pr-3 font-normal">Left out</th><th class="text-right pr-3 font-normal">Better than random</th><th class="text-right pr-3 font-normal">Closed</th><th class="text-right pr-3 font-normal">Won / lost</th><th class="text-right pr-3 font-normal">Buying days</th></tr></thead>
+      <tbody>{{ half_rows(r.skip, false) }}</tbody></table></div>
+    {% set apart = r.skip.all.n - r.skip.halves | sum(attribute='n') %}{% if apart > 0 %}<p class="text-xs text-ink-faint mt-1">{{ apart }} trade(s) bought in the older half and closed in the newer are in neither, so neither half knows anything of the other.</p>{% endif %}
+    <details class="mt-2 text-xs"><summary class="cursor-pointer underline">The trades it would have left out</summary>
+      <ul class="mt-2 grid sm:grid-cols-2 lg:grid-cols-3 gap-x-6">{% for t in r.skipped[:120] %}<li class="tabular-nums">{{ t.ticker }}, bought {{ t.day }}: {{ rupees(t.net) }}</li>{% endfor %}</ul>
+      {% if r.skipped | length > 120 %}<p class="mt-1">and {{ r.skipped | length - 120 }} more</p>{% endif %}</details>
+    {% endif %}
+    {% if r.added %}
+    <p class="text-sm mt-4">Below today's floor of {{ '%g' % r.live_floor }} it would have added <strong>{{ r.added.test.all.n }}</strong> buys that have since closed: {{ r.added.test.all.wins }} won, {{ r.added.test.all.losses }} lost, together {{ rupees(r.added.test.all.net) }}{% if r.added.still_open %}; {{ r.added.still_open }} would still be held{% endif %}.</p>
+    <p class="text-xs text-ink-faint mt-1">Each followed on daily prices from that day's opening, ₹1.5 lakh a buy, under this segment's own stop, target, trail and holding limit. Cash, sector limits, the market gates of that day and valuation targets are not counted. Stocks you held are left out{% if r.added.thin %}, and {{ r.added.thin }} buy(s) under the turnover rule{% endif %}.{% if r.added.instead %} {{ r.added.instead }} real buy(s) of the same stocks could not have happened then; their results are taken off.{% endif %} Scans kept: {{ r.added.passes }} day(s){% if r.added.no_bars %}; no stored prices for {{ r.added.no_bars }}{% endif %}{% if r.added.cut %}; {{ r.added.cut }} more stocks not followed{% endif %}.</p>
+    {% if r.added.test.all.n %}
+    <div class="overflow-x-auto mt-3"><table class="text-sm min-w-[520px]">
+      <thead class="text-xs text-ink-faint border-b border-line"><tr class="whitespace-nowrap"><th class="text-left py-1 pr-3 font-normal">Buys added</th><th class="text-left pr-3 font-normal"></th><th class="text-right pr-3 font-normal">Result</th><th class="text-right pr-3 font-normal">Closed</th><th class="text-right pr-3 font-normal">Won / lost</th><th class="text-right pr-3 font-normal">Buying days</th></tr></thead>
+      <tbody>{{ half_rows(r.added.test, true) }}</tbody></table></div>
+    {% endif %}{% endif %}
+    {% if r.changes and not r.cannot %}
+    <p class="text-sm mt-4 font-semibold {{ 'text-emerald-700' if r.passed else 'text-amber-800' }}" data-ns-verdict>
+      {% if r.passed %}It passes in both halves.{% elif r.waits %}Not yet: it passes here, but the evening search drew a limit like it from these same trades, and they cannot prove what they suggested.{% for w in r.waits %} "{{ w.end }}" can be used once it also passes on the trades bought since {{ w.since }}, when the search found "{{ w.words }}". {% if w.now.state == 'failed' %}On those it does not pass so far.{% else %}So far {{ w.now.wins }} winners, {{ w.now.losses }} losers, {{ w.now.days }} buying days and {{ w.now.left_out }} trades it would have left out, of the {{ ns.need.trades }}, {{ ns.need.trades }}, {{ ns.need.days }} and {{ ns.left }} needed.{% endif %}{% endfor %}{% elif not r.enough %}Too few trades to tell yet: each half needs {{ ns.need.trades }} winners, {{ ns.need.trades }} losers and {{ ns.need.days }} buying days.{% elif r.blind %}Cannot tell: in the {{ r.blind.half }} half this change would have left out {{ 'only %d' % r.blind.left_out.n if r.blind.left_out.n else 'no' }} trade(s), and they do not show that it helps; fewer than {{ ns.left }} prove nothing either way. This can happen after a limit like it has been in use: it keeps such trades away.{% else %}It does not pass: a change must help in the older and in the newer half.{% endif %}</p>
+    {% if r.passed %}
+    <p class="text-xs text-ink-faint mt-1">About 1 useless limit in 100 passes this test by luck, so the more of them you try, the less a pass proves.</p>
+    <form method="post" action="/trades/new-strategy/use" class="mt-3">
+      {% for k, v in ns.asked.items() if k.startswith('ns_') %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+      <button type="submit" class="border border-ink bg-ink text-white px-5 py-2 text-sm font-semibold">Yes, use this</button>
+      <span class="text-xs text-ink-soft ml-2">Changes which stocks {{ ns.labels[r.segment] }} buys from the next scan. Undo stays above and in MARS Den.</span>
+      {% if r.added %}<p class="text-xs text-ink-soft mt-2 max-w-3xl">{% if r.floor < r.own_floor %}A stock that scores {{ '%g' % r.own_floor }} or less is bought at the smallest size, after {{ ns.labels[r.segment] }}'s other picks, and stays at that size when its score rises later. {% endif %}{% if r.live_floor > r.own_floor %}Stocks above {{ '%g' % r.own_floor }} are bought at their normal size, not at the ₹1.5 lakh counted here. {% endif %}These buys take cash and stocks that the segments scanned later would have had.</p>{% endif %}
+    </form>
+    {% endif %}{% endif %}
+    {% if r.already or r.without or r.left_out_why %}<p class="text-xs text-ink-faint mt-3">Not counted: {% if r.already %}{{ r.already }} trade(s) that today's floor and limits refuse already{% if r.without or r.left_out_why %}; {% endif %}{% endif %}{% if r.without %}{{ r.without }} trade(s) of this segment without this reading{% endif %}{% for why, n in r.left_out_why.items() %}{{ '; ' if r.without or not loop.first }}{{ n }} {{ why }} (all segments){% endfor %}.</p>{% endif %}
+  </div>
+  {% endif %}
+
+  <h3 class="font-semibold text-sm mt-6 mb-1">Found last evening</h3>
+  {% if ns.evening.segments %}
+  <p class="text-xs text-ink-faint mb-2">Searched {{ ns.evening.day }} at {{ ns.evening.at }}. Every reading of the closed trades is tried as a limit on the older half; the best three are tested on the newer half. What passes is only a suggestion: over many evenings luck alone would pass some. It is tested once more, on trades bought after the day it was found.</p>
+  <div class="overflow-x-auto"><table class="text-sm min-w-[640px]" data-ns-evening>
+    <thead class="text-xs text-ink-faint border-b border-line"><tr class="whitespace-nowrap"><th class="text-left py-1 pr-4 font-normal">Segment</th><th class="text-left pr-4 font-normal">Found</th><th class="text-right pr-4 font-normal">Older half, won / lost</th><th class="text-right pr-4 font-normal">Newer half, won / lost</th><th class="text-right font-normal">Limits tried</th></tr></thead>
+    <tbody>{% for key, name in ns.segments if key in ns.evening.segments %}{% set s = ns.evening.segments[key] %}
+    <tr class="border-b border-line last:border-0 whitespace-nowrap"><td class="py-2 pr-4">{{ name }}</td>
+      <td class="py-2 pr-4 whitespace-normal min-w-[13rem]">{% for x in s.finds if not x.used and x.state != 'dropped' %}{% if x.state == 'passed' %}<a class="underline block" href="/trades?ns_run=1&amp;ns_segment={{ key }}&amp;{% if x.rule.param == 'score' %}ns_min0={{ x.rule.min if x.rule.min is not none else '' }}&amp;ns_max0={{ x.rule.max if x.rule.max is not none else '' }}{% else %}ns_param1={{ x.rule.param | urlencode }}&amp;ns_min1={{ x.rule.min if x.rule.min is not none else '' }}&amp;ns_max1={{ x.rule.max if x.rule.max is not none else '' }}{% endif %}#new-strategy">{{ x.words }}</a><span class="block text-xs text-emerald-700">found {{ x.since }}; passed on {{ x.passed_on }}, on the {{ x.wins + x.losses }} trades bought in between</span>{% else %}<span class="block">{{ x.words }}</span><span class="block text-xs text-ink-faint">found {{ x.since }}, waiting: {% if s.off %}Intraday buying is off, so it stands still until that is on again{% else %}since then {{ x.wins }} winners, {{ x.losses }} losers, {{ x.days }} buying days, {{ x.left_out }} it would have left out{% endif %}</span>{% endif %}{% else %}<span class="text-ink-faint">none{% if s.off %}: Intraday buying is off, so no later trade could prove a find. Run still tests a limit you type.{% elif s.older.losses < ns.need.trades or s.older.wins < ns.need.trades or s.newer.losses < ns.need.trades or s.newer.wins < ns.need.trades or s.older.days < ns.need.days or s.newer.days < ns.need.days %}: too few trades yet{% endif %}</span>{% endfor %}</td>
+      <td class="py-2 pr-4 text-right tabular-nums">{{ s.older.wins }} / {{ s.older.losses }} on {{ s.older.days }} days</td>
+      <td class="py-2 pr-4 text-right tabular-nums">{{ s.newer.wins }} / {{ s.newer.losses }} on {{ s.newer.days }} days</td>
+      <td class="py-2 text-right tabular-nums">{{ s.tried }}</td></tr>
+    {% endfor %}</tbody></table></div>
+  <p class="text-xs text-ink-faint mt-2">Needed in each half, and again among the trades bought later: {{ ns.need.trades }} winners, {{ ns.need.trades }} losers, {{ ns.need.days }} buying days (and, among the later ones, {{ ns.left }} trades the limit would have left out), and a saving larger than {{ (ns.need.beats * 100) | int }} of 100 random picks of as many trades (97 of 100 here, because three limits are tried).</p>
+  {% else %}<p class="text-xs text-ink-soft">The first search runs at 18:52 on the next trading day.</p>{% endif %}
+</section>

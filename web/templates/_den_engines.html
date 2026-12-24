@@ -48,7 +48,7 @@
           <div class="text-[10px] tracking-widest text-ink-faint uppercase">Gates (momentum pass)</div>
           <ul class="text-xs mt-1 space-y-1">
             {% for c in eng.categories if c.key == 'nifty200_momentum' %}
-            <li>score floor <strong>{{ c.floor }}</strong>{% if c.floor != c.preset_floor %} <span class="text-amber-700">(preset {{ c.preset_floor }}, owner override)</span>{% endif %} — at or below the floor the slab model sizes ZERO, so the buy needs score &gt; floor</li>
+            <li>score floor <strong>{{ c.floor }}</strong>{% if c.floor != c.preset_floor %} <span class="text-amber-700">(preset {{ c.preset_floor }}, owner override)</span>{% endif %} — {% if eng.sizing.low_floor is not none %}put to use in New strategy: from it up to your own floor of {{ eng.sizing.floor }} a buy opens at the smallest size{% else %}at or below the floor the slab model sizes ZERO, so the buy needs score &gt; floor{% endif %}</li>
             <li>absolute momentum: {{ eng.abs_mom_rule }}</li>
             <li>timing: {% if c.timing_off %}OFF for momentum (breakout threshold {{ c.breakout_threshold_pct }}%, volume ratio {{ c.volume_confirm_ratio }}){% else %}within {{ c.breakout_threshold_pct }}% of the 20-day high, 5d volume ≥ {{ c.volume_confirm_ratio }}× 20d{% endif %}</li>
             <li>candle assistance: <strong>advisory only</strong> in every segment; absence does not block eligible buys and protective exits stay independent</li>
@@ -194,7 +194,7 @@
       <div class="p-4 text-sm">
         <div class="font-mono text-xs space-y-0.5">
           <div>z = (score − {{ eng.sizing.floor }}) / {{ eng.sizing.z_div if eng.sizing.z_div else 'DATA_NEEDED' }} · μ = IC × σ × z · f = min( {{ (eng.sizing.cap_pct) }}% , m × μ / σ² )</div>
-          <div>size = max( ₹{{ eng.sizing.slab | inr }} , f × equity ) · score ≤ that category's own floor → 0 (skipped, never opened at the slab; momentum {{ eng.sizing.floor }}, the other floors are in the five-category table)</div>
+          <div>size = max( ₹{{ eng.sizing.slab | inr }} , f × equity ) · score ≤ that category's own floor → 0 (skipped, never opened at the slab; momentum {{ eng.sizing.floor }}, the other floors are in the five-category table), unless a lower floor from New strategy is in use there: then those stocks open at the slab</div>
           <div>m = <strong>{{ eng.sizing.m }}</strong> · IC = {{ eng.sizing.ic }} (ASSUMED) · cap {{ eng.sizing.cap_pct }}% of equity = ₹{{ eng.sizing.cap_rupees | inr }} on ₹{{ eng.sizing.equity | inr }}</div>
           <div>minimum any scan trade opens at: ₹{{ eng.sizing.min_position_value | inr }} (rounded UP when the money limits have room, else refused) · no limit on the number of positions (owner order 2026-12-02): buying stops only when the money runs out</div>
         </div>

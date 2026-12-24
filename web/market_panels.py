@@ -19,6 +19,8 @@ from datetime import date
 from pathlib import Path
 from typing import Optional
 
+from trading import entry_rules
+
 log = logging.getLogger(__name__)
 
 
@@ -458,7 +460,7 @@ def coverage_panel() -> dict:
             # Rotating-bucket mode: the day's bucket IS the universe, so the
             # only honest denominator is what was scanned.
             universe = list(rows.keys())
-        floor = float(getattr(cfg, "min_score_to_enter", 62.0))
+        floor = entry_rules.floor_of(cfg)
         sector_of = getattr(cfg, "sector_map", {}) or {}
 
         buckets: dict = {}
@@ -624,7 +626,8 @@ def horizons_panel() -> list[dict]:
         from trading.modes import PRESETS
         from trading import targets as T
         from . import state
-        active = getattr(state.cfg(), "mode", "")
+        cfg = state.cfg()
+        active = getattr(cfg, "mode", "")
     except Exception:
         return []
     order = ["nifty200_momentum", "short", "swing", "positional", "intraday"]
@@ -658,7 +661,7 @@ def horizons_panel() -> list[dict]:
             "trail": round(pr.trailing_stop_pct * 100, 1),
             "hold": pr.max_hold_days,
             "hold_text": hold,
-            "floor": pr.min_score_to_enter,
+            "floor": pr.min_score_to_enter if (used := entry_rules.new_floor(cfg, key)) is None else used,
             "active": key == active,
         })
     return out
@@ -774,7 +777,7 @@ def gates_in_force(cfg) -> dict:
     except Exception:
         turnover_cr = None
     return {
-        "floor": float(getattr(cfg, "min_score_to_enter", 0.0) or 0.0),
+        "floor": entry_rules.floor_of(cfg),
         # trading/engine.py: correlation_gate_blocks(..., threshold=0.85)
         "correlation": 0.85,
         "turnover_cr": turnover_cr,
@@ -838,9 +841,9 @@ def watch_marks(p, cfg) -> tuple:
     """(buy mark, watch mark) of the pass that wrote the stored scan record."""
     matrix = p.scan_matrix if isinstance(getattr(p, "scan_matrix", None), dict) else {}
     try:
-        buy = float(matrix.get("score_floor", cfg.min_score_to_enter))
+        buy = float(matrix.get("score_floor", entry_rules.floor_of(cfg)))
     except (TypeError, ValueError):
-        buy = float(cfg.min_score_to_enter)
+        buy = entry_rules.floor_of(cfg)
     return buy, float(getattr(cfg, "watch_floor", 55.0) or 0.0)
 
 

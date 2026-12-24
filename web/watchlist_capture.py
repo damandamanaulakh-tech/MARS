@@ -48,6 +48,8 @@ import logging
 from datetime import datetime, timezone
 from typing import Optional
 
+from trading import entry_rules
+
 log = logging.getLogger(__name__)
 
 MAX_ROWS = 300      # hard cap per capture
@@ -153,7 +155,7 @@ def build_snapshot(portfolio, cfg, now: Optional[datetime] = None,
             "universe_rebuild": "", "note": "no scan record to capture",
         }
     if floor is None:
-        floor = _safe_float(getattr(cfg, "min_score_to_enter", None))
+        floor = _safe_float(entry_rules.floor_of(cfg)) or None
 
     # last_scan_skipped / last_scan_opened are written by engine.scan in the
     # SAME block as scan_matrix, so they belong to the matrix's pass. After the

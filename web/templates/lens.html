@@ -44,7 +44,7 @@
         <div class="text-[10px] uppercase tracking-widest text-ink-faint mt-0.5">deployed</div></div>
     </div>
     <p class="text-xs text-ink-soft mt-3 leading-relaxed">
-      Score ≥ {{ summary.floor | round(0) | int }} to qualify, then sized by its own edge and
+      Score ≥ {{ summary.floor | num }} to qualify, then sized by its own edge and
       volatility. Risk still capped per stock, per sector, per day, plus the −2% kill switch.
     </p>
   </div>

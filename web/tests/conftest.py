@@ -50,6 +50,8 @@ def _fresh_rotation_progress(monkeypatch):
     monkeypatch.setattr(state.portfolio(), "save_error", None)  # a save another test's database refused: it would pause this test's buys
     monkeypatch.setitem(state.SETTINGS_READ, "ok", True)        # a start-up run by another test
     monkeypatch.setitem(state.INTRADAY_TAP, "want", None)
+    from web import new_strategy
+    monkeypatch.setattr(new_strategy, "UNSAVED", {"on": False, "watch": 0.0, "n": 0})   # a change another test's database did not confirm
 
 
 @pytest.fixture(autouse=True)

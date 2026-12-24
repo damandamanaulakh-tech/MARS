@@ -81,6 +81,7 @@ from . import quote_evidence as qe
 from . import intraday_bars as ib, intraday_data as idata, intraday_scoring as isc
 from . import context_inputs as ci
 from . import stop_watch as sw
+from . import entry_rules as er
 from .calendars import is_market_open, market_state
 from .candles import candle_assessment
 from .risk import RiskState, can_open, kill_switch_enabled
@@ -800,6 +801,7 @@ class TradingEngine:
              decisions, context_inputs) = _prepare_signal_inputs()
 
         ranked: List[dict] = []
+        floor = er.floor_of(cfg)               # the segment's own, or the one put to use in 'New strategy'
         for t in universe:
             _watch_deadline()                  # scoring ~1,200 names can cross 15:25
             if t not in signal_history or signal_history[t].empty:
@@ -816,7 +818,7 @@ class TradingEngine:
             elif n200_scorer is not None:
                 ms = n200_scorer(history[t]["Close"])
                 if ms is None:
-                    de.put(decisions[t], "score", threshold=cfg.min_score_to_enter,
+                    de.put(decisions[t], "score", threshold=floor,
                            state="unavailable", reason="Insufficient momentum history")
                     continue
                 # C1: blend a value/quality tilt (low-vol + liquidity) into the
@@ -834,8 +836,7 @@ class TradingEngine:
                                                   cfg, mode=cfg.mode)
                 from .scoring import weights_for as _wf
                 reasoning = reasoning_text(components, score, _wf(cfg.mode))
-            de.put(decisions[t], "score", score, cfg.min_score_to_enter,
-                   passed=score >= cfg.min_score_to_enter)
+            de.put(decisions[t], "score", score, floor, passed=score >= floor)
             decisions[t]["components"] = de.clean(components)
             decisions[t]["multi_formula_interval"] = "1d"
             from .scoring import weights_for as evidence_weights
@@ -857,8 +858,7 @@ class TradingEngine:
             # function; a failure costs the extra columns, never the scan.
             try:
                 from .multi_formula import evaluate as _mf_evaluate
-                multi = _mf_evaluate(history[t]["Close"], score,
-                                     cfg.min_score_to_enter)
+                multi = _mf_evaluate(history[t]["Close"], score, floor)
             except Exception:
                 log.exception("multi-formula view failed for %s", t)
                 multi = None
@@ -882,12 +882,13 @@ class TradingEngine:
         # Owner decision 2026-11-26: the 20-session rank is a COLUMN on the
         # Scan page, written onto the view each row already carries. Nothing
         # below reads it; a failure costs the column, never the scan.
-        if not side_pass:
-            try:
-                from .multi_formula import rank_mom20
-                rank_mom20(ranked)
-            except Exception:
-                log.exception("20-session rank failed")
+        # Rows A20 / A21: the 5-minute pass ranks too, or a 'New strategy'
+        # limit on the rank would refuse nothing in it.
+        try:
+            from .multi_formula import rank_mom20
+            rank_mom20(ranked)
+        except Exception:
+            log.exception("20-session rank failed")
         stage["scored"] = time.monotonic()
         if cfg.mode == "intraday" and "fetch_done" in stage:
             # RUN-20261125-01 acceptance: record the stage timing. `scored
@@ -988,6 +989,7 @@ class TradingEngine:
         # Collected here, reported below: `skipped` and `now` are not bound
         # until the entry section further down this method.
         multi_blocked: List[dict] = []
+        rule_blocked: List[dict] = []               # rows A20 / A21
         # Volume Gate 2 (the spike) refuses a buy only in the segments the
         # owner named — Intraday. Names it stops are reported below with the
         # other refusals and counted in the pass summary.
@@ -1004,8 +1006,10 @@ class TradingEngine:
         if everest_ok or vix_reentry or brake_off:
             everest_picks = []
             for r in ranked:
-                if not (r["score"] >= cfg.min_score_to_enter and r["timing_pass"]):
+                if not (r["score"] >= floor and r["timing_pass"]):
                     continue
+                if r["score"] <= cfg.min_score_to_enter and floor < cfg.min_score_to_enter:
+                    r["new_floor"] = True              # let in by 'New strategy' alone
                 if spike_blocks:
                     spike = (r.get("volume_gates") or {}).get("gate2") or {}
                     spike_ok = spike.get("ok")
@@ -1026,6 +1030,10 @@ class TradingEngine:
                        state="skipped" if cfg.mode != MOMENTUM_MODE else "unavailable" if abs_value is None else None,
                        passed=abs_ok, reason="126-session own return; positive required only in Momentum")
                 if not abs_ok:
+                    continue
+                rule = self._entry_rule_refusing(r, abs_ok, signal_history.get(r["ticker"]))
+                if rule:
+                    rule_blocked.append({"ticker": r["ticker"], "rule": rule})
                     continue
                 blocked = _multi_blocks(r)
                 if blocked:
@@ -1091,7 +1099,9 @@ class TradingEngine:
                 self._cache_breadth_today(history, now)
             except Exception as e:
                 log.warning("breadth cache failed: %s", e)
-        picks = picks + ocean_picks
+        # stocks let in by a 'New strategy' floor come after every other pick
+        picks = ([p for p in picks if not p.get("new_floor")] + ocean_picks
+                 + [p for p in picks if p.get("new_floor")])
 
         # v4: HALT NEW ENTRIES around known binary events (elections, RBI, Budget).
         binary_event = None
@@ -1151,13 +1161,19 @@ class TradingEngine:
         # gate that silently shrinks the buy list is the lying-screen class.
         for ticker in volume_blocked:
             skipped.append({"ticker": ticker, "reason": "volume_spike"})
+        for b in rule_blocked:
+            skipped.append({"ticker": b["ticker"], "reason": f"new_strategy: {er.words(b['rule'])}"})
+        if rule_blocked:
+            self._journal_once_a_day("NEW_STRATEGY_BLOCKED", now,
+                {"mode": cfg.mode, "tickers": [b["ticker"] for b in rule_blocked][:40], "count": len(rule_blocked),
+                 "why": f"{len(rule_blocked)} stock(s) cleared the score but not your New strategy limits in this segment (rows A20 / A21)."}, each="mode")
         for b in multi_blocked:
             skipped.append({"ticker": b["ticker"], "reason": b["reason"]})
             self._journal_once_a_day(
                 "MULTI_FORMULA_BLOCKED", now,
                 {"ticker": b["ticker"],
                  "why": (f"{b['ticker']} cleared AM07 ({b['score']} >= "
-                         f"{cfg.min_score_to_enter:g}) but the owner's "
+                         f"{floor:g}) but the owner's "
                          f"three-formula filter is ON and {b['reason']}.")})
 
         # Node 9: `canonical` was computed earlier this scan (moved before
@@ -1592,8 +1608,9 @@ class TradingEngine:
         _watch_deadline()                                          # the gate pass may have crossed 15:25
         self._rotation_funded = []
         try:
+            # nothing held is sold for a stock that only a 'New strategy' floor let in
             rotated_out = [] if side_pass else self._rotation_exits(
-                cleared, now, entries_blocked=entries_blocked, history=history,
+                [pk for pk in cleared if not pk.get("new_floor")], now, entries_blocked=entries_blocked, history=history,
                 mk=mk, ctx={"quotes": live_fill_px, "marks": marks,
                             "ifr_snapshot": ifr_snapshot, "regime": regime})
         except Exception as e:
@@ -1678,6 +1695,10 @@ class TradingEngine:
         self._journal_rotation_buys(opened, skipped)
 
         if side_pass:
+            if opened:
+                self._keep_pass_readings(
+                    [(r, _abs_mom_ok(r["ticker"]), self._structures(signal_history.get(r["ticker"]), cfg))
+                     for r in ranked if r["ticker"] in opened], {}, opened, (), now, side=True)
             self._finish_side_pass(decisions, ranked, everest_picks, opened, skipped, now,
                                    opened_entry=opened_entry)
             self.square_off_intraday()  # a long pass may have crossed 15:25
@@ -1705,16 +1726,7 @@ class TradingEngine:
             # Owner ask 2026-07-26: every candle structure is its OWN
             # parameter, not one lumped "candle confirm" lane. 18 structures
             # (10 bullish / 6 bearish / 2 neutral) recorded per stock.
-            h = signal_history.get(tkr)
-            if h is None:
-                return {}
-            try:
-                from .candles import scan_all_patterns
-                return scan_all_patterns(
-                    h, int(getattr(cfg, "candle_breakout_lookback", 20)),
-                    float(getattr(cfg, "candle_volume_mult", 1.5)))
-            except Exception:
-                return {}
+            return self._structures(signal_history.get(tkr), cfg)
 
         self.portfolio.last_scan_picks = [
             {
@@ -1752,33 +1764,29 @@ class TradingEngine:
         # computed check (factor scores, timing, absolute momentum, candle,
         # gate outcome). Rendered as the grid on /scan. Overwritten per scan,
         # fixed size (~universe × factors) — no RAM growth.
-        skip_by_t = {s.get("ticker"): str(s.get("reason", ""))[:40]
+        skip_by_t = {s.get("ticker"): str(s.get("reason", ""))[:90]
                      for s in skipped if s.get("ticker")}
         self.portfolio.scan_matrix = {
             "ts": now.isoformat(),
             "candle_policy": "advisory",
             "mode": getattr(cfg, "mode", "?"),
-            "score_floor": float(cfg.min_score_to_enter),
+            "score_floor": floor,
             "universe_size": len(universe),
             "volume_gates": self._volume_gate_summary(ranked, skipped, cfg),
             "rows": {
                 r["ticker"]: {
                     "decision_id": (opened_entry.get(r["ticker"], {}).get("id") if r["ticker"] in opened else r["decision"]["id"]),
-                    "c": {k: round(float(v), 1)
-                          for k, v in (r.get("components") or {}).items()},
-                    "score": round(float(r["score"]), 1),
-                    "timing": bool(r["timing_pass"]),
-                    "vol": self._volume_gate_cell(r.get("volume_gates")),
-                    "abs_mom": bool(_abs_mom_ok(r["ticker"])),
+                    **self._row_readings(r, _abs_mom_ok(r["ticker"]), _all_structures(r["ticker"])),
                     "candle": _candle_label(r["ticker"]),
-                    "structures": _all_structures(r["ticker"]),
-                    "multi": r.get("multi"),
                     "outcome": ("opened" if r["ticker"] in opened
                                 else skip_by_t.get(r["ticker"], "")),
                 }
                 for r in ranked
             },
         }
+        self._keep_pass_readings(
+            [(r, _abs_mom_ok(r["ticker"]), self.portfolio.scan_matrix["rows"][r["ticker"]]["structures"]) for r in ranked],
+            skip_by_t, opened, set(self.portfolio.positions) | set(rotated_out), now)
         # AUDIT S-11 / S-13 (owner: "go for next", 2026-10-02): the scan
         # matrix above is overwritten by every pass, and positional runs LAST
         # — so the trigger/news scope would read the positional
@@ -1882,6 +1890,68 @@ class TradingEngine:
                             "loaded": time.monotonic(), "history": history,
                             "cover": dict(cover), "bench": bench}
 
+    @classmethod
+    def _row_readings(cls, r: dict, abs_ok, structures: dict, exact: bool = False) -> dict:
+        """One stock's readings as the scan's record keeps them, to one decimal; `exact` =
+        as they were compared, for 'New strategy' (rows A20 / A21)."""
+        kept = float if exact else (lambda v: round(float(v), 1))
+        return {"c": {k: kept(v) for k, v in (r.get("components") or {}).items()},
+                "score": kept(r["score"]), "timing": bool(r["timing_pass"]),
+                "vol": cls._volume_gate_cell(r.get("volume_gates")), "abs_mom": bool(abs_ok),
+                "structures": structures, "multi": r.get("multi")}
+
+    @staticmethod
+    def _structures(frame, cfg) -> dict:
+        """Every candle structure of one stock's last bar; {} when it cannot be read."""
+        if frame is None:
+            return {}
+        try:
+            from .candles import scan_all_patterns
+            return scan_all_patterns(
+                frame, int(getattr(cfg, "candle_breakout_lookback", 20)),
+                float(getattr(cfg, "candle_volume_mult", 1.5)))
+        except Exception:
+            return {}
+
+    #: what the last pass read, for web/new_strategy.capture, which takes it away
+    pass_readings: Optional[dict] = None
+
+    def _keep_pass_readings(self, rows: list, outcomes: dict, opened, held, now, side: bool = False) -> None:
+        """Rows A20 / A21: the exact readings of each stock of a pass that could buy, and
+        what became of it: '' = refused by the pass's own checks before a buy was tried.
+        A 5-minute pass keeps the stocks it bought. A fault costs the record only."""
+        self.pass_readings = None
+        try:
+            if not self._trading_allowed(now):
+                return
+            out = {**outcomes, **{t: "held" for t in held}, **{t: "opened" for t in opened}}
+            self.pass_readings = {
+                "segment": self.cfg.mode, "ts": now, "side": side, "floor": er.floor_of(self.cfg),
+                "rows": {r["ticker"]: er.readings(self._row_readings(r, ok, seen, exact=True)) for r, ok, seen in rows},
+                "out": {r["ticker"]: out[r["ticker"]] for r, _, _ in rows if out.get(r["ticker"])}}
+        except Exception:                           # noqa: BLE001
+            log.exception("the pass's readings were not kept")
+
+    def _entry_rule_refusing(self, r: dict, abs_ok, frame) -> Optional[dict]:
+        """The 'New strategy' limit in use that this pick does not meet, or None. With no
+        limit in use nothing is computed. A fault refuses nothing."""
+        cfg = self.cfg
+        try:
+            rules = er.rules_of(cfg, cfg.mode)
+            if not rules:
+                return None
+            seen = self._structures(frame, cfg) if any(x["param"].startswith("candle:") for x in rules) else {}
+            read = er.readings(self._row_readings(r, abs_ok, seen, exact=True))
+            rule = er.refused_by(rules, cfg.mode, read)
+            missing = [er.label(x["param"]) for x in rules if x["param"] not in read]
+            de.put(r["decision"], "new_strategy", None if rule is None else read.get(rule["param"]), None if rule is None else er.words(rule),
+                   passed=rule is None, state="unavailable" if missing and rule is None else None,
+                   reason=f"Not read for this stock, so not checked: {', '.join(missing)}" if missing else "")
+            return rule
+        except Exception:                           # noqa: BLE001
+            log.exception("New strategy limits not checked for %s", r.get("ticker"))
+            return None
+
     @staticmethod
     def _volume_gate_cell(gates) -> Optional[dict]:
         """One stock's two volume readings in the compact form the scan
@@ -1962,11 +2032,13 @@ class TradingEngine:
                            else "unavailable" if unavailable else "not_selected")
                 de.journal_decision(self.portfolio, d, outcome, reason)
         status = self.portfolio.intraday_data_status or {}
+        # a stock stopped by the volume gate or a New strategy limit had cleared its score
+        cleared = len(cleared_score) + sum(str(r) == "volume_spike" or str(r).startswith("new_strategy:") for r in skip_reasons.values())
         top = sorted(reasons.items(), key=lambda kv: -kv[1])[:8]
         summary = {
             "at": now.isoformat(),
             "asked": status.get("asked"), "ready": status.get("ready"),
-            "scored": len(ranked), "cleared_score": len(cleared_score),
+            "scored": len(ranked), "cleared_score": cleared,
             "opened": list(opened),
             "not_bought": [{"reason": k, "stocks": n} for k, n in top],
             "timing": status.get("timing"),
@@ -1976,7 +2048,7 @@ class TradingEngine:
         self.portfolio.intraday_data_status = status
         bought = ", ".join(opened) if opened else "none"
         why = (f"5-minute Intraday pass: {summary['ready']} of {summary['asked']} stocks had "
-               f"usable 5-minute bars, {len(ranked)} scored, {len(cleared_score)} cleared the "
+               f"usable 5-minute bars, {len(ranked)} scored, {cleared} cleared the "
                f"score, bought: {bought}.")
         if top:
             why += " Not bought — " + "; ".join(
@@ -2911,7 +2983,7 @@ class TradingEngine:
         illiquid name read as cleared. None = no history to judge."""
         from .risk_v2 import passes_liquidity
         cfg = self.cfg
-        floor = float(cfg.min_score_to_enter)
+        floor = er.floor_of(cfg)
         rows: dict = {}
         for r in ranked:
             t = r["ticker"]
@@ -6012,8 +6084,9 @@ class TradingEngine:
         })
 
     def _journal_once_a_day(self, action: str, now: datetime,
-                            fields: dict) -> None:
-        """Append `action` at most once per calendar day.
+                            fields: dict, each: str = "") -> None:
+        """Append `action` at most once per calendar day (`each` = once for every value of
+        that field, e.g. one line a segment).
 
         The window is the last 60 entries, the same bound _ocean_journal_once
         uses. NOTE for future tests: a repeated same-day run against a
@@ -6024,6 +6097,7 @@ class TradingEngine:
         today_iso = now.date().isoformat()
         if any(e.get("action") == action
                and str(e.get("ts", "")).startswith(today_iso)
+               and (not each or e.get(each) == fields.get(each))
                for e in self.portfolio.decision_journal[-60:]):
             return
         entry = {"ts": now.isoformat(), "action": action}
