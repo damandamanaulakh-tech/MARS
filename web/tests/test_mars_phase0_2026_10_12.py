@@ -223,6 +223,8 @@ class _FakeDB:
 
     def is_connected(self): return True
     def load_settings(self, doc_id="default"): return self.migr if doc_id == "migrations" else {}
+    load_settings_strict = load_settings
+    def mongo_expected(self): return True
     def save_settings(self, d, doc_id="default"):
         if doc_id == "migrations": self.migr.update(d)
     def archive_trades(self, docs):

@@ -14,6 +14,10 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **24 DEC 07:30 IST (read first; supersedes the 05:51 bullet below for "what is live"). MAIN = `a5b88c8` = more data (PR #288: D25 D26 D35 D38 D39),
+  LIVE 07:30 IST 24 Dec** (`/healthz build_commit`, save 07:29:39 IST, write_error None, pending 0). **Owner, 24 Dec ~07:00: "ship S54 after more data once
+  all 12 checks pass".** Queue, one PR at a time: S54 = NEW-48 (start-up fix) -> news and labels -> company facts -> newest ownership (NEW-44) -> S7 part 2
+  -> New strategy -> Shipment set 2 (parts 1 to 7 ready; part 8, the stop judged on the day's close, waits for the owner's word).
 - **24 DEC 05:51 IST (read first; supersedes the 04:09 bullet below for "what is live"). MAIN = `cbef2c3` = small rows (PR #287: D5 D22 D24 D34 D36
   D42 D43), LIVE 05:51 IST 24 Dec** (`/healthz build_commit`, save 05:50:49 IST, write_error None, pending 0). Queue after it, one PR at a time: more data
   -> news and labels -> company facts -> newest ownership (NEW-44) -> S7 part 2 -> New strategy (needs NEW-48 under it) -> Shipment set 2 (parts 1 to 7

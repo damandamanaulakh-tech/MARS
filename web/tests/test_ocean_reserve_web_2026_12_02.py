@@ -44,6 +44,7 @@ def _boot_store(monkeypatch, **kw):
     monkeypatch.setattr(db, "is_connected", lambda: True)
     monkeypatch.setattr(db, "save_settings", st.save)
     monkeypatch.setattr(db, "load_settings", st.load)
+    monkeypatch.setattr(db, "load_settings_strict", st.load)
     return st
 
 
@@ -123,7 +124,8 @@ def test_the_start_up_sequence_runs_the_step():
     import inspect
     src = inspect.getsource(state)
     boot = src[src.index("def _bootstrap"):]
-    assert "_migrate_ocean_reserve(_CFG, _PORTFOLIO)" in boot
+    assert "_settle_book(_CFG, _PORTFOLIO)" in boot
+    assert "_migrate_ocean_reserve(cfg, p)" in inspect.getsource(state._settle_book)
 
 
 # ------------------------------------------------------------------ screens

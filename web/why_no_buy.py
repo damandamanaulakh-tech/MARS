@@ -46,6 +46,7 @@ REASON_WORDS = {
     "timing_not_ok": "entry timing not met",
     "insufficient_cash": "not enough cash",
     "blocklisted": "blocklisted",
+    "settings_not_read": "your stored settings not read yet",
 }
 
 BLOCK_WORDS = {

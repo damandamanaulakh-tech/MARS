@@ -1748,6 +1748,13 @@ def load_settings_strict(doc_id: str = "default") -> dict:
     return doc
 
 
+def load_settings_to_change(doc_id: str = "default") -> dict:
+    """The document a change is built on. A failed read raises instead of looking empty: what
+    is written next would replace everything the owner has stored (review 24 Dec 2026:
+    branches, inputs, targets, the phone's topic)."""
+    return load_settings_strict(doc_id=doc_id) if mongo_expected() else load_settings(doc_id=doc_id)
+
+
 def load_settings(doc_id: str = "default") -> dict:
     if not _CONNECTED or _DB is None:
         return {}

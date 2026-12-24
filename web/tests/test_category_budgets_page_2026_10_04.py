@@ -144,8 +144,9 @@ def test_a_share_entered_out_of_range_is_clamped():
 
 def test_the_boot_clears_the_bugs_stored_fixed(monkeypatch):
     store = {"default": {"sizing_mode": "fixed"}, "migrations": {}}
-    monkeypatch.setattr(db, "load_settings",
-                        lambda doc_id="default": dict(store.get(doc_id, {})))
+    monkeypatch.setattr(db, "is_connected", lambda: True)
+    for name in ("load_settings", "load_settings_strict"):
+        monkeypatch.setattr(db, name, lambda doc_id="default": dict(store.get(doc_id, {})))
     monkeypatch.setattr(db, "save_settings",
                         lambda d, doc_id="default":
                         store.setdefault(doc_id, {}).update(d))

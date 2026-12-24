@@ -817,6 +817,7 @@ def scan_run(request: Request):
             # AUDIT S-6: a manual scan reads the active mode's preset for the
             # whole pass — hold the shared lock so nothing flips it mid-run.
             from trading.modes import holding_mode_lock
+            state.settings_ready()              # unread since the start: asked for again, before the lock an exit check needs
             with holding_mode_lock():
                 state.engine().scan()
             try:
@@ -1157,8 +1158,8 @@ def owner_buy(request: Request, ticker: str = Form(...),
                     de.journal_decision(p, decision, "blocked", "market_closed_at_booking")
                     p.save()
                     return market_gate.blocked_redirect("/scan", "after_close")
-                if str(exc).startswith(("intraday_", "costs_", "portfolio_save_", "quote_stale")):
-                    return refuse(str(exc), "portfolio_save" if str(exc).startswith("portfolio_save_") else "entry_data_final", unavailable=True)
+                if str(exc).startswith(("intraday_", "costs_", "portfolio_save_", "quote_stale", "settings_not_read")):
+                    return refuse(str(exc), "portfolio_save" if str(exc).startswith(("portfolio_save_", "settings_not_read")) else "entry_data_final", unavailable=True)
                 raise
             # AUDIT FIX A4 (2026-08-09): an owner's deliberate pick is never
             # auto-sold by score decay (check_exit skips SCORE_DECAY for this

@@ -622,11 +622,12 @@
 <div class="bg-amber-50 border border-amber-300 text-amber-900 p-3 mb-4 text-sm"><!-- scan_busy_marker -->
   ⏳ A scan pass is running right now, so that action did not run — a buy or a price refresh while the engine is switching between categories could use the wrong stop or target. <strong>Nothing changed</strong>; tap again in a minute or two.
 </div>
-{% elif error in ('owner_only','blocklisted','already_held','no_quote','insufficient_cash','bad_ticket','bad_segment','category_budget_full','intraday_entry_deadline','intraday_quote_expired_before_booking','quote_older_than_60s','quote_stale_before_booking') %}
+{% elif error in ('owner_only','blocklisted','already_held','no_quote','insufficient_cash','bad_ticket','bad_segment','category_budget_full','intraday_entry_deadline','intraday_quote_expired_before_booking','quote_older_than_60s','quote_stale_before_booking','settings_not_read') %}
 <div class="bg-amber-50 border border-amber-300 text-amber-900 p-3 mb-4 text-sm">
   🟢 BUY not placed:
   <strong>
     {% if error == 'already_held' %}that stock is already in the book
+    {% elif error == 'settings_not_read' %}the database has not handed over your stored settings since the last start; the app asks again every minute
     {% elif error == 'no_quote' %}no live price — connect Upstox first (Settings → Connect Upstox)
     {% elif error == 'insufficient_cash' %}not enough free cash for that size
     {% elif error == 'category_budget_full' %}the selected segment has insufficient funds for this size — see its allocation on the Risk page

@@ -165,7 +165,7 @@ def _fill_locked(engine, o: dict, price: float, now: datetime) -> None:
     if _day_window_closed(p, o):
         return
     if p.entry_block_reason():
-        o["note"] = p.entry_block_reason()
+        o["note"] = p.entry_block_reason().replace("settings_not_read", "waits: your stored settings are not read yet")
         return  # keep the owner's instruction open for its normal retry/expiry
     from .owner_allocation import segment, available, refusal
     tkr = o["ticker"]

@@ -47,6 +47,9 @@ def _fresh_rotation_progress(monkeypatch):
     """
     from web import state
     monkeypatch.setattr(state.portfolio(), "rotation_report", {})
+    monkeypatch.setattr(state.portfolio(), "save_error", None)  # a save another test's database refused: it would pause this test's buys
+    monkeypatch.setitem(state.SETTINGS_READ, "ok", True)        # a start-up run by another test
+    monkeypatch.setitem(state.INTRADAY_TAP, "want", None)
 
 
 @pytest.fixture(autouse=True)

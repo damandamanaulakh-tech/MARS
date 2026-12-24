@@ -71,7 +71,7 @@ def test_a_short_old_or_unreadable_copy_leaves_the_file_alone(box, monkeypatch):
 def test_a_restart_restores_before_anything_reads_the_list(monkeypatch):
     import inspect
     src = inspect.getsource(state._bootstrap)
-    assert src.index("universe_store.restore()") < src.index("db.load_settings()")
+    assert src.index("universe_store.restore()") < src.index("_stored_settings()")
 
 
 def test_the_morning_job_keeps_a_copy_and_says_when_it_could_not(box, monkeypatch):

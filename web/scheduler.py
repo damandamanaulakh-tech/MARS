@@ -70,6 +70,38 @@ def daily_enabled() -> bool:
     return os.environ.get("DAILY_SCHEDULER", "1") != "0"
 
 
+def place_exit_checks() -> None:
+    """The price and exit checks inside the session, at the interval in the settings: at the
+    start, and again when settings a start could not read come later."""
+    # OWNER ORDER 2026-09-10: price + exits + rotation every 30 minutes
+    # inside the session. `minute="*/30"` over hours 9-15 gives 09:00,
+    # 09:30, ... 15:30; the pass no-ops before 09:15 via is_market_open.
+    if _SCHED is None or not daily_enabled():
+        return
+    _mins = 30
+    try:
+        from . import state as _st
+        _mins = max(5, int(getattr(_st.cfg(), "intraday_refresh_minutes", 30)))
+    except Exception:
+        pass
+    _SCHED.add_job(
+        _session_refresh, "cron",
+        day_of_week="mon-fri", hour="9-15", minute=f"*/{_mins}",
+        id="session_refresh", replace_existing=True,
+    )
+    # Row S13 (owner 8 Dec, "Add 15:20 check"): with no booking after
+    # 15:30:00, the 15:30 check can only record - one more stop/target
+    # check before the close, ahead of the 15:25 intraday square-off.
+    if _SCHED.get_job("session_refresh_1520"):
+        _SCHED.remove_job("session_refresh_1520")
+    if 20 % _mins:                      # not already a slot of the job above
+        _SCHED.add_job(
+            _session_refresh, "cron",
+            day_of_week="mon-fri", hour=15, minute=20,
+            id="session_refresh_1520", replace_existing=True,
+        )
+
+
 def start_if_enabled() -> None:
     """Called from FastAPI startup. Idempotent.
 
@@ -284,29 +316,7 @@ def start_if_enabled() -> None:
             id="evening_close_refresh", max_instances=1,
             replace_existing=True,
         )
-        # OWNER ORDER 2026-09-10: price + exits + rotation every 30 minutes
-        # inside the session. `minute="*/30"` over hours 9-15 gives 09:00,
-        # 09:30, ... 15:30; the pass no-ops before 09:15 via is_market_open.
-        _mins = 30
-        try:
-            from . import state as _st
-            _mins = max(5, int(getattr(_st.cfg(), "intraday_refresh_minutes", 30)))
-        except Exception:
-            pass
-        _SCHED.add_job(
-            _session_refresh, "cron",
-            day_of_week="mon-fri", hour="9-15", minute=f"*/{_mins}",
-            id="session_refresh", replace_existing=True,
-        )
-        # Row S13 (owner 8 Dec, "Add 15:20 check"): with no booking after
-        # 15:30:00, the 15:30 check can only record - one more stop/target
-        # check before the close, ahead of the 15:25 intraday square-off.
-        if 20 % _mins:                      # not already a slot of the job above
-            _SCHED.add_job(
-                _session_refresh, "cron",
-                day_of_week="mon-fri", hour=15, minute=20,
-                id="session_refresh_1520", replace_existing=True,
-            )
+        place_exit_checks()
         # Node 10: nightly register precompute over the full store — after
         # the close and the 15:35 refresh, when the box is otherwise idle.
         _SCHED.add_job(
@@ -1500,7 +1510,7 @@ def _intraday_side_pass() -> str:
     if _ROTATION_LOCK.locked():
         return "skipped: a category rotation is running"
     if _degraded_halt("intraday 5-min"):
-        return "skipped: portfolio save not confirmed"
+        return "skipped: new buys are paused"
     try:
         with holding_mode_lock(timeout=0):
             eng = state.engine()
@@ -2133,7 +2143,10 @@ def restated_reason_relabel(attempt: int = 1) -> dict:
 
     if not db.is_connected():
         return again("no_database")
-    marks = db.load_settings(doc_id="migrations")
+    try:
+        marks = db.load_settings_strict(doc_id="migrations")
+    except Exception:                                   # noqa: BLE001
+        return again("record_unread")
     if marks.get(RESTATED_RELABEL_MARKER):
         return _recheck_restated_relabel(list(marks.get(RESTATED_RELABEL_LIVE) or []), again)
     p = state.portfolio()
@@ -4388,6 +4401,8 @@ def _rotation_resume_tick() -> None:
                 return
         except (TypeError, ValueError):
             pass
+    if _degraded_halt("resume"):
+        return                                  # nothing can be bought yet: this try is not used up
     res["attempts"] = attempts + 1
     res["last"] = _dt.utcnow().isoformat()
     log.info("[resume] today's rotation is incomplete — attempt %d of %d",
@@ -4485,6 +4500,8 @@ def _afternoon_catchup_tick(p, report: dict, now_ist, today: str) -> None:
                 return
         except (TypeError, ValueError):
             pass
+    if _degraded_halt("14:30 catch-up"):
+        return                                  # nothing can be bought yet: this try is not used up
     ares["attempts"] = attempts + 1
     ares["last"] = _dt.utcnow().isoformat()
     log.info("[resume] today's 14:30 rotation %s — attempt %d of %d",
@@ -5231,6 +5248,17 @@ _ROTATION_LOCK = threading.Lock()
 _CATCHUP_LOCK = threading.Lock()
 
 
+def _settings_unread(where: str) -> bool:
+    """The last start could not read the owner's settings: they are read again here, and
+    until that works nothing new is bought. Stops and other exits go on."""
+    from . import state
+    if state.settings_ready():
+        return False
+    log.error("[%s] stored settings not read since the start; no new buys", where)
+    state.say_settings_unread(state.portfolio(), where)
+    return True
+
+
 def _degraded_halt(where: str) -> bool:
     """Retry a blocked checkpoint before deciding whether this pass must halt.
 
@@ -5245,13 +5273,13 @@ def _degraded_halt(where: str) -> bool:
     state.db.is_connected()
     p = state.portfolio()
     if not state.mongo_degraded() and not p.save_error:
-        return False
+        return _settings_unread(where)
     try:
         with holding_mode_lock(timeout=0):
             state.heal_after_reconnect()
             p = state.portfolio()
             if not state.mongo_degraded() and not p.save_error:
-                return False
+                return _settings_unread(where)
             if state.db.recovered_pending():
                 log.warning("[%s] Portfolio recovery unresolved; new buys remain paused", where)
                 return True
@@ -5271,7 +5299,7 @@ def _degraded_halt(where: str) -> bool:
             # A truthy return or a database ping alone is not an acknowledgement.
             if not state.mongo_degraded() and not p.save_error:
                 log.info("[%s] Portfolio save confirmed; entry checks may proceed", where)
-                return False
+                return _settings_unread(where)
     except ModeBusy:
         log.info("[%s] Portfolio save retry deferred by active work; new buys remain paused", where)
         return True
@@ -5300,6 +5328,10 @@ def _portfolio_save_retry() -> None:
         return
     except Exception:
         log.exception("Portfolio save retry failed; entries remain blocked")
+    # what the last start could not read; asked for without the lock an exit check needs
+    from . import universe_store
+    if state.settings_ready() and universe_store.STATUS.get("unread"):
+        universe_store.restore()                    # the stock list of the last fetch
 
 
 def _daily_multi_mode_scan(lock_wait=None) -> None:
@@ -5332,6 +5364,8 @@ def _daily_multi_mode_scan(lock_wait=None) -> None:
     except Exception:
         log.exception("[09:20] could not stamp the rotation as owed")
     if _degraded_halt("09:20"):
+        if not state.SETTINGS_READ["ok"]:
+            _session_refresh()                      # the first exit check of the day is the rotation's; without one it is made here
         return
     # AUDIT FIX C3: the startup/login catch-up thread and the 09:20 cron
     # could run this concurrently — two loops fighting over cfg.mode,

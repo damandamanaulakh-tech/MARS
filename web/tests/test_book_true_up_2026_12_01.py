@@ -245,13 +245,14 @@ def test_the_trade_check_stops_marking_a_worst_half_once_it_was_removed():
 def test_the_boot_runs_the_true_up_after_the_capital_sync():
     import ast
     import inspect
-    fn = ast.parse(inspect.getsource(state._bootstrap)).body[0]
-    calls = [ast.unparse(n.func) for n in sorted(
-        (n for n in ast.walk(fn) if isinstance(n, ast.Call)), key=lambda n: (n.lineno, n.col_offset))]
-    order = [c for c in calls if c in ("_patch_portfolio_save_to_mirror_mongo",
-                                       "_PORTFOLIO.sync_capital", "_migrate_book_true_up")]
-    assert order == ["_patch_portfolio_save_to_mirror_mongo", "_PORTFOLIO.sync_capital",
-                     "_migrate_book_true_up"]
+    def calls(f):
+        fn = ast.parse(inspect.getsource(f)).body[0]
+        return [ast.unparse(n.func) for n in sorted(
+            (n for n in ast.walk(fn) if isinstance(n, ast.Call)), key=lambda n: (n.lineno, n.col_offset))]
+    order = [c for c in calls(state._bootstrap) if c in ("_patch_portfolio_save_to_mirror_mongo",
+                                                         "_settle_book", "_migrate_book_true_up")]
+    assert order == ["_patch_portfolio_save_to_mirror_mongo", "_settle_book", "_migrate_book_true_up"]
+    assert "p.sync_capital" in calls(state._settle_book)
 
 
 def test_charges_of_buys_after_1_dec_stay_paid_and_the_identity_still_holds(monkeypatch):

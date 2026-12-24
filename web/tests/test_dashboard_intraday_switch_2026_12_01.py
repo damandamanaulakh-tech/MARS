@@ -346,6 +346,7 @@ def _boot_store(monkeypatch, **kw):
     monkeypatch.setattr(db, "is_connected", lambda: True)
     monkeypatch.setattr(db, "save_settings", st.save)
     monkeypatch.setattr(db, "load_settings", st.load)
+    monkeypatch.setattr(db, "load_settings_strict", st.load)
     return st
 
 
@@ -395,6 +396,7 @@ def test_the_order_changes_nothing_but_the_one_switch():
         mp.setattr(db, "is_connected", lambda: True)
         mp.setattr(db, "save_settings", st.save)
         mp.setattr(db, "load_settings", st.load)
+        mp.setattr(db, "load_settings_strict", st.load)
         state._migrate_intraday_buying_off(cfg, Portfolio.fresh(cfg))
     finally:
         mp.undo()
@@ -480,8 +482,9 @@ def test_the_start_up_sequence_runs_the_order_after_the_book_is_loaded():
     import ast
     import inspect
     tree = ast.parse(inspect.getsource(state._bootstrap))
+    assert "_migrate_intraday_buying_off(cfg, p)" in inspect.getsource(state._settle_book)
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
-             and getattr(n.func, "id", "") == "_migrate_intraday_buying_off"]
+             and getattr(n.func, "id", "") == "_settle_book"]
     assert len(calls) == 1
     assert [a.id for a in calls[0].args] == ["_CFG", "_PORTFOLIO"]
     loads = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Call)
