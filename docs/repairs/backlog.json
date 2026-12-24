@@ -6802,5 +6802,33 @@
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": ""
+  },
+  {
+    "id": "NEW-53",
+    "priority": "P3",
+    "area": "Reports",
+    "finding": "The Trades download names no segment and carries none of what the app stored when it bought a trade (the checks it passed with their values, the parts of its score, its stop and target, its size record). A review of the formulas on the owner's own closed trades had to guess the segment of most trades and could not compare its rebuilt readings with what the app really read.",
+    "impact": "No money. The owner's review of formulas on closed trades is weaker: most non-Momentum trades cannot be placed in their segment.",
+    "source_severity": "LOW",
+    "source_status": "Owner request 24 Dec 2026 (row S55)",
+    "updated_state": "LOCAL_TESTED",
+    "review_note": "",
+    "draft_state": "BUILT",
+    "proposed_fix": "A second download on the Reports page, made when it is pressed: each closed trade with its segment, its stored buy and sale record without the heavy copies (records the book moved to the database are read back in one strict read), every change of its levels, each segment's own settings and the other rule settings in use. Read only.",
+    "effort": "S",
+    "source_evidence": "docs/repairs/releases/2026-12-24-trades-with-buy-record.md",
+    "source_origin": "Owner order, 24 Dec 2026",
+    "owner_decision": "24 Dec 2026: For that you give file to download the closed trades, full 100% formula and other requirements and will run in colab.",
+    "owner_note": "",
+    "current_evidence": "docs/repairs/releases/2026-12-24-trades-with-buy-record.md",
+    "related_id": "NEW-45",
+    "acceptance": "The Reports page offers the file without making it; the download reads back as JSON with every closed trade, its segment, whether its record was found, and the record; the plain Trades download and every page view are unchanged; nothing stored changes; no key-like setting and no stock list is in it; a database that does not answer gives no file.",
+    "workflow": "IN_PROGRESS",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "web/tests/test_trades_full_2026_12_24.py (24). Independent review: 10 points, all fixed. Mutation check 56 of 56. Full local suite SUITE, 24 Dec 2026.",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": ""
   }
 ]

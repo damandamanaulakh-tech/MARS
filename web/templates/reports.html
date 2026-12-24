@@ -40,9 +40,9 @@
     <tbody>
       {% for f in files %}
       <tr class="border-b border-line last:border-0">
-        <td class="px-3 lg:px-6 py-4 font-semibold capitalize whitespace-nowrap">{{ f.name | replace('_', ' ') }}.csv</td>
+        <td class="px-3 lg:px-6 py-4 font-semibold capitalize whitespace-nowrap">{{ f.name | replace('_', ' ') }}{{ f.ext }}</td>
         <td class="px-3 lg:px-6 py-4 text-right tabular-nums whitespace-nowrap {% if f.rows == 0 %}text-ink-faint{% endif %}">{{ f.rows }}</td>
-        <td class="px-3 lg:px-6 py-4 text-right tabular-nums whitespace-nowrap">{{ "%.1f"|format(f.size_kb) }} KB</td>
+        <td class="px-3 lg:px-6 py-4 text-right tabular-nums whitespace-nowrap">{% if f.size_kb is none %}<span class="text-ink-faint">made when you download</span>{% else %}{{ "%.1f"|format(f.size_kb) }} KB{% endif %}</td>
         <td class="px-3 lg:px-6 py-4 text-right whitespace-nowrap">
           {% if f.path %}
           <a href="/reports/download/{{ f.name }}"

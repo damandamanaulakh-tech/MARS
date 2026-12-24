@@ -626,12 +626,16 @@ def _not_pre_mars(include_pre_mars: bool) -> dict:
 
 
 def list_trades(limit: int = 0, include_pre_mars: bool = False,
-                with_ids: bool = False) -> list:
+                with_ids: bool = False, strict: bool = False) -> list:
     """Archived closed trades, OLDEST first (the order the CSV wants).
     `limit` > 0 keeps the newest N. [] when Mongo is down. Trades archived
     as pre-MARS (before 2026-09-15) are left out unless asked for.
-    `with_ids` keeps each row's `_id` (the price audit corrects by it)."""
+    `with_ids` keeps each row's `_id` (the price audit corrects by it).
+    `strict` (row S55): a read that could not be made raises, so a caller that
+    must not take 'not read' for 'none there' can tell the two apart."""
     if not _CONNECTED or _DB is None:
+        if strict and mongo_expected():
+            raise RuntimeError("database not connected")
         return []
     try:
         cur = _DB.trades.find(_not_pre_mars(include_pre_mars),
@@ -641,6 +645,8 @@ def list_trades(limit: int = 0, include_pre_mars: bool = False,
         return list(reversed(list(cur)))
     except Exception as e:
         log.warning("Mongo list_trades failed: %s", e)
+        if strict:
+            raise
         return []
 
 
@@ -2029,6 +2035,20 @@ def archive_trade_evidence(evidence: dict) -> bool:
     except Exception as exc:
         log.warning("Trade evidence archive failed: %s", type(exc).__name__)
         return False
+
+
+def read_trade_records(exit_ids) -> dict:
+    """Row S55: the stored records of closed trades by the id of their sale, in one read, without
+    the two heavy copies (the price bars of the buy, the settings manifest of the sale). STRICT:
+    it raises when the database cannot answer; a missing id is simply absent from the answer."""
+    ids = [i for i in dict.fromkeys(exit_ids or ()) if i]
+    if not ids:
+        return {}
+    if not _CONNECTED or _DB is None:
+        raise RuntimeError("database not connected")
+    with bounded("trade records for the download"):
+        rows = _DB.trade_evidence.find({"_id": {"$in": ids}}, {"validation": 0, "exit.validation_run": 0})
+        return {r["_id"]: {k: v for k, v in r.items() if k != "_id"} for r in rows}
 
 
 def read_trade_evidence(trade_id: str) -> list:
