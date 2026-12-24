@@ -143,8 +143,8 @@ SEQUENCE: list[tuple[str, str, str, str]] = [
      "for lenders, 2026-10-21); the other ~1,000 scan names read DATA_NEEDED "
      "until the batch fetch is approved"),
     ("08", "Point-in-time validation + source lock", "exists",
-     "snapshot.py — period end, publication date (45-day lag ASSUMED until "
-     "NSE result dates are fetched), the ADR currency trap converted at the "
+     "snapshot.py — period end, publication date (the day NSE got the results; 45 days ASSUMED only where "
+     "it is not known), the ADR currency trap converted at the "
      "period-end USDINR and labelled, consolidated/standalone DATA_NEEDED, "
      "sha256 lock hash"),
     ("09", "Business model + valuation route", "exists",

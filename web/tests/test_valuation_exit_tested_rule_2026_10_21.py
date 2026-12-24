@@ -80,6 +80,14 @@ def _reset():
     feed.clear_cache()
 
 
+@pytest.fixture(autouse=True)
+def _no_known_results_day(monkeypatch):
+    """These tests are about the sums from a given start date. Since row D21 TCS starts on
+    9 April, the day NSE got its results; a company without a known day still starts 45
+    days after the period, the date the figures below were worked out from."""
+    monkeypatch.setattr("trading.results_dates.of", lambda symbol, **kw: {})
+
+
 @pytest.fixture
 def env(monkeypatch):
     """A fake settings store, stub peers / feeds, no Mongo, no network."""

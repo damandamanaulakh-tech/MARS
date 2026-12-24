@@ -93,10 +93,11 @@ def test_the_timer_thread_refreshes_on_its_own(monkeypatch):
     monkeypatch.setattr(db, "storage_stats", lambda: calls.append(1) or {"data_mb": 1.0})
     monkeypatch.setattr(db, "list_history_meta", lambda: [])
     health_stats._reset_for_tests()
-    # the module-level thread may already run (app startup in another test);
-    # a fresh short-interval start is refused then, so drive the loop by
-    # waiting on the snapshot either way
-    health_stats.start(interval=0.05)
+    # the module's own thread may already run (a test that opened the app started
+    # it) and refreshes every 60 s: a second start is refused then, and this test
+    # waited 5 s for that one. It is set aside, so a fresh thread is timed.
+    monkeypatch.setattr(health_stats, "_THREAD", None)
+    assert health_stats.start(interval=0.05) and not health_stats.start(interval=0.05)
     deadline = time.time() + 5
     while time.time() < deadline and health_stats.snapshot()["pending"]:
         time.sleep(0.05)

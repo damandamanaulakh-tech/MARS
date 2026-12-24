@@ -14,6 +14,13 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **24 DEC 15:40 IST (read first; supersedes the 13:41 bullet below for "what is live"). MAIN = `6a568f0` = news and labels (PR #290, NEW-40:
+  D6 D23 D40 D41), LIVE 15:40 IST 24 Dec** (`/healthz build_commit`, save 15:39:42 IST, write_error None, pending 0). Queue, one PR at a time:
+  company facts -> newest ownership (NEW-44) -> S7 part 2 -> New strategy -> Shipment set 2 (parts 1 to 7 ready; part 8 waits for the owner's
+  word). **The formula web for Colab was SENT to the owner 14:47 IST 24 Dec** (scratchpad `fw/dist`: a notebook and a 15.9 MB pack, 762 formulas,
+  every family reviewed; it is not in the repo yet). The fuller closed-trades download it reads best (NEW-53, row S55, local/x1) is built and
+  reviewed twice; its place in the line is the owner's choice. A row's two full suites can be run early on the open PR's head: after a squash
+  merge main's tree is that head's tree, so only the deploy record is new.
 - **24 DEC 13:41 IST (read first; supersedes the 07:30 bullet below for "what is live"). MAIN = `25615e5` = S54 (PR #289, NEW-48: one failed
   database read at a restart never repeats an old order; nothing is bought before the settings are read), LIVE 13:41 IST 24 Dec** (`/healthz
   build_commit`, save 13:40:49 IST, write_error None, pending 0, `db.settings_read` true). Queue, one PR at a time: news and labels -> company facts ->

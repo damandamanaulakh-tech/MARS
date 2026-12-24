@@ -177,18 +177,23 @@ def test_market_headlines_must_be_about_the_question(monkeypatch):
 
 
 # ------------------------------------------------------------------ the option pool
+TAGS = {"shares": "NumberOfFullyPaidUpEquityShares", "options": "NumberOfSharesOutstandingESOPGranted",
+        "waiting": "NumberOfSharesUnderlyingOutstandingConvertibleSecuritiesWarrantsAndESOP"}
+
+
 def _xml(**facts):
-    return "<x>" + "".join(f'<in-bse-shp:{sf.FACTS[k]} contextRef="{c}" unitRef="shares" decimals="0">{v}</in-bse-shp:{sf.FACTS[k]}>'
+    return "<x>" + "".join(f'<in-bse-shp:{TAGS[k]} contextRef="{c}" unitRef="shares" decimals="0">{v}</in-bse-shp:{TAGS[k]}>'
                            for k, vals in facts.items() for c, v in vals) + "</x>"
 
 
 def test_the_option_pool_of_the_whole_company():
     whole, group = "ShareholdingPattern_ContextI", "PublicShareholding_ContextI"
-    got = sf.parse(_xml(shares=[(group, 10), (whole, 4048841348)], options=[(whole, 13596123)], waiting=[(whole, 23031353)]))
+    pool = lambda xml: {k: v for k, v in sf.read(xml).items() if k in ("shares", "options", "waiting", "pct")}      # noqa: E731
+    got = pool(_xml(shares=[(group, 10), (whole, 4048841348)], options=[(whole, 13596123)], waiting=[(whole, 23031353)]))
     assert got == {"shares": 4048841348.0, "options": 13596123.0, "waiting": 23031353.0, "pct": 0.57}
-    assert sf.parse(_xml(shares=[(whole, 1000)], options=[(whole, 50)]))["pct"] == 5.0
-    assert sf.parse(_xml(shares=[(whole, 1000)])) == {"shares": 1000.0, "options": 0.0, "waiting": 0.0, "pct": 0.0}
-    assert sf.parse(_xml(shares=[(group, 10)])) is None and sf.parse("<html/>") is None
+    assert pool(_xml(shares=[(whole, 1000)], options=[(whole, 50)]))["pct"] == 5.0
+    assert pool(_xml(shares=[(whole, 1000)])) == {"shares": 1000.0, "options": 0.0, "waiting": 0.0, "pct": 0.0}
+    assert sf.read(_xml(shares=[(group, 10)])) is None and sf.read("<html/>") is None
 
 
 def test_the_newest_filing_from_nses_own_archive(monkeypatch):

@@ -597,8 +597,8 @@ def build_tree(rec: Optional[dict] = None, seq_rows: Optional[list] = None,
     for k, name, formula, val in (
             ("period_end", "Locked FY", "latest audited FY in the statements zip (+ monthly refresh)",
              snap.get("period_end")),
-            ("publication", "Publication date", "period end + the ASSUMED lag unless an NSE result "
-                                                "date is given (point-in-time)",
+            ("publication", "Publication date", "the day NSE first got the results; without one, "
+                                                "period end + the ASSUMED lag",
              (str(snap.get("publication_date") or "") + (" (assumed)" if snap.get("publication_assumed")
                                                          else "")) if snap.get("publication_date") else ""),
             ("source", "Source", "the committed statements zip / fundamentals file", snap.get("source")),

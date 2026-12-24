@@ -60,3 +60,12 @@ and the page totals move with it. The download's `price_source` column holds the
   read as the order, "85,00,00,000/-" not read, a range with one rupee sign, dollars in crore, a scheme's or a tax amount read as the order, news
   triggers lost with a failed re-reading, the pre-open price dated yesterday. The 33 real orders of the week read the same after it.
 - Mutation check: 123 of 123 guards caught. Full local suite: 6,141 passed, none failed.
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#290 squash-merged 15:38 IST 24 Dec 2026 under the owner's order of 23 Dec ("ship news and labels after more data
+once all 12 checks pass") and of 24 Dec ("Keep shipping the earlier approved"). All 12 CI checks passed on f407589 at 15:28 IST; full local
+suite 6,141 passed, in three parts and in GitHub's own order. Merged after the close: the 15:30 exit check and the 15:35 end-of-day marks had
+saved (15:37:46 IST), no job running, the afternoon rotation complete, write_error None, pending exports 0. Main = `6a568f09d91422470df4de7d271162a957bd4f16`.
+Live 15:40 IST: `/healthz` `build_commit` = `6a568f09d91422470df4de7d271162a957bd4f16`, book save confirmed 15:39:42 IST by the new process,
+write_error None, pending exports 0.

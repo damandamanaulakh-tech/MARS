@@ -1723,6 +1723,9 @@ def _bootstrap() -> None:
         from trading import data_refresh as _dr
         _dr.set_index_reader(db.load_index_rows)
         _dr.set_fundamentals_reader(db.load_fundamentals_rows)
+        from trading import company_facts as _cf
+        from .company_facts_job import read as _facts_read
+        _cf.set_reader(_facts_read)
         _dr.set_pwoi_reader(db.load_pwoi_rows)
     except Exception:
         log.exception("data_refresh reader attach failed")

@@ -38,8 +38,9 @@ class Collection:
     def bulk_write(self, ops, ordered=True):
         self.bulk_calls += 1
         self.ops += len(ops)
-        for op in ops:
-            self.stored[op._filter['_id']] = op._doc
+        for op in ops:                      # one pipeline step since row D17: the values are literals
+            step = op._doc[0]['$set']
+            self.stored[op._filter['_id']] = {'_id': op._filter['_id'], **{k: v['$literal'] for k, v in step.items() if '$literal' in v}}
         return SimpleNamespace(acknowledged=True, upserted_count=len(ops), matched_count=0)
 
 

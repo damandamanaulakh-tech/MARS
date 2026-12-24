@@ -23,7 +23,7 @@ move; δ measured: Nasdaq 0.332, S&P 0.286), and COUNTED 0 — the owner chose
 split legs, not "+ global".
 
 SELECTION DATE = the time of action: the date the valuation is made. Default
-the results publication date (period end + 45 days, snapshot ASSUMED); a
+the day NSE first got the results (else period end + 45 days, ASSUMED); a
 date typed in the inputs table wins, then the §11 target's date (typed
 there or pushed from §12). The own target's P/E bridge reads the market only
 up to this date (bridge_end), so the market since then is counted once, here.
@@ -68,7 +68,7 @@ ASSUMED: Dict[str, dict] = {
     "min_index_sessions": {"value": 252,
                            "source": "owner answer 2026-10-21 (Nifty Cement: β DATA_NEEDED "
                                      "until 252 sessions) — applied to every sector index"},
-    "selection_default": {"value": "results publication date (period end + 45 days)",
+    "selection_default": {"value": "the day NSE first got the results (else period end + 45 days)",
                           "source": "owner 2026-10-21 ('the time of action'); snapshot "
                                     "ASSUMED publication_lag_days 45; a typed date wins, "
                                     "then the §11 target's date"},

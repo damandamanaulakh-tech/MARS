@@ -255,7 +255,13 @@ def usdinr_at(date_iso: str) -> Optional[Tuple[float, str]]:
     """(rate, fx_date) = the USDINR close on or before `date_iso`, or None
     when the file has no close that early (or is missing)."""
     dates, vals = _load_usdinr()
-    i = bisect_right(dates, str(date_iso)[:10])
+    day = str(date_iso)[:10]
+    if dates and day > dates[-1]:                            # row D33: after the file's last day, the RBI rates the app stores
+        from trading import macro_feeds
+        later = [(str(d)[:10], v) for d, v in macro_feeds.series_points("rbi_usdinr") if dates[-1] < str(d)[:10] <= day]
+        if later:
+            return float(later[-1][1]), later[-1][0]
+    i = bisect_right(dates, day)
     if i == 0:
         return None
     return float(vals[i - 1]), dates[i - 1]

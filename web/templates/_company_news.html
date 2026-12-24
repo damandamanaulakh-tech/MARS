@@ -19,6 +19,15 @@
   {% if f.more %}<p class="mt-1">and {{ f.more }} older since {{ f.since }}.</p>{% endif %}
   {% endif %}
 </div>
+{% set told = not o.error and o.public_pct is defined and o.public_pct is not none %}
+{% if told or o.pledge or o.results %}
+<div class="px-4 lg:px-6 py-3 border-t border-line text-xs text-ink-soft" data-owners>
+  {% macro who(name, pct, d) %}{% if pct is not none and pct is defined %}<span class="whitespace-nowrap">{{ name }} <b>{{ pct | round(1) }}%</b>{% if d %} ({{ '%+.1f' % d }}){% endif %}</span>{% else %}{{ name }} not told{% endif %}{% endmacro %}
+  <span class="font-semibold text-ink">Who owns it</span>{% if told %} (quarter to {{ o.day }}): {{ who('promoters', o.promoter_pct, none) }} · {{ who('foreign investors', o.fii_pct, o.change.fii) }} · {{ who('Indian institutions', o.dii_pct, o.change.dii) }}, of which {{ who('funds', o.mf_pct, o.change.mf) }}.{% else %}: could not be read just now.{% endif %}
+  {% if o.pledge %}Promoters have pledged <b data-pledged="{{ o.pledge[2] }}">{{ o.pledge[2] }}%</b> of their shares ({{ o.pledge[0] }}).{% elif o.pledged_pct %}Promoters have pledged <b data-pledged="{{ o.pledged_pct }}">{{ o.pledged_pct }}%</b> of their shares.{% endif %}
+  {% if o.results %}<span data-results-day>Board meets about results on <b>{{ o.results }}</b>.</span>{% endif %}
+</div>
+{% endif %}
 <div class="px-4 lg:px-6 py-3 border-t border-line text-xs text-ink-soft" data-option-pool>
   <span class="font-semibold text-ink">Options and convertibles not yet turned into shares:</span>
   {% if o.error %}could not be read from the company's shareholding filing.
@@ -35,5 +44,11 @@
   {% endfor %}
   {% endif %}
 </div>
+{% if news.figures %}{% set g = news.figures %}
+<div class="px-4 lg:px-6 py-3 border-t border-line text-xs text-ink-soft" data-figures-origin>
+  <span class="font-semibold text-ink">Its yearly and quarterly figures</span> run to {{ g.to }}{% if g.source %}, from {{ g.source }}{% endif %}{% if g.currency %}, in {{ g.currency | join(' and ') }}{% else %}, currency not told{% endif %}{% if g.read %}, read {{ g.read }}{% endif %}.
+  {% for c in g.changed %}<div data-figure-changed>{{ 'Year' if c.yearly else 'Quarter' }} to {{ c.as_of }}: {{ c.what }} is now {{ '{:,.4g}'.format(c.now) if c.now | abs < 1000 else '{:,.0f}'.format(c.now) }}, was {{ '{:,.4g}'.format(c.was) if c.was | abs < 1000 else '{:,.0f}'.format(c.was) }}{% if c.seen %} until {{ c.seen }}{% endif %}.</div>{% endfor %}
+</div>
+{% endif %}
 <p class="px-4 lg:px-6 py-2 border-t border-line text-[11px] text-ink-faint">Asked at {{ h.asked }}, kept 30 minutes. A label only: nothing is bought, sold or scored on it.</p>
 {% endif %}

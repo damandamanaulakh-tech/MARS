@@ -1459,7 +1459,8 @@ def evaluate(ticker: str, *, price: Optional[float], price_date: str = "",
              price_of: Optional[Callable[[str], Optional[float]]] = None,
              e101_it_rupee: bool = False,
              left_out: Optional[Callable[[str, Any], str]] = None,
-             typed_change: Optional[dict] = None) -> dict:
+             typed_change: Optional[dict] = None,
+             result_dates: Optional[dict] = None) -> dict:
     """Stages 07-18 for one name. Every outside input is injected.
 
     `overrides` = the Den's assumption draft ({key: value} over
@@ -1500,7 +1501,7 @@ def evaluate(ticker: str, *, price: Optional[float], price_date: str = "",
     notes: List[str] = []
     ov = ASM.split(overrides)
 
-    snap = S.snapshot(sym, price=price, asof=asof,
+    snap = S.snapshot(sym, price=price, asof=asof, result_dates=result_dates,
                       publication_lag_days=ov["snapshot"].get("publication_lag_days"),
                       usd_signature_pe=ov["snapshot"].get("usd_signature_pe"))
     rt = R.route_for(t, sm, company_name)

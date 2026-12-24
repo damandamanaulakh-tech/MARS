@@ -120,6 +120,11 @@ def dead_store(monkeypatch):
     monkeypatch.setattr(db, "history_tails", tails)
     monkeypatch.setattr(db, "load_history_doc", slow("load_history_doc", None))
     monkeypatch.setattr(dr, "_index_reader", slow("index_rows", list))
+    monkeypatch.setattr(db, "load_company_facts", slow("load_company_facts", dict))      # row D21
+    monkeypatch.setattr(db, "load_nse_days", slow("load_nse_days", list))
+    from trading import company_facts
+    from web.company_facts_job import _LISTS, read
+    _LISTS.clear(); monkeypatch.setattr(company_facts, "_kept", {}); monkeypatch.setattr(company_facts, "_reader", read)
     rv.load_fundamentals("TCS")                 # the one-per-process overlay read, done
     monkeypatch.setattr(P, "statement_symbols", lambda: ["TCS", "INFY"])
     monkeypatch.setattr(cv, "_PEER_CACHE", {"day": None, "by_method": {}, "base": None,
