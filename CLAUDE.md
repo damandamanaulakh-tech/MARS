@@ -14,6 +14,13 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **24 DEC 13:41 IST (read first; supersedes the 07:30 bullet below for "what is live"). MAIN = `25615e5` = S54 (PR #289, NEW-48: one failed
+  database read at a restart never repeats an old order; nothing is bought before the settings are read), LIVE 13:41 IST 24 Dec** (`/healthz
+  build_commit`, save 13:40:49 IST, write_error None, pending 0, `db.settings_read` true). Queue, one PR at a time: news and labels -> company facts ->
+  newest ownership (NEW-44) -> S7 part 2 -> New strategy -> Shipment set 2 (parts 1 to 7 ready; part 8 waits for the owner's word). **Owner, 24 Dec
+  ~08:50: a "formula web" for Colab: every MARS formula read for each closed trade (scratchpad `fw/`, 762 formulas; a fuller closed-trades
+  download for it is built as NEW-53 on local/x1, its place in the line is the owner's choice).** GitHub runs every test in ONE process: run
+  `ci_order.sh` before every push (a test that leaves a refused save behind failed PR #289's first run).
 - **24 DEC 07:30 IST (read first; supersedes the 05:51 bullet below for "what is live"). MAIN = `a5b88c8` = more data (PR #288: D25 D26 D35 D38 D39),
   LIVE 07:30 IST 24 Dec** (`/healthz build_commit`, save 07:29:39 IST, write_error None, pending 0). **Owner, 24 Dec ~07:00: "ship S54 after more data once
   all 12 checks pass".** Queue, one PR at a time: S54 = NEW-48 (start-up fix) -> news and labels -> company facts -> newest ownership (NEW-44) -> S7 part 2

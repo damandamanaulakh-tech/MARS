@@ -43,7 +43,7 @@ def test_fund_summary_counts_ocean_once_with_the_same_deployable_base(tmp_path, 
     p.cash = cfg.starting_capital - 20_000.0
     prices = {"MOM.NS": 110.0, "OCN.NS": 90.0}
 
-    summary = mp.fund_summary(p, cfg, prices, live_count=2)
+    summary = mp.fund_summary(p, cfg, prices, kinds=["live"] * 2)
     rows = {row["category"]: row for row in summary["rows"]}
     assert len(summary["rows"]) == len(rows) == 6
     assert set(rows) == set(SHARES)
@@ -69,7 +69,7 @@ def test_fund_summary_shows_a_freed_segment_as_no_bar_not_as_zero(tmp_path):
     p = Portfolio.fresh(cfg)
     p.positions = {"MOM.NS": _position("MOM.NS", mode=cb.MOMENTUM)}
     p.cash = cfg.starting_capital - 10_000.0
-    summary = mp.fund_summary(p, cfg, {"MOM.NS": 110.0}, live_count=1)
+    summary = mp.fund_summary(p, cfg, {"MOM.NS": 110.0}, kinds=["live"] * 1)
     rows = {row["category"]: row for row in summary["rows"]}
     for seg in (cb.MOMENTUM, "short", "swing", "positional"):
         r = rows[seg]
@@ -89,7 +89,7 @@ def test_disabling_shares_does_not_restore_a_separate_ocean_bucket(tmp_path):
     cfg = Config(state_dir=str(tmp_path), category_budgets_enabled=False)
     p = Portfolio.fresh(cfg)
     p.positions = {"OCN.NS": _position("OCN.NS", mode=cb.MOMENTUM, tags=["ocean"])}
-    summary = mp.fund_summary(p, cfg, {"OCN.NS": 90.0}, live_count=1)
+    summary = mp.fund_summary(p, cfg, {"OCN.NS": 90.0}, kinds=["live"] * 1)
     ocean = [row for row in summary["rows"] if row["category"] == cb.OCEAN]
     assert len(ocean) == 1
     assert ocean[0]["limit"] is None

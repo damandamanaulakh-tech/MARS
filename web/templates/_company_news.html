@@ -1,0 +1,39 @@
+{# Rows D6, D41: one stock's news and filings, asked for when the card opens. Display only. #}
+{% if news is none %}
+<p class="px-4 lg:px-6 py-3 text-xs text-ink-soft" data-news-unknown>{{ ticker }} is not on the exchange's list, so no news was asked for.</p>
+{% else %}
+{% set f = news.filings %}{% set h = news.headlines %}{% set o = news.options %}
+<div class="px-4 lg:px-6 py-3 text-xs text-ink-soft" data-news-filings>
+  <h3 class="font-semibold text-ink mb-1">Told to the exchange</h3>
+  {% if f.error %}<p data-news-filings-failed>NSE did not answer at {{ f.asked }}. This is not "no filings". Reload in two minutes to ask again.{% if f['rows'] %} What the app read itself at {{ f.stored_at }}:{% endif %}</p>{% endif %}
+  {% if not f['rows'] %}{% if not f.error %}<p>Nothing since {{ f.since }}.</p>{% endif %}
+  {% else %}
+  {% for r in f['rows'] %}
+  <div class="py-1.5 border-b border-line/60 last:border-0">
+    <span class="whitespace-nowrap font-mono text-[10px]">{{ r.at }}</span> <span class="font-semibold text-ink">{{ r.kind }}</span>{% if r.url %} · <a href="{{ r.url }}" target="_blank" rel="noopener noreferrer" class="underline">document</a>{% endif %}
+    {% if r.crore %}<div class="text-ink" data-order-crore="{{ r.crore }}">Order: <b>₹{{ r.crore | inr(2) }} crore</b>{% if r.share is not none and r.share is defined %} = <b data-order-share="{{ r.share }}">{{ r.share }}% of last year's sales</b> (year to {{ r.year }}){% else %} · {{ r.year or "last year's sales are not stored" }}{% endif %}. Read by the app from NSE's summary; check the document.</div>
+    {% elif r.kind == order_kind %}<div data-order-unknown>The app could not read one value for this order; see the text and the document.</div>{% endif %}
+    <div>{{ r.text }}{% if r.summary %} <span class="text-ink-faint">(NSE's summary)</span>{% endif %}</div>
+  </div>
+  {% endfor %}
+  {% if f.more %}<p class="mt-1">and {{ f.more }} older since {{ f.since }}.</p>{% endif %}
+  {% endif %}
+</div>
+<div class="px-4 lg:px-6 py-3 border-t border-line text-xs text-ink-soft" data-option-pool>
+  <span class="font-semibold text-ink">Options and convertibles not yet turned into shares:</span>
+  {% if o.error %}could not be read from the company's shareholding filing.
+  {% elif o.waiting %}{{ (o.waiting / 1e7) | round(2) }} crore, <b data-option-pct="{{ o.pct }}">{{ o.pct }}%</b> of the shares{% if o.options and o.options < o.waiting %} ({{ (o.options / 1e7) | round(2) }} crore are employee options){% endif %}, on {{ o.day }}. No fair value on the Den counts them yet.
+  {% else %}none reported on {{ o.day }}. A plan run through a trust is not reported here.{% endif %}
+</div>
+<div class="px-4 lg:px-6 py-3 border-t border-line text-xs text-ink-soft" data-news-headlines>
+  <h3 class="font-semibold text-ink mb-1">In the news, last {{ h.days or 7 }} days</h3>
+  {% if h.error %}<p data-news-headlines-failed>Google News did not answer at {{ h.asked }}. This is not "no news". Reload in two minutes to ask again.</p>
+  {% elif not h['rows'] %}<p>No headline names this company.</p>
+  {% else %}
+  {% for r in h['rows'] %}
+  <div class="py-1"><span class="font-mono text-[10px]">{{ r.day }}</span> {% if r.url %}<a href="{{ r.url }}" target="_blank" rel="noopener noreferrer" class="text-ink hover:underline">{{ r.title }}</a>{% else %}<span class="text-ink">{{ r.title }}</span>{% endif %}{% for t in r.tags %} <span class="px-1 border text-[10px] whitespace-nowrap {% if r.side == 'RISK' %}border-rose-200 bg-rose-50 text-rose-800{% else %}border-emerald-200 bg-emerald-50 text-emerald-800{% endif %}">{{ t | replace('_', ' ') }}</span>{% endfor %}</div>
+  {% endfor %}
+  {% endif %}
+</div>
+<p class="px-4 lg:px-6 py-2 border-t border-line text-[11px] text-ink-faint">Asked at {{ h.asked }}, kept 30 minutes. A label only: nothing is bought, sold or scored on it.</p>
+{% endif %}

@@ -104,4 +104,4 @@ def unknown_feeds(positions, news_rows: dict) -> list[str]:
     if not positions or not news_rows:
         return []
     return sorted(t for t in positions
-                  if (news_rows.get(t) or {}).get("fetch_failed"))
+                  if (news_rows.get(t) or {}).get("fetch_failed") or (news_rows.get(t) or {}).get("reread_failed"))

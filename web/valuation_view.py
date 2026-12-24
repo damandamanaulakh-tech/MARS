@@ -857,7 +857,7 @@ def empty_section(flag: Optional[str] = None, error: str = "") -> dict:
             for n, l, k in ASSUMPTION_FIELDS],
         "assumed": dict(vc.ASSUMED),
         "bond_last": None, "bond_src": "", "sentiment": None,
-        "sensitivity_per_pp": None, "rate_now_used": None,
+        "sensitivity_per_pp": None, "rate_now_used": None, "premium": None, "world": None,
         "sector_index_map": dict(vc.SECTOR_INDEX_FOR),
         "overrides": dict(vc.TICKER_INDEX_OVERRIDE),
         "today": date.today().isoformat(),
@@ -895,8 +895,23 @@ def section(cfg, p, flag: Optional[str] = None, error: str = "") -> dict:
         "sentiment": sent_sample,
         "sensitivity_per_pp": sens.get("per_pp_pct"),
         "rate_now_used": r_now,
+        "premium": vc.premium_range(sent.get("vix"), a["erp"], r_now, a["growth"]),
+        "world": world_headlines(),
     })
     return out
+
+
+def world_headlines() -> Optional[dict]:
+    """Row D40: the stored market-wide headlines, each with its Indian day; None when none are stored."""
+    from . import clock, news_jobs
+    doc = news_jobs.latest(news_jobs.WORLD)
+    if not doc:
+        return None
+    from trading.world_news import TOPICS
+    stored = doc.get("rows") or {}
+    return {"at": clock.to_ist(doc.get("at"), "%d %b %H:%M"), "failed": doc.get("failed") or [],
+            "topics": [(name, [{**r, "day": clock.gmt_day(r.get("published"))} for r in stored.get(name) or []])
+                       for name in dict.fromkeys([*(t[0] for t in TOPICS), *stored])]}
 
 
 def sector_days_for(asof_iso: str) -> int:

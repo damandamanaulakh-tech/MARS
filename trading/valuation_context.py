@@ -342,6 +342,30 @@ def rates_leg(target: Optional[float], rate_then_pct: Optional[float],
             "per_pp_pct": float(per_pp)}
 
 
+PREMIUM_SESSIONS, PREMIUM_MIN = 2520, 750          # ten years of VIX; three at the least
+
+
+def premium_range(vix: Optional[pd.Series], base_pct: float, rate_now_pct: Optional[float], growth_pct: float) -> Optional[dict]:
+    """Row D40: the risk premium as market stress would put it, beside the fixed one in use.
+
+    India VIX today against its ten-year middle: one end moves the premium by the
+    square root of that ratio, the other by all of it. ASSUMED, not measured; it
+    reaches no target. None without enough VIX history."""
+    s = vix.dropna() if vix is not None else None
+    s = s[s > 0] if s is not None else None
+    if s is None or len(s) < PREMIUM_MIN:
+        return None
+    s = s.iloc[-PREMIUM_SESSIONS:]
+    middle, now = float(s.median()), float(s.iloc[-1])
+    ends = sorted(float(base_pct) * (now / middle) ** k for k in (0.5, 1.0))
+    out = {"vix": now, "day": str(s.index[-1])[:10], "middle": middle, "low": ends[0], "high": ends[1], "base": float(base_pct), "at_low": None, "at_high": None}
+    for key, premium in (("at_low", ends[0]), ("at_high", ends[1])):
+        leg = rates_leg(100.0, rate_now_pct, rate_now_pct, base_pct, growth_pct, premium - float(base_pct))
+        if leg.get("multiplier"):
+            out[key] = (leg["multiplier"] - 1.0) * 100.0
+    return out
+
+
 def sentiment_margin(vix: Optional[pd.Series] = None,
                      breadth_pct: Optional[float] = None,
                      breadth_low_pct: float = 40.0,

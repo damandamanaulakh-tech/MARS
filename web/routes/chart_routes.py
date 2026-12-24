@@ -25,6 +25,38 @@ router = APIRouter()
 CARD_BARS = 420
 
 
+def _listed(ticker: str) -> tuple:
+    """(TICKER.NS, whether it is held or on the exchange's list)."""
+    from trading.universes import load_full_universe
+    ticker = ticker.upper().strip()
+    ticker = ticker if ticker.endswith((".NS", ".BO")) else ticker + ".NS"
+    return ticker, ticker in state.portfolio().positions or ticker in set(load_full_universe())
+
+
+@router.get("/chart/{ticker}/revalue", response_class=HTMLResponse)
+def chart_revalue(request: Request, ticker: str):
+    """Row D41: fair value with a typed change in sales or margin. Owner only; nothing is stored."""
+    if not auth.current_user(request):
+        return RedirectResponse("/login", status_code=303)
+    from .. import revalue
+    ticker, known = _listed(ticker)
+    change, wrong = revalue.parse(request.query_params)
+    got = {"why": wrong} if wrong else revalue.run(ticker, change) if known else {"why": f"{ticker} is not on the exchange's list."}
+    return templates.TemplateResponse(request, "_revalue.html", {"ticker": ticker, "got": got})
+
+
+@router.get("/chart/{ticker}/news", response_class=HTMLResponse)
+def chart_news(request: Request, ticker: str):
+    """Row D6: headlines and exchange filings of any listed stock, asked for when the card opens."""
+    if not auth.current_user(request):
+        return RedirectResponse("/login", status_code=303)
+    from trading import company_filings
+    from .. import company_news
+    ticker, known = _listed(ticker)
+    news = company_news.for_card(ticker) if known else None
+    return templates.TemplateResponse(request, "_company_news.html", {"ticker": ticker, "news": news, "order_kind": company_filings.ORDER})
+
+
 @router.get("/chart/{ticker}", response_class=HTMLResponse)
 def chart_page(request: Request, ticker: str):
     if not auth.current_user(request):

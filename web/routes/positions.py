@@ -10,7 +10,7 @@ from datetime import datetime
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from .. import auth, market_gate, nse_files, sector_labels, state
+from .. import auth, market_gate, nse_files, price_labels, sector_labels, state
 from ..templating import templates
 from trading import decision_evidence as de, quote_evidence as qe
 from trading.paper import PaperPosition
@@ -266,14 +266,7 @@ def positions_view(
     # row S20 (review of 15 Dec, round 2): a holding whose split/bonus is still
     # open is shown at its last price on its own basis, not at a price that
     # already shows the action (a false loss, a false 'stop met')
-    from trading import corporate_actions as _ca
-    from trading.portfolio_marks import book_prices as _book_prices
-    _today = _ca._ist_date(datetime.utcnow()).isoformat()
-    try:        # row S23 (review): a split/bonus due today and not applied yet
-        _due = state.engine()._ca_due_not_applied(list(prices or {}), _today)
-    except Exception:                                   # noqa: BLE001
-        _due = set()
-    prices = _book_prices(p, prices, _today, due=_due)
+    prices = price_labels.own_basis(p, prices)
 
     # F4: latest journaled current_score per ticker (from HOLD entries) so we
     # can flag positions decaying toward the score-decay exit floor — each
@@ -338,7 +331,8 @@ def positions_view(
         available = bool(_live_px and _live_px > 0)
         quote_ev = qe.observation(prices, pos.ticker)
         ltp_is_live = qe.executable(prices, pos.ticker, live_only=True)
-        ltp = _live_px if available else pos.entry_price
+        label = price_labels.of(pos, prices)
+        ltp = label["price"]
         invested = pos.qty * pos.entry_price
         value = pos.qty * ltp
         pnl = value - invested
@@ -376,6 +370,7 @@ def positions_view(
             "ltp": ltp,
             "ltp_live": ltp_is_live,
             "ltp_available": available,
+            "price_label": label,
             "quote_evidence": quote_ev,
             "trade_id": (getattr(pos, "trade_evidence", {}) or {}).get("trade_id"),
             "value": value,

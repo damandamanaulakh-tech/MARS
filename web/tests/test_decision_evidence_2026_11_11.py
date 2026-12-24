@@ -162,7 +162,6 @@ def test_cached_quote_keeps_its_own_source_when_another_fetch_changes_global(boo
     second, live = state.marks(['AAA.NS'])
     assert second == first and live
     assert second.evidence['AAA.NS']['source'] == 'upstox'
-    assert state.marks_sources(['AAA.NS']) == {'AAA.NS':'upstox'}
 
 
 def test_delayed_quote_is_displayable_but_not_labelled_live(book, monkeypatch):

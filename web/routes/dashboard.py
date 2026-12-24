@@ -129,27 +129,17 @@ def dashboard(request: Request):
     # row S20 (review of 15 Dec, round 2): a holding whose split/bonus is still
     # open is valued at its last price on its own basis, never at a price that
     # already shows the action (that read as a false loss)
-    from zoneinfo import ZoneInfo
-    from trading.portfolio_marks import book_prices as _book_prices, valuation_price as _vp
-    _today = datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()
-    try:        # row S23 (review): a split/bonus due today and not applied yet
-        _due = state.engine()._ca_due_not_applied(list(live_prices or {}), _today)
-    except Exception:                                   # noqa: BLE001
-        _due = set()
-    shown = _book_prices(p, live_prices, _today, due=_due)
-    held_out = {t for t in tickers if t in live_prices and t not in shown}
+    from .. import price_labels
+    shown = price_labels.own_basis(p, live_prices)
     live_prices = shown
-    prices = {pos.ticker: (_vp(pos) if pos.ticker in held_out
-                           else live_prices.get(pos.ticker, pos.entry_price))
-              for pos in p.positions.values()}
-    # How many held names actually carry a LIVE mark: the fund block labels
-    # itself "entry marks" when none do, and says "N of M" when some do —
-    # a partial fetch must never wear the word live over an entry price.
-    live_count = sum(1 for t in tickers if t in live_prices)
+    # Row D23: a quote, else the last price the book kept, else the entry price,
+    # the order the engine values the book in; the fund block says which.
+    labels = {pos.ticker: price_labels.of(pos, live_prices) for pos in p.positions.values()}
+    prices = {t: x["price"] for t, x in labels.items()}
     deployed = p.deployed_value(prices)
 
     # ---- Fund summary (owner item 30b): per segment + total ----
-    fund = _panel(mp.fund_summary, p, cfg, prices, live_count)
+    fund = _panel(mp.fund_summary, p, cfg, prices, [x["kind"] for x in labels.values()])
 
     # ---- Today's Picks + Watchlist (top-scored picks NOT held) ----
     held = set(p.positions.keys())

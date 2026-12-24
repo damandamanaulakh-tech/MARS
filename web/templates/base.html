@@ -64,11 +64,13 @@
           {#- Owner order 2026-12-01: the market state, small, on every page
               (Nifty against its own 200-day line as the engine last read it). -#}
           {% set _ms = market_state() %}{% if _ms %}<span class="normal-case tracking-normal text-ink-faint whitespace-nowrap" data-market-state="{{ _ms }}" title="Market state: Nifty against its own 200-day line as the engine last read it — where the index is, not a forecast"><span class="hidden sm:inline">Market </span>{{ _ms }}</span>{% endif %}
-          {% if request.session.get('upstox_token') %}
-          <span class="flex items-center gap-2 normal-case tracking-normal text-emerald-700 font-medium">
-            <span class="inline-block w-2 h-2 rounded-full bg-emerald-500"></span>
-            <span class="hidden sm:inline">Upstox: {{ request.session.get('upstox_user_name', 'connected') }}</span>
+          {% set _up = upstox_login(request) %}{% if _up %}
+          <span class="flex items-center gap-2 normal-case tracking-normal font-medium {{ 'text-emerald-700' if _up.good else 'text-amber-800' }}" data-upstox-login="{{ 'good' if _up.good else 'works' if _up.works else 'expired' }}" title="{{ _up.login }}; {{ _up.price }}">
+            <span class="inline-block w-2 h-2 rounded-full {{ 'bg-emerald-500' if _up.good else 'bg-amber-500' }}"></span>
+            <span class="hidden sm:inline">Upstox: {{ _up.name }}</span>
             <span class="sm:hidden">Upstox</span>
+            {% if _up.works %}<span class="hidden xl:inline text-ink-faint font-normal">{{ _up.login }} · {{ _up.price }}</span>
+            {% else %}<a href="/upstox/login" class="underline">{{ _up.login }}</a>{% endif %}
             <form action="/upstox/disconnect" method="post" class="inline">
               <button class="text-ink-faint hover:text-ink ml-1" title="Disconnect">⎋</button>
             </form>

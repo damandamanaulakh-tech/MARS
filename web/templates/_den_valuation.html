@@ -31,6 +31,7 @@
       <div><strong>Formulas.</strong> 1:1 = target × (1 + sector move) · measured = target × (1 + β × sector move), β = slope of daily returns on the sector over the last {{ val.assumed.beta_window_days | int }} sessions (at least {{ val.assumed.beta_min_obs | int }}) · rates multiplier = (r<sub>then</sub> − g) / (r<sub>now</sub> + shift − g), r = 10-year yield + equity risk premium · buy-below = context target × (1 − discount), discount = {{ val.assumed.base_buy_discount_pct | round(1) }}% + {{ val.assumed.fear_step_pp | round(1) }} points per fear gauge ON. A target dated today has nothing to adjust yet; a missing 10-year yield is not applied (the context target is the sector leg only, and says so).</div>
       <div><strong>Sensitivity today.</strong> {% if val.sensitivity_per_pp is not none %}At a 10-year yield of {{ val.rate_now_used | round(2) }}%, ERP {{ val.assumptions.erp | round(1) }}% and growth {{ val.assumptions.growth | round(1) }}%, <strong>one extra point on the rate (or of inflation) moves every context target {{ val.sensitivity_per_pp | round(1) }}%</strong>.{% else %}DATA_NEEDED — no 10-year yield to compute the sensitivity.{% endif %}
         10-year yield: {% if val.bond_last %}{{ val.bond_src }}; newest {{ val.bond_last[0] }} at {{ val.bond_last[1] | round(3) }}%. Type today's yield below to replace it{% else %}DATA_NEEDED, no reading{% endif %}.</div>
+      {% if val.premium %}<div data-premium-range><strong>Risk premium and market stress.</strong> The app uses a fixed {{ val.premium.base | round(1) }}%. By India VIX ({{ val.premium.vix | round(1) }} on {{ val.premium.day }}, ten-year middle {{ val.premium.middle | round(1) }}) it would be {{ val.premium.low | round(1) }}% to {{ val.premium.high | round(1) }}%{% if val.premium.at_low is not none and val.premium.at_high is not none %}, and context targets {{ '%+.0f' % [val.premium.at_low, val.premium.at_high]|min }}% to {{ '%+.0f' % [val.premium.at_low, val.premium.at_high]|max }}% from where they are{% endif %}. ASSUMED, a reading only: no target uses it.</div>{% endif %}
       <div><strong>Sector indices.</strong> Indian only, as you chose: {% for s, i in val.sector_index_map.items() %}{{ s }} → Nifty {{ i }}{% if not loop.last %} · {% endif %}{% endfor %}; realty names → Nifty Realty. Any other sector reads Nifty 50 and says so. Global sector indices: DATA_NEEDED, no free feed reaches the box.</div>
       <div class="text-amber-800"><strong>ASSUMED, not measured:</strong> ERP, growth, the {{ val.assumed.base_buy_discount_pct | round(0) | int }}% base discount and its {{ val.assumed.fear_step_pp }}-point steps, the ±{{ val.assumed.rerun_residual_pct | round(0) | int }}% re-run band. The sentiment gauges widened the margin only — the 09-09 and 09-29 studies measured none of them as a predictor of the next move.</div>
     </div>
@@ -180,6 +181,20 @@
     </div>
     {% else %}
     <div class="px-4 py-3 text-sm text-ink-faint"><!-- den_valuation_empty_marker -->No stored targets yet. Type a stock, its standalone target and the date it was valued on; the card reads the context from stored history.</div>
+    {% endif %}
+  </div>
+  <div class="bg-white border border-line mt-4" data-world-news>
+    <h3 class="px-4 py-3 border-b border-line text-sm font-semibold">World and market headlines</h3>
+    {% if val.world and val.world.topics %}
+    <div class="grid md:grid-cols-2 gap-x-6 px-4 py-3 text-xs text-ink-soft">
+      {% for name, rows in val.world.topics %}
+      <div class="mb-3" data-world-topic="{{ name }}"><div class="font-semibold text-ink mb-1">{{ name }}{% if name in val.world.failed %} <span class="font-normal text-amber-700">({{ 'not answered last time; older' if rows else 'not answered' }})</span>{% elif not rows %} <span class="font-normal text-ink-faint">(no headline)</span>{% endif %}</div>
+        {% for r in rows %}<div class="py-0.5"><span class="font-mono text-[10px]">{{ r.day }}</span> {% if r.url %}<a href="{{ r.url }}" target="_blank" rel="noopener noreferrer" class="hover:underline text-ink">{{ r.title }}</a>{% else %}{{ r.title }}{% endif %}</div>{% endfor %}</div>
+      {% endfor %}
+    </div>
+    <p class="px-4 py-2 border-t border-line text-[11px] text-ink-faint">From Google News, read {{ val.world.at }}. Headlines keep about a week and cannot be tested, so nothing is bought, sold or valued on them.</p>
+    {% else %}
+    <p class="px-4 py-3 text-xs text-ink-faint" data-world-none>No headlines stored yet; the app reads them four times a day on weekdays.</p>
     {% endif %}
   </div>
 </section>

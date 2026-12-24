@@ -1,0 +1,10 @@
+{# Row D41: the answer of the stock card's "re-value". Nothing here is stored. #}
+<div class="text-xs" data-revalue="{{ 'ok' if got.after is defined else 'no' }}">
+{% if got.after is not defined %}<span class="text-amber-800">{{ got.why }}</span>
+{% else %}
+With {% if got.change.sales_pct %}sales {{ '%+g' % got.change.sales_pct }}%{% endif %}{% if got.change.sales_pct and got.change.margin_pp %} and {% endif %}{% if got.change.margin_pp %}margin {{ '%+g' % got.change.margin_pp }} points{% endif %}, fair value is <b data-revalue-after>₹{{ got.after | inr(0) }}</b> instead of ₹{{ got.before | inr(0) }} ({{ '%+.1f' % got.change_pct }}%){% if got.price %}; the last stored price is ₹{{ got.price | inr(2) }}{% if got.price_date %} ({{ got.price_date }}){% endif %}{% endif %}.
+{% if got.low is not none and got.high is not none %}Its range: ₹{{ got.low | inr(0) }} to ₹{{ got.high | inr(0) }}.{% endif %}
+{% if got.margin_ignored %}This company is valued at its average margin of the last years, so a margin change does not move it.{% endif %}
+Only this answer: no target, stop or trade uses it.
+{% endif %}
+</div>

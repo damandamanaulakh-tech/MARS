@@ -51,3 +51,11 @@ def to_ist(value, fmt: str = "%Y-%m-%d %H:%M IST") -> str:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(IST).strftime(fmt)
+
+
+def gmt_day(text: str) -> str:
+    """"Tue, 22 Dec 2026 20:23:00" (GMT, as news feeds write it) as the Indian day, "23 Dec". "" when unreadable."""
+    try:
+        return datetime.strptime(str(text), "%a, %d %b %Y %H:%M:%S").replace(tzinfo=timezone.utc).astimezone(IST).strftime("%d %b")
+    except ValueError:
+        return ""

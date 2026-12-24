@@ -75,6 +75,18 @@ def market_state() -> str:
 templates.env.globals["market_state"] = market_state
 
 
+def upstox_login(request: Request | None) -> dict | None:
+    """Row D23: account, login, last live price. Never raises, never asks anyone."""
+    try:
+        from . import price_labels
+        return price_labels.login(request)
+    except Exception:
+        return None
+
+
+templates.env.globals["upstox_login"] = upstox_login
+
+
 def inr(value: float, digits: int = 0) -> str:
     """Indian-grouping rupee formatter. 2_500_000 -> '25,00,000'."""
     if value is None:

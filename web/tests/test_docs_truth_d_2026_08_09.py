@@ -144,6 +144,7 @@ def test_holiday_expiries_land_on_trading_days():
 
 
 def test_export_never_calls_a_delayed_close_live():
+    # row D23: the download says what the screens say (behaviour in
+    # test_price_labels_2026_12_23.py)
     src = Path("web/routes/reports_routes.py").read_text()
-    assert "delayed_close" in src
-    assert 'srcs.get(pos.ticker) == "upstox"' in src
+    assert "price_labels.of(pos, live)" in src

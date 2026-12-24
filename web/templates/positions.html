@@ -170,8 +170,8 @@
 
 {% if rows and not quotes_live %}
 <div class="bg-amber-50 border border-amber-300 text-amber-900 p-3 mb-4 text-sm">
-  ⚠ Live quotes unavailable — prices marked <strong>ENTRY</strong> below are entry prices, not the market.
-  Connect <strong>Upstox</strong> (Settings) for live prices; the token expires 03:30 IST daily.
+  ⚠ No live prices right now. Each price below says what it is; an <strong>entry price</strong> is what was paid, not the market.
+  Connect <strong>Upstox</strong> (Settings) for live prices; the login ends 03:30 IST daily.
 </div>
 {% endif %}
 {% if closed_all %}
@@ -371,7 +371,7 @@
         <td class="px-3 lg:px-4 py-4 tabular-nums text-right font-semibold whitespace-nowrap">
           ₹{{ r.ltp | inr(2) }}
           <span class="block text-[10px] {{ 'text-emerald-700' if r.ltp_live else 'text-amber-700' }}">
-            {% if r.ltp_live %}Upstox LTP{% elif r.ltp_available %}{{ r.quote_evidence.source | replace('_', ' ') }}{% else %}<span title="No usable quote — this is the ENTRY price, not the market">entry fallback</span>{% endif %}
+            <span data-price-kind="{{ r.price_label.kind }}">{{ r.price_label.text }}</span>
           </span>
           {% if r.ltp_available %}<span class="block text-[10px] text-ink-faint" title="Received {{ r.quote_evidence.received_at }}; provider time {{ r.quote_evidence.provider_at or 'unavailable' }}">{{ r.quote_evidence.interval or 'tick time unavailable' }}</span>{% endif %}
           {%- for c in r.ca_check %}

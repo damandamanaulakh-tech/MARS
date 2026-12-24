@@ -1458,7 +1458,8 @@ def evaluate(ticker: str, *, price: Optional[float], price_date: str = "",
              peer_rows: Any = None,
              price_of: Optional[Callable[[str], Optional[float]]] = None,
              e101_it_rupee: bool = False,
-             left_out: Optional[Callable[[str, Any], str]] = None) -> dict:
+             left_out: Optional[Callable[[str, Any], str]] = None,
+             typed_change: Optional[dict] = None) -> dict:
     """Stages 07-18 for one name. Every outside input is injected.
 
     `overrides` = the Den's assumption draft ({key: value} over
@@ -1562,6 +1563,9 @@ def evaluate(ticker: str, *, price: Optional[float], price_date: str = "",
     base, b_notes = _base_year(snap, price_at, ne)
     notes.extend(b_notes)
     drivers, d_notes = _drivers(base, snap, chain_family)
+    if typed_change:                                        # row D41: the stock card's "what if", never stored
+        drivers["revenue_growth_pct"] += float(typed_change.get("sales_pct") or 0.0)
+        drivers["base_ebitda_margin_pct"] = drivers.get("base_ebitda_margin_pct", 0.0) + float(typed_change.get("margin_pp") or 0.0)
     notes.extend(d_notes)
     market, macro_missing = _market(mac, snap, rt, pr.get("pe_median"), base,
                                     sheet=ov["sheet"], e101_it_rupee=bool(e101_it_rupee))

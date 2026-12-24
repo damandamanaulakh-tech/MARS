@@ -78,6 +78,9 @@ class _Book:
 
 def _render(path="/", client=None, marks=({}, False)):
     """GET a page with the book's quotes pinned (entry marks unless given)."""
+    if marks[1]:                                    # live: real-time Upstox prices, as the router hands them over
+        from trading import quote_evidence as qe
+        marks = (qe.QuoteBatch(marks[0], evidence={t: qe.make(px, "upstox") for t, px in marks[0].items()}), True)
     with patch("web.db.is_connected", return_value=False), \
          patch.object(state, "marks", return_value=marks):
         r = (client or _client()).get(path)
@@ -121,7 +124,7 @@ def test_fund_block_renders_every_segment_without_the_total_row():
     assert 'data-fund-summary-line' not in page
     assert "Fund summary ·" not in page
     # no live quote in this render -> the strip still says so, never "live"
-    assert "entry marks — connect Upstox for live P&amp;L" in page
+    assert "entry price, not the market" in page                       # row D23: the one wording
 
 
 def test_fund_arithmetic_is_the_books_own(tmp_path):
@@ -129,7 +132,7 @@ def test_fund_arithmetic_is_the_books_own(tmp_path):
     p = Portfolio.fresh(cfg)
     p.positions = _mixed_book()
     prices = {"SWNGX.NS": 1100.0, "OWNPK.NS": 1800.0, "OCNX.NS": 450.0}
-    f = mp.fund_summary(p, cfg, prices, live_count=3)
+    f = mp.fund_summary(p, cfg, prices, kinds=["live"] * 3)
     rows = {r["category"]: r for r in f["rows"]}
     # The source label does not split allocation: the blank legacy owner
     # entry remains Momentum, with its actual entry cost and marked P&L.
@@ -154,9 +157,10 @@ def test_fund_arithmetic_is_the_books_own(tmp_path):
     # every segment share is category_budget.limit — the number can_open uses
     for cat in cb.SHARE_FIELDS:
         assert rows[cat]["limit"] == cb.limit(cfg, cat, equity)
-    assert f["marks"] == "live marks" and f["live"] is True
-    assert mp.fund_summary(p, cfg, prices, 0)["marks"].startswith("entry marks")
-    assert mp.fund_summary(p, cfg, prices, 1)["marks"].startswith("1 of 3 names live")
+    assert f["marks"] == "all 3: live price" and f["live"] is True
+    assert mp.fund_summary(p, cfg, prices, ["entry"] * 3)["marks"] == "all 3: entry price, not the market"
+    some = mp.fund_summary(p, cfg, prices, ["live", "entry", "kept"])
+    assert some["marks"] == "1 live price, 1 last kept price, 1 entry price" and some["live"] is False
 
 
 def test_a_loss_renders_red_and_a_gain_green():

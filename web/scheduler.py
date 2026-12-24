@@ -238,6 +238,11 @@ def start_if_enabled() -> None:
         for _nh, _nm in ((15, 50), (18, 20)):
             _SCHED.add_job(_bars_run, "cron", day_of_week="mon-fri", hour=_nh, minute=_nm,
                            args=[f"{_nh}:{_nm}"], id=f"intraday_bars_{_nh}", max_instances=1)
+        # rows D6, D40, D41: news and filings; held stocks' news again at midday and after the close
+        from .news_jobs import run as _news_run
+        for _nh, _nm in ((8, 24), (12, 14), (17, 34), (21, 34)):
+            _SCHED.add_job(_news_run, "cron", day_of_week="mon-fri", hour=_nh, minute=_nm,
+                           args=[f"{_nh:02d}:{_nm:02d}", _nh in (12, 17)], id=f"news_{_nh}", max_instances=1)
         # row D38: NSDL's fortnightly table, some days after the 15th and the month's end
         _SCHED.add_job(_fpi_sector_refresh, "cron", day_of_week="mon-fri", hour=19, minute=55, id="fpi_sector", max_instances=1)
         _SCHED.add_job(_ca_window_evening, "cron", day_of_week="mon-fri", hour=18, minute=40,
@@ -3993,15 +3998,17 @@ def _watchlist_names(p) -> set:
     """Every name the app is actively watching, from both watch surfaces.
 
     `trigger_watch["watchlist"]` is the owner's own 112-trigger gate result;
-    `news_watch["triggered"]` is a stock a news event named. Both are display
+    `news_watch["scan_list"]` is a stock a news event of the morning pass named
+    (`triggered` in a book stored before row D6). Both are display
     surfaces, but the NAMES are work the owner accumulated and must survive a
     universe rebuild. Defensive about shape: these dicts are persisted and
     hydrated from Mongo, so a partial doc must degrade to "no watchlist"
     rather than raise inside the Friday block.
     """
     out: set = set()
+    news = getattr(p, "news_watch", None)
     for doc, key in ((getattr(p, "trigger_watch", None), "watchlist"),
-                     (getattr(p, "news_watch", None), "triggered")):
+                     (news, "scan_list" if isinstance(news, dict) and "scan_list" in news else "triggered")):
         if not isinstance(doc, dict):
             continue
         names = doc.get(key)
@@ -5955,7 +5962,7 @@ def run_trigger_layer(where: str = "manual") -> dict:
 
 
 def run_news_feed(where: str = "manual", limit: int = 60,
-                  tickers: Optional[list[str]] = None) -> dict:
+                  tickers: Optional[list[str]] = None, merge: bool = False) -> dict:
     """📰 The owner's news pass — their design, on their order.
 
     Owner 2026-08-13: "when i will fetch new universe for stocks, u will run
@@ -5974,6 +5981,11 @@ def run_news_feed(where: str = "manual", limit: int = 60,
     0107/0108/0109/0110). `tickers` lets the trigger layer hand over the exact
     list it is about to score, so the two passes can never disagree about
     which names were looked at.
+
+    `merge` (row D6): a later reading of some stocks joins the morning's; a
+    stock whose news could not be fetched keeps the reading it had. `scan_list`
+    stays the morning's: the weekly rebuild carries those names, so a later
+    reading can never put a stock among what may be bought.
 
     A crash here can no more break the scan than the trigger layer can.
     """
@@ -5994,14 +6006,24 @@ def run_news_feed(where: str = "manual", limit: int = 60,
             return {}
         readings = news_feed.run(tickers, limit=limit)
         rows = {t: r.to_dict() for t, r in readings.items()}
-        triggered = sorted(t for t, r in readings.items()
-                           if r.verdict == "TRIGGER")
-        unknown = sorted(t for t, r in readings.items() if r.fetch_failed)
+        asked, before = list(rows), p.news_watch or {}
+        if merge:
+            old = before.get("rows") or {}
+            # the reading it had stays, marked: the screens name it as not read now
+            rows = {**old, **{t: {**old[t], "reread_failed": True} if r["fetch_failed"] and t in old else r for t, r in rows.items()}}
+            if len(rows) > 60:                      # the whole list is part of the book's one document
+                per = max(1, 720 // len(rows))
+                rows = {t: {**r, "headlines": (r.get("headlines") or [])[:per]} for t, r in rows.items()}
+        triggered = sorted(t for t, r in rows.items()
+                           if r.get("verdict") == "TRIGGER")
+        unknown = sorted(t for t, r in rows.items() if r.get("fetch_failed") or r.get("reread_failed"))
         prev = set((p.news_watch or {}).get("triggered") or [])
         p.news_watch = {
-            "ts": _dt.utcnow().isoformat(),
+            # the time of the last reading: a run that reached nobody read nothing
+            "ts": _dt.utcnow().isoformat() if not merge or any(not readings[t].fetch_failed for t in asked) else before.get("ts", ""),
             "rows": rows,
             "triggered": triggered,
+            "scan_list": triggered if not merge else before.get("scan_list", before.get("triggered") or []),
             "fetch_failed": unknown,
             "scanned": len(rows),
             "lookback_days": news_feed.LOOKBACK_DAYS,
