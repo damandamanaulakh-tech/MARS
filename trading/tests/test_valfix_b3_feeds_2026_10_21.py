@@ -63,7 +63,7 @@ def test_fred_empty_and_dot_are_missing_never_zero():
 def test_every_fred_fixture_parses_to_its_series():
     for series, fid in mf.FRED_SERIES.items():
         rows = mf.parse_fred_csv((FIX / f"fred_{fid}_2026.txt").read_text(), series)
-        assert len(rows) > 150 and all(r["series"] == series for r in rows), fid
+        assert len(rows) > (10 if mf.fred_kind(series) == "monthly" else 150) and all(r["series"] == series for r in rows), fid
     assert mf.fred_kind("fred_usdinr") == "weekly" and mf.fred_kind("fred_sp500") == "daily"
     assert set(mf.FRED_SERIES) <= set(mf.SERIES)
 

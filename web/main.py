@@ -235,6 +235,8 @@ def healthz() -> dict:
             pass
         memory = {"rss_mb": round(rss, 0) if rss is not None else None,
                   "peak_mb": round(peak, 0)}
+        from . import job_memory                       # row D5: which job rose how far
+        memory["jobs"] = job_memory.status()
     except Exception:
         pass
     scan_universe = None

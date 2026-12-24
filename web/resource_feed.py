@@ -132,6 +132,7 @@ def resource_view(now: datetime | None = None) -> dict:
             latest[key] = row
     catalog = [(k, mf.FRED_LABEL[k], "https://fred.stlouisfed.org/series/" + v,
                 mf.FRED_STALE_DAYS[mf.fred_kind(k)]) for k, v in mf.FRED_SERIES.items()]
+    catalog += [(k, v[0], v[1], v[2]) for k, v in mf.OTHER_SERIES.items()]
     catalog += [("rbi_repo", "RBI policy repo rate", "https://www.rbi.org.in/", mf.STALE_DAYS),
                 ("rbi_usdinr", "RBI / FBIL USD–INR reference", "https://www.rbi.org.in/", mf.STALE_DAYS),
                 ("gsec10y_yield", "10-year government bond yield", "https://upstox.com/developer/api-documentation/historical-candle-data-v3/", mf.STALE_DAYS)]
@@ -337,6 +338,8 @@ USED_BY = {
     "nse_announcements": "This page only", "nse_actions": "This page only", "sebi": "This page only", "fed_monetary": "This page only",
     "fred_sp500": "Dashboard strip: display only", "fred_nasdaq": "Dashboard strip: display only", "fred_dow": "Dashboard strip: display only",
     "fred_usdinr": "Dashboard strip and the Den's currency leg: display only", "fred_usdeur": "Dashboard strip and the Den's currency leg: display only",
+    "fred_brent": "Dashboard strip: display only", "fred_us10y": "Dashboard strip: display only", "fred_dollar": "Dashboard strip: display only",
+    "fred_copper": "Dashboard strip: display only", "gold_etf": "Dashboard strip: display only", "india_cpi": "Dashboard strip: display only",
     "rbi_repo": "Valuation: the target of some stocks; the Den", "rbi_usdinr": "Valuation: the target of IT stocks; the Den",
     "gsec10y_yield": "Valuation: the target of banks and lenders; the Den", "nse_valuation": "The Den: display only",
     "sector_lists": "Danger alarms (which stocks are peers); sector names on screens",

@@ -94,7 +94,8 @@ def select_liquid_universe(docs: Iterable[dict],
                            blocklist: Iterable[str] = (),
                            always_include: Iterable[str] = (),
                            exclude: Iterable[str] = (),
-                           listed: Iterable[str] = ()) -> dict:
+                           listed: Iterable[str] = (),
+                           also: Iterable[str] = ()) -> dict:
     """Rank stored names by median rupee turnover and take the top `target`.
 
     docs            — raw store docs {ticker, candles}, e.g. db.history_tails
@@ -118,6 +119,10 @@ def select_liquid_universe(docs: Iterable[dict],
                       fund unit keeps its exits); the caller decides what
                       rides along.
 
+    also            — names that ride along like always_include, but only while
+                      they are listed and trading (row D43: the Dashboard's
+                      watch list must not keep a stock that has left).
+
     listed          — the tradeable list in use (row D13). A stored stock that
                       is not on it is not ranked; a carried one still rides.
 
@@ -132,6 +137,7 @@ def select_liquid_universe(docs: Iterable[dict],
     known = {t.upper() for t in listed} if listed and len(listed) >= MIN_LISTED else None
     scored: list[tuple[float, str]] = []
     ends: dict = {}
+    last: dict = {}                       # every stored stock's last day, ranked or not
     thin = illiquid = fund = 0
     unlisted: list = []
     for doc in docs or []:
@@ -144,6 +150,7 @@ def select_liquid_universe(docs: Iterable[dict],
         if known is not None and ticker.upper() not in known:
             unlisted.append(ticker)
             continue
+        last[ticker] = str((doc.get("candles") or [[""]])[-1][0])[:10]
         turnover = median_turnover(doc.get("candles"), lookback)
         if turnover is None:
             thin += 1
@@ -152,7 +159,7 @@ def select_liquid_universe(docs: Iterable[dict],
             illiquid += 1
             continue
         scored.append((turnover, ticker))
-        ends[ticker] = str((doc.get("candles") or [[""]])[-1][0])[:10]
+        ends[ticker] = last[ticker]
 
     # Row D13: a stock that stopped trading keeps its old turnover for ever.
     # Judged against the day most of the store reaches, not against today: a
@@ -167,7 +174,8 @@ def select_liquid_universe(docs: Iterable[dict],
     scored.sort(key=lambda kv: (-kv[0], kv[1]))
     picked = [t for _v, t in scored[:int(target)]]
 
-    held = [t for t in (always_include or ())
+    riders = [t for t in (also or ()) if last.get(t) and last[t] >= cutoff]
+    held = [t for t in dict.fromkeys([*(always_include or ()), *riders])
             if t and t not in picked and t.upper() not in banned]
     tickers = sorted(set(picked) | set(held))
 

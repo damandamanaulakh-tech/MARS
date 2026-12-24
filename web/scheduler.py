@@ -34,6 +34,12 @@ log = logging.getLogger(__name__)
 _SCHED = None
 
 
+def _job_memory_mask() -> int:
+    """Start, end, error, and a run that came too late and was skipped (row D5)."""
+    from apscheduler.events import EVENT_JOB_MISSED, EVENT_JOB_SUBMITTED
+    return _job_end_mask() | EVENT_JOB_SUBMITTED | EVENT_JOB_MISSED
+
+
 def _job_end_mask() -> int:
     from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED
     return EVENT_JOB_EXECUTED | EVENT_JOB_ERROR
@@ -97,6 +103,9 @@ def start_if_enabled() -> None:
     # memory back to the OS when it finishes — success or crash. Without
     # this the 512 MiB box ratcheted up job after job (353 MiB held after
     # the 09:20 rotation, 494 after 14:30) and Render killed it at 10:09 IST.
+    # Row D5: first in the list, so a job's end is read before its memory is given back.
+    from . import job_memory
+    _SCHED.add_listener(job_memory.listen, _job_memory_mask())
     _SCHED.add_listener(_release_after_job, _job_end_mask())
 
     # XR-071: saving is independent of entry eligibility, market hours and
@@ -449,7 +458,8 @@ def catchup_scan_if_missed(reason: str = "catchup", lock_wait=None) -> bool:
             _CATCHUP_LOCK.release()
 
     try:
-        threading.Thread(target=_catchup_run, daemon=True).start()
+        from . import job_memory                   # row D5: this thread is the work, not the job that starts it
+        threading.Thread(target=job_memory.listed("rotation_catchup", _catchup_run), daemon=True).start()
     except Exception:
         _CATCHUP_LOCK.release()
         raise
@@ -3185,43 +3195,49 @@ def _market_feeds_refresh(time_budget_s: "float | None" = None) -> None:
             record_attempt("nse_valuation", "FAILED", f"NSE request failed ({type(e).__name__}).")
 
     # Global series follow the independent domestic attempt.
-    # FRED, one series at a time
-    for series, fid in mf.FRED_SERIES.items():
+    # FRED, one series at a time; then gold and India's inflation (row D34)
+    from trading import data as tdata
+    feeds = [(s, f"FRED {fid}", mf.FRED_STALE_DAYS[mf.fred_kind(s)], lambda last, s=s: mf.fetch_fred(s, last))
+             for s, fid in mf.FRED_SERIES.items()]
+    feeds += [("gold_etf", "Gold (GOLDBEES)", mf.OTHER_SERIES["gold_etf"][2],
+               lambda last: mf.fetch_gold(tdata.history_broker(), last)),
+              ("india_cpi", "India CPI", mf.OTHER_SERIES["india_cpi"][2], lambda last: mf.fetch_cpi())]
+    for series, label, limit, fetch in feeds:
         if _spent():
-            skipped.append(f"FRED {fid}")
+            skipped.append(label)
             record_attempt(series, "DEFERRED", "Refresh budget exhausted.")
             continue
         try:
             old = db.load_macro_rows(series) or []
             last = max((str(r.get("date") or "") for r in old), default="")
-            rows = mf.fetch_fred(series, last)
+            rows = fetch(last)
             new = _macro_new_rows(rows, old)
             if new:
-                stored_ok = _store(new, f"FRED {fid}")
+                stored_ok = _store(new, label)
                 record_attempt(series, "OK" if stored_ok else "FAILED",
                                "" if stored_ok else "Some fetched observations were not stored.")
             else:
-                kind = mf.fred_kind(series)
-                if not last or mf.is_stale(last, today, mf.FRED_STALE_DAYS[kind]):
-                    failed.append(f"FRED {fid}: nothing new"
+                if not last or mf.is_stale(last, today, limit):
+                    failed.append(f"{label}: nothing new"
                                   + (f" since {last}" if last else " and nothing stored"))
                     record_attempt(series, "FAILED", "No fresh observation returned.")
                 else:
                     record_attempt(series, "OK")
         except Exception as e:                                 # noqa: BLE001
-            log.exception("market feed (FRED %s) failed", fid)
-            failed.append(f"FRED {fid} fetch failed: {e}")
-            record_attempt(series, "FAILED", f"FRED request failed ({type(e).__name__}).")
+            log.exception("market feed (%s) failed", label)
+            failed.append(f"{label} fetch failed: {e}")
+            record_attempt(series, "FAILED", f"{label.split(' ')[0]} request failed ({type(e).__name__}).")
 
     stop_txt = (f"STOPPED on the {budget:g} s budget: {', '.join(skipped)} skipped — next slot"
                 if skipped and budget is not None else "")
     parts = []
     if landed:
-        for series, fid in mf.FRED_SERIES.items():
+        names = {**mf.FRED_LABEL, **{k: v[0] for k, v in mf.OTHER_SERIES.items()}}
+        for series, label, _limit, _fetch in feeds:
             x = [r for r in landed if r["series"] == series]
             if x:
-                parts.append(f"{mf.FRED_LABEL[series]} {x[-1]['value']} ({x[-1]['date']}, "
-                             f"FRED {fid}; {len(x)} day(s))")
+                parts.append(f"{names[series]} {x[-1]['value']} ({x[-1]['date']}, "
+                             f"{label}; {len(x)} {'month' if _limit > 31 else 'day'}(s))")
         pe = [r for r in landed if str(r["series"]).startswith("nse_pe:")]
         if pe:
             sess = max(r["date"] for r in pe)
@@ -4070,11 +4086,14 @@ def refresh_liquid_universe(where: str = "weekly") -> dict:
         # exits keep running, outside the ranked count.
         funds = set(fund_unit_tickers())
         held = set(p.positions.keys())
+        # Row D43: the names the Dashboard's watch list shows ride along too.
+        from .market_panels import dashboard_watch_names
+        dash = dashboard_watch_names(p, cfg) - held
         carry = held | ((keep | owner_list) - funds)
         res = select_liquid_universe(
             db.history_tails(40), target=target,
             blocklist=getattr(cfg, "ticker_blocklist", ()) or (),
-            always_include=sorted(carry),
+            always_include=sorted(carry), also=sorted(dash),
             exclude=funds, listed=(listed := _listed_now()))
         if weekly_step_abandoned():
             return res              # row D10: a late list never replaces a newer one
@@ -4087,7 +4106,7 @@ def refresh_liquid_universe(where: str = "weekly") -> dict:
         # universe with those 83 — the exact "emptied the universe" failure
         # this branch exists to prevent, at 83 instead of 0. "Nothing ranked"
         # = every name in the result got there by rule, none by turnover.
-        ranked_by_store = [t for t in picked if t not in carry]
+        ranked_by_store = [t for t in picked if t not in carry | dash]
         if not ranked_by_store:
             _journal("UNIVERSE_BATCH_FAILED",
                      "Weekly liquidity universe produced NO names — the "
@@ -4140,6 +4159,9 @@ def refresh_liquid_universe(where: str = "weekly") -> dict:
             # FINAL list (top-N plus always_include), so the ones added
             # outside the rank are exactly res["held_added"].
             "watchlist_carried": sorted(keep & set(res.get("held_added", ()))),
+            "dashboard_kept": len(dash & picked_set),
+            "dashboard_carried": sorted(dash & set(res.get("held_added", ()))),
+            "held_carried": sorted(held & set(res.get("held_added", ()))),
         }
         # OWNER 2026-10-11 item 15: "when the shares are moved from the
         # universe of 1200, verify that some part do things in code, but
@@ -4150,14 +4172,14 @@ def refresh_liquid_universe(where: str = "weekly") -> dict:
             from trading.paper import UNIVERSE_LEDGER_CAP
             rank_of = {r["ticker"]: (i + 1, r["turnover"])
                        for i, r in enumerate(res.get("ranked") or [])}
-            always_set = carry
+            always_set = carry | dash
             stamp = _dt.utcnow().isoformat()
             rows = []
             for t in added:
                 rk, tv = rank_of.get(t, (None, None))
                 if t in always_set and rk is None:
                     why = ("held" if t in p.positions else
-                           "owner list" if t in owner_list else "watchlist")
+                           "owner list" if t in owner_list else "watchlist" if t in keep else "Dashboard watch list")
                     reason = f"carried in by rule: {why}"
                 elif rk is not None:
                     reason = f"ranked {rk} of {target} by median turnover"

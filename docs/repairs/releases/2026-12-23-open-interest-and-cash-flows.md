@@ -51,3 +51,10 @@ the price file; a split read as shorts building; the triggers compared across th
 - `web/tests/test_open_interest_2026_12_23.py` (31). Mutation check: 56 of 56 guards caught.
 - `trading/tests/test_futures_oi.py`: its price series now carries dates, as real ones do.
 - Full local suite 5,819 passed, none failed.
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#286 squash-merged 04:08 IST 24 Dec 2026 under the owner's order of 23 Dec ("ship open interest after evening files once all
+12 checks pass"). All 12 CI checks passed on 800754a; full local suite 5,819 passed; market closed, no job running, write_error None, pending exports 0.
+Main = `ac25104b45b2d4b011259a9c426b90bd7002f022`. Live 04:09 IST: `/healthz` `build_commit` = `ac25104b45b2d4b011259a9c426b90bd7002f022`, book save confirmed 04:09:33 IST by the new process,
+write_error None, pending exports 0. Still to see: the first evening's open interest and cash figure (24 Dec, after 18:52 IST).

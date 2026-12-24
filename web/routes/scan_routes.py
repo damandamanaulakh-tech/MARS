@@ -202,6 +202,7 @@ def scan_view(request: Request, error: str | None = None):
             # Owner ask 2026-09-04: this week's batch, on the screen they buy
             # from. Rebuilt Friday 16:30 IST; Monday only if Friday is missed.
             "universe_batch": p.universe_batch or {},
+            "dashboard_carried_held": sum(t in p.positions for t in (p.universe_batch or {}).get("dashboard_carried") or []),
             # owner 2026-10-11 item 15: per-name moves, newest first
             "universe_ledger": list(reversed(
                 (getattr(p, "universe_ledger", None) or [])[-400:])),

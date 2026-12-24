@@ -212,11 +212,7 @@ def dashboard(request: Request):
     # not listed. The marks come from the stored scan record, so the label
     # can never be judged against a different category's mark.
     _matrix = p.scan_matrix if isinstance(p.scan_matrix, dict) else {}
-    try:
-        buy_floor = float(_matrix.get("score_floor", cfg.min_score_to_enter))
-    except (TypeError, ValueError):
-        buy_floor = float(cfg.min_score_to_enter)
-    watch_floor = float(getattr(cfg, "watch_floor", 55.0) or 0.0)
+    buy_floor, watch_floor = mp.watch_marks(p, cfg)          # row D43: one reading for the page and the weekly rebuild
     watch_mode = str(_matrix.get("mode") or getattr(cfg, "mode", "") or "")
     _not_held = [r for r in picks_raw if r.get("ticker") not in held]
     watchlist = [{

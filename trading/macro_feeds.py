@@ -51,7 +51,8 @@ SHAREHOLDING_CSV = _DATA / "shareholding_institutional.csv"
 #: (a), 2026-10-21).
 SERIES = ("gsec10y_yield", "rbi_repo", "rbi_usdinr", "rbi_gsec10y",
           # VALFIX batch 3 (owner 2026-10-21): FRED, keyless fredgraph.csv
-          "fred_sp500", "fred_nasdaq", "fred_dow", "fred_usdinr", "fred_usdeur")
+          "fred_sp500", "fred_nasdaq", "fred_dow", "fred_usdinr", "fred_usdeur",
+          "fred_brent", "fred_us10y", "fred_dollar", "fred_copper", "gold_etf", "india_cpi")     # row D34
 #: Series stored per NSE index from the allIndices snapshot, one each per
 #: index: "nse_pe:NIFTY IT", "nse_pb:NIFTY IT" (pe/pb/dy as NSE publishes).
 SERIES_PREFIXES = ("nse_pe:", "nse_pb:")
@@ -652,8 +653,13 @@ def inst_holding(symbol: str, period_end: str) -> Optional[tuple]:
 FRED_SERIES: dict = {
     "fred_sp500": "SP500", "fred_nasdaq": "NASDAQCOM", "fred_dow": "DJIA",
     "fred_usdinr": "DEXINUS", "fred_usdeur": "DEXUSEU",
+    # Row D34 (approved): shown on the Dashboard strip; no rule reads them.
+    "fred_brent": "DCOILBRENTEU", "fred_us10y": "DGS10", "fred_dollar": "DTWEXBGS",
+    "fred_copper": "PCOPPUSDM",
 }
 FRED_LABEL: dict = {
+    "fred_brent": "Brent crude (US$ a barrel)", "fred_us10y": "US 10-year yield (%)",
+    "fred_dollar": "US dollar index (2006 = 100)", "fred_copper": "Copper (US$ a tonne)",
     "fred_sp500": "S&P 500", "fred_nasdaq": "Nasdaq Composite", "fred_dow": "Dow Jones",
     "fred_usdinr": "USD/INR (INR per USD)", "fred_usdeur": "USD per EUR",
 }
@@ -666,8 +672,10 @@ FRED_SERIES_URL = "https://fred.stlouisfed.org/series/{id}"
 FRED_SEED_START = "2021-01-01"
 #: The two FX series are the Fed's WEEKLY H.10 release (Mondays, the
 #: previous week's New York noon rates): 3 to 10 days behind, not RBI rates.
-FRED_WEEKLY = ("fred_usdinr", "fred_usdeur")
+FRED_WEEKLY = ("fred_usdinr", "fred_usdeur", "fred_dollar", "fred_brent")
+FRED_MONTHLY = ("fred_copper",)
 FRED_LAG_NOTE = {
+    "monthly": "One average per month, published around the middle of the next month",
     "daily": "US close reaches FRED the same US evening (~03:30-09:10 IST next "
              "morning); a 1-5 day lag",
     "weekly": "Fed H.10, a WEEKLY release (Mondays) of the previous week's New "
@@ -675,11 +683,13 @@ FRED_LAG_NOTE = {
 }
 #: ASSUMED: a stored FRED reading older than this many days is STALE on the
 #: page and the job says the feed failed (daily indices / weekly FX).
-FRED_STALE_DAYS = {"daily": 7, "weekly": 14}
+#: A month's figure is dated its first day and the next one is due up to about
+#: 80 days later.
+FRED_STALE_DAYS = {"daily": 7, "weekly": 14, "monthly": 85}
 
 
 def fred_kind(series: str) -> str:
-    return "weekly" if series in FRED_WEEKLY else "daily"
+    return "weekly" if series in FRED_WEEKLY else "monthly" if series in FRED_MONTHLY else "daily"
 
 
 def parse_fred_csv(text: str, series: str, url: str = "",
@@ -724,8 +734,10 @@ def fetch_fred(series: str, last_iso: str = "", timeout: float = 8.0) -> list[di
     if last_iso:
         cosd = (date.fromisoformat(str(last_iso)[:10]) + timedelta(days=1)).isoformat()
     url = FRED_URL.format(id=fid, cosd=cosd)
-    r = httpx.get(url, timeout=timeout, follow_redirects=True,
-                  headers={"User-Agent": "Mozilla/5.0"})
+    # No browser name: FRED leaves a client that calls itself one waiting until
+    # it times out, and answers a plain one in 1-3 seconds (row D34, 23 Dec 2026,
+    # three tries each).
+    r = httpx.get(url, timeout=timeout, follow_redirects=True)
     r.raise_for_status()
     fetched = datetime.now(IST).isoformat(timespec="seconds")
     # A 200 HTML/error page is a failed feed, not an already-current series.
@@ -736,6 +748,65 @@ def fetch_fred(series: str, last_iso: str = "", timeout: float = 8.0) -> list[di
         raise ValueError(f"FRED {fid} response has no matching observation CSV header")
     rows = parse_fred_csv(r.text, series, url=url, fetched_iso=fetched)
     return [x for x in rows if not last_iso or x["date"] > str(last_iso)[:10]]
+
+
+# --------------------------------------- gold and India's inflation (row D34)
+# FRED stopped its gold price in 2022 and its Indian CPI ends in March 2025.
+#: key -> (label, page to open, days before it is old, how often it comes)
+OTHER_SERIES: dict = {
+    "gold_etf": ("Gold (GOLDBEES fund, Rs a unit)", "https://www.nseindia.com/get-quotes/equity?symbol=GOLDBEES", 7, "Daily close"),
+    "india_cpi": ("India CPI inflation (% over a year)", "https://www.mospi.gov.in/", 85, "Monthly"),
+}
+GOLD_KEY = "NSE_EQ|INF204KB17I5"             # Nippon India ETF Gold BeES
+CPI_URL = ("https://api.mospi.gov.in/api/cpi/getCPIData?base_year=2024&series=Current&year={year}"
+           "&state_code=1&sector_code=3&division_code=0&limit=20")      # all India, rural + urban, all items
+_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August", "September",
+           "October", "November", "December")
+
+
+def fetch_gold(client, last_iso: str = "", today: Optional[date] = None) -> list[dict]:
+    """Daily closes of the gold fund after `last_iso` (Upstox's public candles)."""
+    today = today or _today_ist()
+    frm = date.fromisoformat(last_iso[:10]) + timedelta(days=1) if last_iso else today - timedelta(days=400)
+    if frm > today:
+        return []
+    if client is None:
+        raise RuntimeError("no Upstox client")
+    df = client.ask_daily_candles(GOLD_KEY, frm.isoformat(), today.isoformat())       # a refusal raises: it is not "nothing new"
+    fetched = datetime.now(IST).isoformat(timespec="seconds")
+    return [{"series": "gold_etf", "date": d.date().isoformat(), "value": float(c),
+             "source": "Upstox daily candle, GOLDBEES", "url": OTHER_SERIES["gold_etf"][1], "fetched": fetched}
+            for d, c in (df["Close"].dropna().items() if df is not None and len(df) else ())
+            if c > 0 and (d.date() < today or datetime.now(IST).strftime("%H:%M") >= NSE_CLOSE_HHMM)]
+
+
+def fetch_cpi(today: Optional[date] = None, timeout: float = 15.0) -> list[dict]:
+    """This year's monthly inflation figures (and last year's early in the year),
+    from the statistics ministry's own service. Dated the first of the month."""
+    import httpx
+    today = today or _today_ist()
+    fetched, out = datetime.now(IST).isoformat(timespec="seconds"), []
+    years = ([today.year - 1] if today.month <= 3 else []) + [today.year]
+    fault = None
+    for year in years:                                     # a new year has no figure until mid-February
+        try:
+            r = httpx.get(CPI_URL.format(year=year), timeout=timeout, follow_redirects=True)
+            r.raise_for_status()
+            rows = r.json().get("data") or []
+        except Exception as e:                             # noqa: BLE001
+            fault = e
+            continue
+        for x in rows:
+            v = _num(x.get("inflation"))
+            if (x.get("state"), x.get("sector"), x.get("division")) != ("All India", "Combined", "CPI (General)") \
+                    or x.get("month") not in _MONTHS or v is None:
+                continue
+            out.append({"series": "india_cpi", "date": f"{int(x['year'])}-{_MONTHS.index(x['month']) + 1:02d}-01", "value": v,
+                        "index": _num(x.get("index")), "source": "Ministry of Statistics, CPI (2024 = 100), all India",
+                        "url": OTHER_SERIES["india_cpi"][1], "fetched": fetched})
+    if fault and not out:
+        raise fault
+    return sorted(out, key=lambda x: x["date"])
 
 
 # ------------------------------------------------------- NSE allIndices

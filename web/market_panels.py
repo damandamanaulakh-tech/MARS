@@ -52,35 +52,41 @@ def global_market_panel(rows: Optional[list] = None, today: Optional[date] = Non
     latest = {}
     for row in rows or []:
         series = row.get("series")
-        if series not in mf.FRED_SERIES:
+        if series not in mf.FRED_SERIES and series not in mf.OTHER_SERIES:
             continue
         try:
             observed = date.fromisoformat(str(row.get("date") or ""))
         except ValueError:
             continue
         value = mf._num(row.get("value"))
-        # These index and exchange-rate series cannot be zero/negative.
+        # A price, a rate of exchange or an index cannot be zero/negative;
+        # inflation can (row D34).
         # A future observation is not evidence of today's market either.
-        if value is None or value <= 0 or observed > today:
+        if value is None or (value <= 0 and series != "india_cpi") or observed > today:
             continue
         if series not in latest or observed > latest[series][0]:
             latest[series] = (observed, value, row)
     cards = []
-    for series, fid in mf.FRED_SERIES.items():
+    freq = {"weekly": "Daily observation · weekly release", "monthly": "Monthly average"}
+    catalog = [(s, mf.FRED_LABEL[s], mf.FRED_SERIES_URL.format(id=fid), "FRED " + fid, mf.FRED_STALE_DAYS[mf.fred_kind(s)],
+                freq.get(mf.fred_kind(s), "Daily close"),
+                mf.FRED_LAG_NOTE[mf.fred_kind(s)] if s in ("fred_usdinr", "fred_usdeur", "fred_copper")
+                else "Latest stored observation; not a live quote." if s in mf.FRED_WEEKLY
+                else "Latest stored US market close; not a live quote.") for s, fid in mf.FRED_SERIES.items()]
+    catalog += [(s, label, url, "Upstox · NSE" if s == "gold_etf" else "Ministry of Statistics", days, often,
+                 "One unit holds about a hundredth of a gram of gold." if s == "gold_etf"
+                 else "Published around the 12th of the next month.")
+                for s, (label, url, days, often) in mf.OTHER_SERIES.items()]
+    for series, label, url, source, limit, often, note in catalog:
         hit = latest.get(series)
         observed, value, row = hit if hit else (None, None, {})
-        kind = mf.fred_kind(series)
-        stale = bool(observed and (today - observed).days > mf.FRED_STALE_DAYS[kind])
+        stale = bool(observed and (today - observed).days > limit)
         cards.append({
-            "series": series, "label": mf.FRED_LABEL[series], "value": value,
-            "as_of": observed.isoformat() if observed else "",
+            "series": series, "label": label, "value": value,
+            "as_of": ("" if not observed else observed.strftime("%b %Y") if limit > 31 else observed.isoformat()),
             "fetched": str(row.get("fetched") or ""),
             "status": "DATA_NEEDED" if not hit else "STALE" if stale else "STORED",
-            "url": mf.FRED_SERIES_URL.format(id=fid),
-            "source": "FRED " + fid,
-            "frequency": "Daily observation · weekly release" if kind == "weekly" else "Daily close",
-            "note": (mf.FRED_LAG_NOTE["weekly"] if kind == "weekly"
-                     else "Latest stored US market close; not a live quote."),
+            "url": url, "source": source, "frequency": often, "note": note,
         })
     return cards
 
@@ -767,6 +773,7 @@ def market_gap_panel(p, today_iso: str = None) -> dict:
                 "beat_pct": float(w["beat_share"]) * 100.0,
                 "up_pct": float(w["up_share"]) * 100.0,
                 "sample": int(w["sample"]), "state": str(w.get("state") or ""),
+                "from": str(w.get("from") or ""), "to": str(w.get("to") or ""), "left_out": w.get("left_out"),
             })
         except (KeyError, TypeError, ValueError):
             continue
@@ -793,6 +800,27 @@ def market_gap_panel(p, today_iso: str = None) -> dict:
             "headline": headline, "words": words,
             "narrow_gap": mg.NARROW_GAP_POINTS,
             "narrow_beat_pct": mg.NARROW_BEAT_SHARE * 100.0}
+
+
+def watch_marks(p, cfg) -> tuple:
+    """(buy mark, watch mark) of the pass that wrote the stored scan record."""
+    matrix = p.scan_matrix if isinstance(getattr(p, "scan_matrix", None), dict) else {}
+    try:
+        buy = float(matrix.get("score_floor", cfg.min_score_to_enter))
+    except (TypeError, ValueError):
+        buy = float(cfg.min_score_to_enter)
+    return buy, float(getattr(cfg, "watch_floor", 55.0) or 0.0)
+
+
+def dashboard_watch_names(p, cfg) -> set:
+    """Row D43: the stocks the Dashboard's watch list shows (watch or cleared),
+    held ones included. A damaged record gives none, never an error."""
+    try:
+        buy, watch = watch_marks(p, cfg)
+        return {str(r["ticker"]) for r in (p.last_scan_picks or [])
+                if isinstance(r, dict) and r.get("ticker") and watch_label(r.get("score"), buy, watch)}
+    except Exception:                                          # noqa: BLE001
+        return set()
 
 
 def watch_label(score, buy_floor, watch_floor) -> str:

@@ -140,7 +140,7 @@ def _no_nse_or_candle_network(monkeypatch):
 
 
 #: Every network fetcher in trading.macro_feeds that raises when blocked.
-MACRO_FEED_FETCHERS = ("fetch_fred", "fetch_nse_all_indices", "fetch_rbi_home")
+MACRO_FEED_FETCHERS = ("fetch_fred", "fetch_nse_all_indices", "fetch_rbi_home", "fetch_cpi")
 
 
 def _macro_feed_blocked(*a, **k):

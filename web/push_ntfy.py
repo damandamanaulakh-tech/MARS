@@ -80,6 +80,9 @@ PUSH_ACTIONS = {
     # Row S53 (owner 22 Dec, "Add a reset row"): the one-time stop reset says
     # what it moved and what it left alone.
     "STOP_RESET": "🧭",
+    # Row D42: one buzz when the market state changes (bull extension, neutral,
+    # correction, panic).
+    "MARKET_STATE_CHANGE": "🌡️",
 }
 
 
@@ -215,6 +218,8 @@ def push_journal_events() -> int:
             # row S53: the reset's own short text (counts, then what moved);
             # the 60-character cut would stop before the first holding
             label, extra, cut = "Stop reset (one time):", e.get("phone") or extra, 400
+        elif label == "MARKET_STATE_CHANGE":
+            label, cut = "Market state:", 160
         lines.append(f"{icon} {label} {tic} {str(extra)[:cut]}".strip())
     if len(fresh) > 12:
         lines.append(f"…and {len(fresh) - 12} more (see journal)")

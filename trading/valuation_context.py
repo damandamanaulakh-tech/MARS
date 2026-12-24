@@ -215,6 +215,9 @@ def _clean(s: Optional[pd.Series]) -> Optional[pd.Series]:
     return out if len(out) else None
 
 
+YIELD_MAX_AGE_DAYS = 15
+
+
 def close_at(s: Optional[pd.Series], when: Any) -> Optional[tuple]:
     """(date, value) of the last close ON OR BEFORE `when`; None when the
     series does not reach back that far (a value is never invented)."""
@@ -492,18 +495,21 @@ def context(ticker: str, target: float, asof: Any,
     out["legs"]["sector"] = sl
 
     # --- rates leg
-    r_then = close_at(bond, ts)
-    r_last = close_at(bond, end_ts)
+    # Row D22: a yield weeks away from the day asked for is not that day's yield.
+    def yield_at(when):
+        got = close_at(bond, when)
+        return got if got and (_as_ts(when).date() - got[0]).days <= YIELD_MAX_AGE_DAYS else None
+    r_then, r_last = yield_at(ts), yield_at(end_ts)
     rl_in_now = rate_now_pct
     now_src = "typed"
     if rl_in_now is None and r_last is not None:
-        rl_in_now, now_src = r_last[1], f"file {r_last[0].isoformat()}"
+        rl_in_now, now_src = r_last[1], f"reading of {r_last[0].isoformat()}"
     rl = rates_leg(float(target), r_then[1] if r_then else None, rl_in_now,
                    erp_pct, growth_pct, inflation_shift_pp)
     rl["rate_then_date"] = r_then[0].isoformat() if r_then else None
     rl["rate_now_source"] = now_src if rl_in_now is not None else None
     if r_then is None:
-        rl["why"] = "10-year yield file has no reading at the valuation date"
+        rl["why"] = f"no 10-year yield within {YIELD_MAX_AGE_DAYS} days before the valuation date"
     out["legs"]["rates"] = rl
     mult = rl.get("multiplier") if rl.get("status") == "OK" else None
     out["rates_applied"] = mult is not None
