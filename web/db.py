@@ -631,18 +631,24 @@ def list_trades(limit: int = 0, include_pre_mars: bool = False,
     `limit` > 0 keeps the newest N. [] when Mongo is down. Trades archived
     as pre-MARS (before 2026-09-15) are left out unless asked for.
     `with_ids` keeps each row's `_id` (the price audit corrects by it).
-    `strict` (row S55): a read that could not be made raises, so a caller that
-    must not take 'not read' for 'none there' can tell the two apart."""
+    `strict` (row S55, the download with the stored records): a read that could
+    not be made raises, so the caller can tell 'not read' from 'none there'; it
+    is bounded in time, and leaves each record's two heavy copies in the database."""
     if not _CONNECTED or _DB is None:
         if strict and mongo_expected():
             raise RuntimeError("database not connected")
         return []
     try:
-        cur = _DB.trades.find(_not_pre_mars(include_pre_mars),
-                              None if with_ids else {"_id": 0}).sort("exit_date", -1)
-        if limit and limit > 0:
-            cur = cur.limit(int(limit))
-        return list(reversed(list(cur)))
+        def read():
+            fields = {"_id": 0, **HEAVY_RECORD_PARTS_OF_A_TRADE} if strict else None if with_ids else {"_id": 0}
+            cur = _DB.trades.find(_not_pre_mars(include_pre_mars), fields).sort("exit_date", -1)
+            if limit and limit > 0:
+                cur = cur.limit(int(limit))
+            return list(reversed(list(cur)))
+        if strict:
+            with bounded("closed-trade archive for the download"):
+                return read()
+        return read()
     except Exception as e:
         log.warning("Mongo list_trades failed: %s", e)
         if strict:
@@ -650,11 +656,13 @@ def list_trades(limit: int = 0, include_pre_mars: bool = False,
         return []
 
 
-def count_archived_trades() -> int:
+def count_archived_trades(listed: bool = False) -> int:
+    """How many trades the archive holds; `listed` = only those list_trades gives
+    (not the ones archived as the time before MARS)."""
     if not _CONNECTED or _DB is None:
         return 0
     try:
-        return int(_DB.trades.count_documents({}, maxTimeMS=2000))
+        return int(_DB.trades.count_documents(_not_pre_mars(not listed), maxTimeMS=2000))
     except Exception as e:
         log.warning("Mongo count_archived_trades failed: %s", e)
         return 0
@@ -2037,6 +2045,11 @@ def archive_trade_evidence(evidence: dict) -> bool:
         return False
 
 
+#: the two copies that make a stored record heavy: the price bars of the buy, the settings manifest of the sale
+HEAVY_RECORD_PARTS = {"validation": 0, "exit.validation_run": 0}
+HEAVY_RECORD_PARTS_OF_A_TRADE = {"trade_evidence." + k: 0 for k in HEAVY_RECORD_PARTS}
+
+
 def read_trade_records(exit_ids) -> dict:
     """Row S55: the stored records of closed trades by the id of their sale, in one read, without
     the two heavy copies (the price bars of the buy, the settings manifest of the sale). STRICT:
@@ -2047,7 +2060,7 @@ def read_trade_records(exit_ids) -> dict:
     if not _CONNECTED or _DB is None:
         raise RuntimeError("database not connected")
     with bounded("trade records for the download"):
-        rows = _DB.trade_evidence.find({"_id": {"$in": ids}}, {"validation": 0, "exit.validation_run": 0})
+        rows = _DB.trade_evidence.find({"_id": {"$in": ids}}, HEAVY_RECORD_PARTS)
         return {r["_id"]: {k: v for k, v in r.items() if k != "_id"} for r in rows}
 
 

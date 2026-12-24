@@ -107,6 +107,12 @@ def test_a_long_list_keeps_its_newest_entries():
     row = trades_full.row(_trade(evidence={"entry": {"id": "b"}, "amendments": moves, "amendments_omitted": 7, "stop_moves_omitted": 2}))
     assert len(row["changes"]) == 64 and row["changes"][-1]["at"] == "2026-12-30" and row["changes"][0]["at"] == "2026-12-27"
     assert row["changes_left_out"] == 7 and row["stop_moves_left_out"] == 2
+    # what decided a change (an alarm's reading) travels with it; an empty one adds nothing
+    alarm = {"at": "2026-12-02", "reason": "danger_tighten", "before": {"stop": 95.0}, "after": {"stop": 97.5},
+             "details": {"fired": ["T12W_0079"], "leash_pct": 2.5}}
+    quiet = {"at": "2026-12-03", "reason": "split", "before": {"qty": 1}, "after": {"qty": 2}, "details": {}}
+    got = trades_full.row(_trade(evidence={"entry": {"id": "b"}, "amendments": [alarm, quiet]}))["changes"]
+    assert got == [alarm, {k: v for k, v in quiet.items() if k != "details"}]
 
 
 @pytest.mark.parametrize("kw, want", [
@@ -132,7 +138,27 @@ def test_a_record_the_book_moved_to_the_database_is_read_back_or_said_missing(so
     assert found["record"] == "stored" and found["buy"]["fill"]["stop"] == 95.0 and found["sale"]["trigger"] == "OWNER_SELL"
     lost = trades_full.row(_trade(evidence=_moved(2)), {"s1": full})
     assert lost["record"] == "not found" and lost["buy"] == {} and lost["sale"] == {}
-    assert trades_full.archived_ids([_trade(evidence=_moved(1)), _trade(), real, _trade(evidence=_moved(2))]) == ["s1", "s2"]
+
+
+def test_a_holding_from_before_records_were_kept_says_it_has_a_sale_record_only(sold):
+    """Bought before 12 Nov 2026, sold after: the app stores a placeholder for the buy. It is not
+    a buy record, and a review must not count it as one."""
+    _, _, real = sold
+    ev = copy.deepcopy(real.trade_evidence)
+    ev["entry"] = {"status": "unavailable", "reason": "Entry predates recorded decision evidence"}
+    row = trades_full.row(_trade(evidence=ev))
+    assert row["record"] == "sale only" and row["buy"] == {} and row["sale"]["trigger"] == "OWNER_SELL"
+
+
+def test_a_record_moved_to_the_database_while_the_file_is_made_is_not_lost(sold):
+    """A save can replace a trade's record by its mark between the moment the file is begun and the
+    moment that trade is written. The file uses the record as it stood at the beginning."""
+    _, _, real = sold
+    t = _trade(evidence=copy.deepcopy(real.trade_evidence))
+    stood = t.trade_evidence
+    t.trade_evidence = _moved(7)                                         # the save, meanwhile
+    assert trades_full.row(t, {}, stood)["record"] == "stored"
+    assert trades_full.row(t, {})["record"] == "not found"               # read afresh it would have asked for an id nobody fetched
 
 
 # ------------------------------------------------------------------ settings
@@ -191,12 +217,15 @@ def test_the_file_is_one_trade_a_line_archive_first_and_counts_what_it_holds(tmp
     def read_moved(ids):
         asked.append(list(ids))
         return {"s1": copy.deepcopy(real.trade_evidence)}
-    path = trades_full.write(book, cfg, archived=[_trade("OLD.NS").to_dict(), {"ticker": "BROKEN"}], read_moved=read_moved)
+    twice = _trade("CCC.NS").to_dict()                                   # archived and not yet trimmed from the book: written once
+    path = trades_full.write(book, cfg, read_archive=lambda: [_trade("OLD.NS").to_dict(), {"ticker": "BROKEN"}, twice], read_moved=read_moved)
     doc = json.load(open(path))
-    assert asked == [["s1", "s2"]]                                        # one read for all moved records
+    assert asked == [["s1", "s2"]]                                        # one read for the moved records of these trades
     assert [(t["ticker"], t["record"]) for t in doc["closed_trades"]] == [
         ("OLD.NS", "none"), ("AAA.NS", "stored"), ("CCC.NS", "none"), ("MOV.NS", "stored"), ("GONE.NS", "not found")]
-    assert (doc["trades"], doc["with_record"], doc["without_record"], doc["record_not_found"], doc["rows_left_out_unreadable"]) == (5, 2, 2, 1, 2)
+    assert (doc["trades"], doc["with_record"], doc["with_sale_record_only"], doc["without_record"], doc["record_not_found"],
+            doc["rows_left_out_unreadable"]) == (5, 2, 0, 2, 1, 2)
+    assert "15 Sep 2026" in doc["left_out_on_purpose"]
     assert doc["schema"] == trades_full.SCHEMA and doc["times"].startswith("UTC") and doc["segment_on"] == cfg.mode
     assert doc["segments"]["swing"]["max_hold_days"] == 20 and doc["settings"]["min_position_value"] == cfg.min_position_value
     assert sum(1 for _ in open(path)) - 1 == 5                           # one trade a line
@@ -210,14 +239,60 @@ def _made(book):
     return sorted(os.listdir(_ensure_dir(book)))
 
 
-def test_a_database_that_does_not_answer_leaves_no_file(tmp_path):
-    book, cfg = _book(tmp_path, _trade("MOV.NS", evidence=_moved(1)))
+@pytest.mark.parametrize("what", ["archive", "records", "later records"])
+def test_a_database_that_does_not_answer_leaves_no_file(tmp_path, monkeypatch, what):
+    monkeypatch.setattr(trades_full, "CHUNK", 2)
+    book, cfg = _book(tmp_path, *[_trade(f"M{i}.NS", evidence=_moved(i)) for i in range(5)])
+    calls = []
 
-    def refuse(ids):
+    def refuse(*a):
         raise RuntimeError("database refused")
+
+    def later(ids):
+        calls.append(ids)
+        if len(calls) == 3:                                              # the file is half written by now
+            refuse()
+        return {}
     with pytest.raises(RuntimeError):
-        trades_full.write(book, cfg, read_moved=refuse)
+        trades_full.write(book, cfg, read_archive=refuse if what == "archive" else None,
+                          read_moved=refuse if what == "records" else later)
     assert _made(book) == []
+
+
+def test_a_save_that_moves_a_record_while_the_file_is_written_does_not_lose_it(tmp_path, monkeypatch, sold):
+    """The file takes each record as it stood when it was begun. Here the 'save' happens during the
+    first database read: the second trade's record is swapped for its mark before its row is written."""
+    _, _, real = sold
+    monkeypatch.setattr(trades_full, "CHUNK", 1)
+    late = _trade("LATE.NS", evidence=copy.deepcopy(real.trade_evidence))
+    book, cfg = _book(tmp_path, _trade("MOV.NS", evidence=_moved(1)), late)
+
+    def read_moved(ids):
+        late.trade_evidence = _moved(9)                                  # the save, meanwhile
+        return {i: copy.deepcopy(real.trade_evidence) for i in ids if i == "s1"}
+    doc = json.load(open(trades_full.write(book, cfg, read_moved=read_moved)))
+    assert [(t["ticker"], t["record"]) for t in doc["closed_trades"]] == [("MOV.NS", "stored"), ("LATE.NS", "stored")]
+    assert doc["record_not_found"] == 0
+
+
+def test_the_moved_records_are_read_a_few_at_a_time_and_the_file_is_the_same(tmp_path, monkeypatch, sold):
+    """A book of thousands must not be decoded into memory at once: records are read and written
+    a hundred trades at a time (two here)."""
+    _, _, real = sold
+    stored = {f"s{i}": copy.deepcopy(real.trade_evidence) for i in range(7)}
+    book, cfg = _book(tmp_path, *[_trade(f"M{i}.NS", evidence=_moved(i)) if i % 3 else _trade(f"M{i}.NS") for i in range(7)])
+    asked = []
+
+    def read_moved(ids):
+        asked.append(list(ids))
+        return {i: stored[i] for i in ids}
+    whole = json.load(open(trades_full.write(book, cfg, read_moved=read_moved)))["closed_trades"]
+    assert asked == [["s1", "s2", "s4", "s5"]]
+    monkeypatch.setattr(trades_full, "CHUNK", 2)
+    asked.clear()
+    doc = json.load(open(trades_full.write(book, cfg, read_moved=read_moved)))
+    assert asked == [["s1"], ["s2"], ["s4", "s5"]]                        # trades 0-1, 2-3, 4-5; the last pair has no moved record
+    assert doc["closed_trades"] == whole and doc["trades"] == 7 and doc["with_record"] == 4 and doc["without_record"] == 3
 
 
 def test_a_file_that_cannot_be_finished_leaves_nothing_behind(tmp_path, monkeypatch):
@@ -268,6 +343,10 @@ def test_two_downloads_at_once_each_get_a_whole_file(tmp_path, sold):
 
 
 # ------------------------------------------------------------------ the database reads
+_BOUNDS = []                # every time bound opened, by its label
+_INSIDE = []                # set while a time bound is open: a cursor read outside it would hang on a dead connection
+
+
 class _Rows:
     def __init__(self, docs, fail=False):
         self.docs, self.fail, self.asked = docs, fail, []
@@ -276,15 +355,39 @@ class _Rows:
         if self.fail:
             raise RuntimeError("refused")
         self.asked.append((query, projection))
-        return _Cursor([copy.deepcopy(d) for d in self.docs if "_id" not in query or d["_id"] in query["_id"]["$in"]])
+        keep = lambda d: ("_id" not in query or d["_id"] in query["_id"]["$in"]) and not (                 # noqa: E731
+            query.get("pre_mars") == {"$ne": True} and d.get("pre_mars"))
+        return _Cursor([copy.deepcopy(d) for d in self.docs if keep(d)], bounded=bool(_INSIDE))
+
+    def count_documents(self, query, **kw):
+        return len(self.find(query).rows)
 
 
-class _Cursor(list):
-    def sort(self, *a):
+class _Cursor:
+    def __init__(self, rows, bounded):
+        self.rows, self.must_be_bounded = rows, bounded
+
+    def sort(self, key, way):
+        self.rows.sort(key=lambda d: d[key], reverse=way < 0)
         return self
 
     def limit(self, n):
+        self.rows = self.rows[:n]
         return self
+
+    def __iter__(self):
+        assert bool(_INSIDE) == self.must_be_bounded, "the rows were read outside the time bound they were asked under"
+        return iter(self.rows)
+
+
+@contextlib.contextmanager
+def _bound(label=""):
+    _INSIDE.append(label)
+    _BOUNDS.append(label)
+    try:
+        yield
+    finally:
+        _INSIDE.pop()
 
 
 class _Db:
@@ -301,7 +404,8 @@ def test_the_moved_records_are_read_in_one_strict_read_without_the_heavy_copies(
     @contextlib.contextmanager
     def bounded(label=""):
         bound.append(label)
-        yield
+        with _bound(label):
+            yield
     monkeypatch.setattr(db, "bounded", bounded)
     assert db.read_trade_records(["s1", "s1", "", None, "s2"]) == {"s1": {"trade_id": "t1", "entry": {"id": "b1"}}}
     assert bound == ["trade records for the download"]                    # a database that hangs cannot hold the download for ever
@@ -317,8 +421,18 @@ def test_the_moved_records_are_read_in_one_strict_read_without_the_heavy_copies(
 
 def test_the_archive_read_can_be_asked_to_fail_loudly_and_is_quiet_as_before_when_not(monkeypatch):
     monkeypatch.setattr(db, "_CONNECTED", True)
-    monkeypatch.setattr(db, "_DB", _Db(trades=[{"ticker": "OLD.NS", "exit_date": "2026-10-01"}]))
-    assert db.list_trades() == db.list_trades(strict=True) == [{"ticker": "OLD.NS", "exit_date": "2026-10-01"}]
+    monkeypatch.setattr(db, "bounded", _bound)
+    rows = [{"ticker": "NEW.NS", "exit_date": "2026-11-01"}, {"ticker": "OLD.NS", "exit_date": "2026-10-01"},
+            {"ticker": "BEFORE.NS", "exit_date": "2026-09-01", "pre_mars": True}]
+    fake = _Db(trades=rows)
+    monkeypatch.setattr(db, "_DB", fake)
+    _BOUNDS.clear()
+    assert [t["ticker"] for t in db.list_trades()] == ["OLD.NS", "NEW.NS"] and _BOUNDS == []          # the plain download: as it was
+    assert [t["ticker"] for t in db.list_trades(strict=True)] == ["OLD.NS", "NEW.NS"]                 # oldest first
+    assert _BOUNDS == ["closed-trade archive for the download"]           # a database that hangs cannot hold the download for ever
+    # the strict read leaves the two heavy copies in the database and is bounded in time; the plain one is as it was
+    assert [a[1] for a in fake.trades.asked] == [{"_id": 0}, {"_id": 0, "trade_evidence.validation": 0, "trade_evidence.exit.validation_run": 0}]
+    assert db.count_archived_trades() == 3 and db.count_archived_trades(listed=True) == 2      # the page counts what the file holds
     monkeypatch.setattr(db, "_DB", _Db(fail=True))
     assert db.list_trades() == []                                         # the plain Trades download, unchanged
     with pytest.raises(RuntimeError):
@@ -334,11 +448,14 @@ def test_the_archive_read_can_be_asked_to_fail_loudly_and_is_quiet_as_before_whe
 
 # ------------------------------------------------------------------ the Reports page
 def _wire(monkeypatch, book, cfg, archive, records):
-    calls = {"archive": [], "records": []}
+    calls = {"archive": [], "records": [], "count": []}
     monkeypatch.setattr(state, "portfolio", lambda: book)
     monkeypatch.setattr(state, "cfg", lambda: cfg)
     monkeypatch.setattr(db, "iter_journal_archive", lambda *a, **k: iter(()))
-    monkeypatch.setattr(db, "count_archived_trades", lambda: 0 if isinstance(archive, Exception) else len(archive))
+    def count(listed=False):
+        calls["count"].append(listed)
+        return 0 if isinstance(archive, Exception) else len(archive)
+    monkeypatch.setattr(db, "count_archived_trades", count)
 
     def list_trades(*a, strict=False, **k):
         calls["archive"].append(strict)
@@ -367,7 +484,7 @@ def test_the_page_lists_it_without_making_it_and_only_a_logged_in_owner_gets_it(
     book, cfg = _book(tmp_path, real, _trade("MOV.NS", evidence=_moved(1)))
     calls = _wire(monkeypatch, book, cfg, [_trade("OLD.NS").to_dict()], {"s1": copy.deepcopy(real.trade_evidence)})
     paths = reports_routes._generate_all()                               # what a page view makes
-    assert trades_full.NAME not in paths and calls == {"archive": [False], "records": []}
+    assert trades_full.NAME not in paths and calls == {"archive": [False], "records": [], "count": []}
     assert "OLD.NS" in open(paths["trades"]).read()                      # the plain download still carries the archive
     client = TestClient(main.app)
     assert client.get(f"/reports/download/{trades_full.NAME}", follow_redirects=False).status_code == 303
@@ -375,21 +492,27 @@ def test_the_page_lists_it_without_making_it_and_only_a_logged_in_owner_gets_it(
     page = client.get("/reports").text
     assert "trades with buy record.json" in page and "made when you download" in page and "trades.csv" in page
     assert "trades with buy record.csv" not in page and f'href="/reports/download/{trades_full.NAME}"' in page
-    row = page[page.index("trades with buy record.json"):]
-    assert ">3<" in row[:row.index("</tr>")].replace(" ", "").replace("\n", "")      # two in the book and one in the archive
+    count_of = lambda html: html[html.index("trades with buy record.json"):].split("</tr>")[0].replace(" ", "").replace("\n", "")       # noqa: E731
+    assert ">2<" in count_of(page) and calls["count"] == []              # the book's own count: no question to the database on a page view
+    from trading import paper
+    with monkeypatch.context() as full:                                  # a full book has an archive: its listed trades are counted in
+        full.setattr(paper, "TRADES_DOC_CAP", 2)
+        assert ">3<" in count_of(client.get("/reports").text) and calls["count"] == [True]
     assert calls["records"] == [] and trades_full.NAME + ".json" not in _made(book)
     calls["archive"].clear()
     got = client.get(f"/reports/download/{trades_full.NAME}")
     assert got.status_code == 200 and got.headers["content-type"].startswith("application/json")
     assert f"sourceborn_{trades_full.NAME}.json" in got.headers["content-disposition"]
     assert [(t["ticker"], t["record"]) for t in got.json()["closed_trades"]] == [("OLD.NS", "none"), ("AAA.NS", "stored"), ("MOV.NS", "stored")]
-    assert calls == {"archive": [True], "records": [["s1"]]}             # strict reads, once each, only for this download
+    assert calls["archive"] == [True] and calls["records"] == [["s1"]]     # strict reads, once each, only for this download
     plain = client.get("/reports/download/trades")
     assert plain.headers["content-type"].startswith("text/csv") and "sourceborn_trades.csv" in plain.headers["content-disposition"]
 
 
 @pytest.mark.parametrize("what", ["archive", "records"])
-def test_a_refused_read_gives_no_file_and_leaves_the_other_downloads_whole(tmp_path, monkeypatch, what):
+def test_a_refused_read_gives_no_file_and_leaves_the_other_downloads_whole(tmp_path, monkeypatch, what, caplog):
+    import logging
+
     from fastapi.testclient import TestClient
 
     from web import auth, main
@@ -398,9 +521,13 @@ def test_a_refused_read_gives_no_file_and_leaves_the_other_downloads_whole(tmp_p
     _wire(monkeypatch, book, cfg, refused if what == "archive" else [], refused if what == "records" else {})
     monkeypatch.setattr(auth, "current_user", lambda request: {"email": "owner@sourceborn.in", "role": "owner"})
     client = TestClient(main.app)
-    got = client.get(f"/reports/download/{trades_full.NAME}", follow_redirects=False)
+    with caplog.at_level(logging.ERROR, logger="web.routes.reports_routes"):
+        got = client.get(f"/reports/download/{trades_full.NAME}", follow_redirects=False)
     assert got.status_code == 303 and got.headers["location"] == "/reports?generated=missing"
     assert trades_full.NAME + ".json" not in _made(book)
+    # the page says "check engine logs": the failure and its cause are there now
+    said = [r for r in caplog.records if trades_full.NAME in r.getMessage()]
+    assert len(said) == 1 and "database refused" in str(said[0].exc_info[1])
     assert client.get("/reports/download/trades").status_code == 200 and client.get("/reports").status_code == 200
 
 

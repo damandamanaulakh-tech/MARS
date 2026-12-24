@@ -197,7 +197,7 @@ def _generate_all(only: str | None = None) -> Dict[str, Optional[str]]:
         # is asked for (it reads the records the book moved to the database), and with strict
         # reads: a database that does not answer gives no file, never one that lacks trades.
         writers.append((trades_full.NAME, lambda: trades_full.write(
-            portfolio, app_state.cfg(), archived=db.list_trades(strict=True),
+            portfolio, app_state.cfg(), read_archive=lambda: db.list_trades(strict=True),
             read_moved=db.read_trade_records)))
     for name, fn in writers:
         if only is not None and name != only:
@@ -205,6 +205,8 @@ def _generate_all(only: str | None = None) -> Dict[str, Optional[str]]:
         try:
             paths[name] = fn()
         except Exception:
+            # the page says "check engine logs": until row S55 nothing was written there
+            log.exception("report %s could not be made", name)
             paths[name] = None
     return paths
 
@@ -230,8 +232,13 @@ def reports_view(request: Request, generated: str | None = None,
         else:
             files.append({"name": name, "path": None, "size_kb": 0.0, "rows": 0, "ext": ".csv"})
     portfolio = app_state.portfolio()
+    # Row S55: listed, not made, on a page view. Its count needs the archive only once the book
+    # is full (as the Trades page does), and counts what the file will hold: not the trades
+    # archived as the time before MARS.
+    from trading.paper import TRADES_DOC_CAP
+    in_book = len(portfolio.trades)
     files.append({"name": trades_full.NAME, "path": "made on download", "size_kb": None, "ext": ".json",
-                  "rows": len(portfolio.trades) + db.count_archived_trades()})
+                  "rows": in_book + (db.count_archived_trades(listed=True) if in_book >= TRADES_DOC_CAP else 0)})
     scan_hist = list(reversed(portfolio.scan_history or []))[:50]
     return templates.TemplateResponse(
         request, "reports.html",
