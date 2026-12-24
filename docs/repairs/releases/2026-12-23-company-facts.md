@@ -50,3 +50,11 @@ nothing until statements for a period after 13 August 2026 are stored.
   page, a refusing NSE or Yahoo was asked on and its silence counted as an answer, new results days came three months late, a dead database was asked for every Den
   row, stored holdings vanished when NSE refused, a past meeting shown as coming, a corrected filing never read.
 - Mutation check: 71 of 71 guards caught. Full local suite: 6,175 passed, none failed, in three parts and in GitHub's own order.
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#291 squash-merged 17:36 IST 24 Dec 2026 under the owner's order of 23 Dec ("ship company facts after news and
+labels once all 12 checks pass") and of 24 Dec ("Keep shipping the earlier approved"). All 12 CI checks passed on a34ce75 at 17:34 IST; full
+local suite 6,175 passed, in three parts and in GitHub's own order. Merged after the close: the 17:30 news job had finished and the book had saved (17:36:02 IST), no job running, write_error None, pending exports 0. Main = `b586b056196f42a12be024e69d92987005948756`.
+Live 17:38 IST: `/healthz` `build_commit` = `b586b056196f42a12be024e69d92987005948756`, book save confirmed 17:37:57 IST by the new process,
+write_error None, pending exports 0.
