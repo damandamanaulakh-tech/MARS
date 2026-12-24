@@ -16,7 +16,7 @@ from typing import Dict, Optional
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 
-from .. import auth, db, state as app_state, storage_care
+from .. import auth, db, state as app_state, storage_care, trades_full
 from ..templating import templates
 
 
@@ -192,12 +192,21 @@ def _generate_all(only: str | None = None) -> Dict[str, Optional[str]]:
     if (getattr(portfolio, "owner_orders", None) or {}).get(_stop_reset_id):
         from web import stop_reset_apply
         writers.append(("stop_reset", lambda: stop_reset_apply.write_csv(portfolio)))
+    if only == trades_full.NAME:
+        # Row S55: the same trades with their segment and stored buy record. Made only when it
+        # is asked for (it reads the records the book moved to the database), and with strict
+        # reads: a database that does not answer gives no file, never one that lacks trades.
+        writers.append((trades_full.NAME, lambda: trades_full.write(
+            portfolio, app_state.cfg(), read_archive=lambda: db.list_trades(strict=True),
+            read_moved=db.read_trade_records)))
     for name, fn in writers:
         if only is not None and name != only:
             continue
         try:
             paths[name] = fn()
         except Exception:
+            # the page says "check engine logs": until row S55 nothing was written there
+            log.exception("report %s could not be made", name)
             paths[name] = None
     return paths
 
@@ -218,10 +227,18 @@ def reports_view(request: Request, generated: str | None = None,
                     rows = max(sum(1 for _ in fh) - 1, 0)
             except Exception:
                 rows = 0
-            files.append({"name": name, "path": p, "size_kb": size_kb, "rows": rows})
+            files.append({"name": name, "path": p, "size_kb": size_kb, "rows": rows,
+                          "ext": os.path.splitext(p)[1] or ".csv"})
         else:
-            files.append({"name": name, "path": None, "size_kb": 0.0, "rows": 0})
+            files.append({"name": name, "path": None, "size_kb": 0.0, "rows": 0, "ext": ".csv"})
     portfolio = app_state.portfolio()
+    # Row S55: listed, not made, on a page view. Its count needs the archive only once the book
+    # is full (as the Trades page does), and counts what the file will hold: not the trades
+    # archived as the time before MARS.
+    from trading.paper import TRADES_DOC_CAP
+    in_book = len(portfolio.trades)
+    files.append({"name": trades_full.NAME, "path": "made on download", "size_kb": None, "ext": ".json",
+                  "rows": in_book + (db.count_archived_trades(listed=True) if in_book >= TRADES_DOC_CAP else 0)})
     scan_hist = list(reversed(portfolio.scan_history or []))[:50]
     return templates.TemplateResponse(
         request, "reports.html",
@@ -310,5 +327,6 @@ def download(request: Request, name: str):
     p = paths.get(name)
     if not p or not os.path.exists(p):
         return RedirectResponse("/reports?generated=missing", status_code=303)
-    filename = f"sourceborn_{name}.csv"
-    return FileResponse(p, media_type="text/csv", filename=filename)
+    ext = os.path.splitext(p)[1] or ".csv"
+    return FileResponse(p, media_type="application/json" if ext == ".json" else "text/csv",
+                        filename=f"sourceborn_{name}{ext}")
