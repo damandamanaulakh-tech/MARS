@@ -14,6 +14,13 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **25 DEC 01:38 IST (read first; supersedes the 24 Dec 23:34 bullet below for "what is live"). MAIN = `134e297` = New strategy
+  (PR #295, NEW-43, rows A20 / A21: test a floor or a limit on the closed trades, use it with one click), LIVE 01:38 IST 25 Dec**
+  (`/healthz build_commit`, save 01:37:54 IST, write_error None, pending 0). Queue: Shipment set 2 as ONE PR (parts 1 to 7 + part 8,
+  the stop judged on the day's close, behind a switch that starts OFF; NEW-54). **A TEST THAT READS THE REAL DATE AND A FIXED DATE
+  PASSES ONLY ON THE DAY IT WAS WRITTEN: PR #295's first run failed at 00:12 IST on such a test of S54. Set the fixed clock BEFORE
+  anything reads "today", and run the full suite once after midnight IST before a late-night push.** Part 8 had eight review rounds:
+  rounds 4 to 8 found no wrong sale and no change with the switch off; its remaining narrow switch-on cases are in its record's Limits.
 - **24 DEC 23:34 IST (read first; supersedes the 20:03 bullet below for "what is live"). MAIN = `a0428c7` = S7 part 2 (PR #294,
   NEW-42: a split NSE has not announced is read from Upstox's prices; half an announcement is held), LIVE 23:34 IST 24 Dec**
   (`/healthz build_commit`, save 23:33:43 IST, write_error None, pending 0). Queue, one PR at a time, each confirmed by the owner on
