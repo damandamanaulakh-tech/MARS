@@ -52,3 +52,10 @@ counted as a success; an error for the new year hid last year's inflation; two s
 - Full suite: 5,847 passed, 0 failed.
 - First push stopped by CI: the labels stood in `data/README.md`, a file the frozen study of 17 November keeps a fingerprint of. They have their own file now;
   no other row changes a file of that study.
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#287 squash-merged 05:49 IST 24 Dec 2026 under the owner's order of 23 Dec ("ship small rows after open interest once all 12
+checks pass"). All 12 CI checks passed on 8be0f5e; full local suite 5,847 passed; market closed, no job running, write_error None, pending exports 0.
+Main = `cbef2c3999eecfcd4fca0ab3557ba49696c1b632`. Live 05:51 IST: `/healthz` `build_commit` = `cbef2c3999eecfcd4fca0ab3557ba49696c1b632`, book save confirmed 05:50:49 IST by the new process,
+write_error None, pending exports 0; `/healthz` `memory.jobs` (memory per job) is there. Still to see: the world prices on the Dashboard after the 09:20 refresh.

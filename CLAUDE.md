@@ -14,6 +14,11 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **24 DEC 05:51 IST (read first; supersedes the 04:09 bullet below for "what is live"). MAIN = `cbef2c3` = small rows (PR #287: D5 D22 D24 D34 D36
+  D42 D43), LIVE 05:51 IST 24 Dec** (`/healthz build_commit`, save 05:50:49 IST, write_error None, pending 0). Queue after it, one PR at a time: more data
+  -> news and labels -> company facts -> newest ownership (NEW-44) -> S7 part 2 -> New strategy (needs NEW-48 under it) -> Shipment set 2 (parts 1 to 7
+  ready). **A deploy must leave the 459 files a frozen study keeps a fingerprint of (`research/combined_2026_11_17/runtime-assets.json`, data/README.md
+  among them) byte for byte as they are, or both combined-research checks fail.**
 - **24 DEC 04:09 IST (read first; supersedes the 03:07 bullet below for "what is live"). MAIN = `ac25104` = open interest (PR #286: D2 D45),
   LIVE 04:09 IST 24 Dec** (`/healthz build_commit`, save 04:09:33 IST, write_error None, pending 0). Queue after it, one PR at a time: small rows -> more
   data -> news and labels -> company facts -> newest ownership (NEW-44) -> S7 part 2 -> New strategy (needs NEW-48 under it) -> Shipment set 2.
