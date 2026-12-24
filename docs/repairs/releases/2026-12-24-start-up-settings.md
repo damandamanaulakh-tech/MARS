@@ -68,3 +68,12 @@ nothing new is bought until they are read (before: bought on the app's own numbe
 - Full local suite on top of more data: 5,972 passed, none failed.
   GitHub's first run failed ten tests of the 14:30 catch-up: it runs every test in one process, and an older test had left the shared book marked "save not confirmed", which the
   catch-up now reads first. No fault of the app; every web test starts with a clean mark now, and the suite was run in GitHub's order too: 5,972 passed.
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#289 squash-merged 13:39 IST 24 Dec 2026 under the owner's order of 24 Dec ("ship S54 after more data once all 12
+checks pass"). All 12 CI checks passed on 427b777 at 09:33 IST; full local suite 5,972 passed, in three parts and in GitHub's own order. Merged in
+market hours as the owner allowed on 22 Dec: the 09:20 rotation was complete, no job running, the 13:30 exit check had saved (13:36:48 IST),
+write_error None, pending exports 0. Main = `25615e5ec82fa141732d50572d14320b8c26dbe9`. Live 13:41 IST: `/healthz` `build_commit` = `25615e5ec82fa141732d50572d14320b8c26dbe9`, book save confirmed
+13:40:49 IST by the new process, write_error None, pending exports 0, `db.settings_read` true (the settings were read at this start).
+The merge waited from 09:33 to 13:39 IST: the morning rotation was running, then the session was stopped by the owner's usage limit.

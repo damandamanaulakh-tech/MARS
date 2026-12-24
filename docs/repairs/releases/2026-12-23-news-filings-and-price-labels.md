@@ -59,4 +59,4 @@ and the page totals move with it. The download's `price_source` column holds the
 - A second review of those fixes (23 Dec): 8 points on this row, all upheld, all fixed: a midday reading could put a stock on the scan list, "total order inflow"
   read as the order, "85,00,00,000/-" not read, a range with one rupee sign, dollars in crore, a scheme's or a tax amount read as the order, news
   triggers lost with a failed re-reading, the pre-open price dated yesterday. The 33 real orders of the week read the same after it.
-- Mutation check: 123 of 123 guards caught. Full local suite: 6,080 passed, none failed.
+- Mutation check: 123 of 123 guards caught. Full local suite: 6,141 passed, none failed.
