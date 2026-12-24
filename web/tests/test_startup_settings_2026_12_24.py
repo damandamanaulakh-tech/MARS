@@ -529,13 +529,16 @@ def test_a_page_opened_before_they_were_read_cannot_be_saved_over_them(monkeypat
 def test_a_try_that_could_not_buy_is_not_used_up(monkeypatch):
     from web import clock
     p = state.portfolio()
+    # 25 Dec 2026: the fixed clock is set BEFORE "today" is read. The date owed was taken from the real
+    # clock and the tick's "today" from the fixed one, so this test passed on 24 December only.
+    now = datetime(2026, 12, 24, 10, 0, tzinfo=clock.IST if hasattr(clock, "IST") else None)
+    monkeypatch.setattr(clock, "ist_now", lambda: now)
     monkeypatch.setattr(p, "rotation_report", {"daily_owed": {"date": clock.ist_today_iso()}})
+    assert p.rotation_report["daily_owed"]["date"] == "2026-12-24"
     monkeypatch.setattr("trading.calendars.is_trading_day", lambda *a: True)
     monkeypatch.setattr("trading.calendars.is_market_open", lambda *a: True)
     monkeypatch.delenv("SB_DISABLE_CATCHUP", raising=False)
     monkeypatch.setattr(scheduler, "daily_enabled", lambda: True)
-    now = datetime(2026, 12, 24, 10, 0, tzinfo=clock.IST if hasattr(clock, "IST") else None)
-    monkeypatch.setattr(clock, "ist_now", lambda: now)
     ran = []
     monkeypatch.setattr(scheduler, "catchup_scan_if_missed", lambda *a, **k: ran.append(1))
     monkeypatch.setattr(scheduler, "_degraded_halt", lambda where: True)
