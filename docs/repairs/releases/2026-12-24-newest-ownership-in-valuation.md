@@ -59,3 +59,12 @@ run on the same data as the list: all 200 agree.
   a closed guard was reused for 10, a future quarter was taken, a bad row hid a good one of its quarter.
 - Mutation check: 35 of 35 guards caught. The record's list of fields in `test_valuation_precompute_2026_10_21.py` has the new one.
 - Full suite: 6,232 passed, none failed, on top of S55 (main 99b2b1d), in three parts and in GitHub's own order.
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#293 squash-merged 20:01 IST 24 Dec 2026 under the owner's order of 24 Dec ("ship newest ownership
+after S55 once all 12 checks pass"). All 12 CI checks passed on 3c0baed at 20:00 IST; full local suite 6,232 passed, in three parts
+and in GitHub's own order. Merged after the close: book save confirmed 19:40:18 IST, write_error None, pending exports 0, no job running. Main = `d8585f7978c7567cf54e78892dccab03ab67f071`.
+Live 20:03 IST: `/healthz` `build_commit` = `d8585f7978c7567cf54e78892dccab03ab67f071`, book save confirmed 20:03:17 IST by the new process,
+write_error None, pending exports 0. The first valuation rebuild after this deploy (16:50 IST on a trading day) is the first to read
+the newest ownership figures; the before-and-after list on Reports is the runtime proof.
