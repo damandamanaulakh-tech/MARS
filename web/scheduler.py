@@ -2000,6 +2000,7 @@ def _valuation_precompute_body(where: str, p, cfg, _journal) -> dict:
             kept.append(t)
         try:
             sensex = cv._index_series("sensex_close")
+            cv._warm_owners(names, at_once=True)        # NEW-44: every stock's newest ownership in one read, a minute-old fault or not
             for i in range(0, len(names), VALUATION_PRECOMPUTE_CHUNK):
                 chunk = names[i:i + VALUATION_PRECOMPUTE_CHUNK]
                 if not stopped and not ctx.budget_spent():

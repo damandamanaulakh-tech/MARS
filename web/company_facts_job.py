@@ -7,9 +7,9 @@
 - announced results dates (NSE's board meetings), and the day each company told its
   results (NSE's list of all of them, one call);
 - brokers' ratings, estimates and the free float (Yahoo), once a month a stock.
-Shown on the Register, Scan and the stock's page. NOT read by the valuation: its
-foreign and Indian holding figures stay on the committed August 2026 file, because
-newer ones move some profit targets (the owner sees a before/after list first).
+Shown on the Register, Scan and the stock's page. The valuation reads the foreign and
+Indian institutions' holdings too, so a new filing can move a profit target (the owner
+saw the before/after list and said "Use newest ownership", 24 Dec 2026).
 """
 from __future__ import annotations
 
@@ -220,7 +220,7 @@ def _newest(feed: str) -> dict | None:
 def read(symbols) -> dict:
     """What trading/company_facts.py asks for: ownership, pledge and results date of some stocks."""
     from . import db
-    docs, pledge, dates = db.load_company_facts([*symbols, TOLD]), (_newest(PLEDGES) or {}).get("rows") or {}, (_newest(RESULTS) or {}).get("dates") or {}
+    docs, pledge, dates = db.load_company_facts([*symbols, TOLD], strict=True), (_newest(PLEDGES) or {}).get("rows") or {}, (_newest(RESULTS) or {}).get("dates") or {}
     told, today = (docs.get(TOLD) or {}).get("told") or {}, clock.ist_now().date().isoformat()
     return {s: {"quarters": (docs.get(s) or {}).get("quarters") or [], "analysts": (docs.get(s) or {}).get("analysts") or {},
                 "published": told.get(s) or {}, "pledge": pledge.get(s),

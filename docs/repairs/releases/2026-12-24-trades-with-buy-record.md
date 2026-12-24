@@ -75,3 +75,11 @@ same after the file is made.
   per-segment numbers against the engine's own, no write to the book or the database, nothing private in the file.
 - Mutation check: every breakage caught (78 of 78). Full local suite 6,205 passed, none failed, in three parts and in GitHub's own order (on top of company facts).
 - The Colab program for the owner's review (the formula web) reads a file made by this code: segment, record and settings arrive as written.
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#292 squash-merged 18:53 IST 24 Dec 2026 under the owner's order of 24 Dec ("Ship S55 next"). All 12 CI
+checks passed on 5a0ad81 at 18:51 IST; full local suite 6,205 passed, in three parts and in GitHub's own order. Merged after the
+close: the app idle, no job running, write_error None, pending exports 0. Main = `99b2b1d675c5a150fffbab35b0be118522f711d8`.
+Live 18:55 IST: `/healthz` `build_commit` = `99b2b1d675c5a150fffbab35b0be118522f711d8`, book save confirmed 18:54:57 IST by the new process,
+write_error None, pending exports 0. Reports now offers "trades with buy record.json"; the owner's own download is the runtime proof.
