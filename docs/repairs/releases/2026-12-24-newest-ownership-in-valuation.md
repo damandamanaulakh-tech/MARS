@@ -58,4 +58,4 @@ run on the same data as the list: all 200 agree.
   database guard for prices too, so the evening's targets would have been lost. Also: a fault was kept as "no filings" for 15 minutes, an answer from
   a closed guard was reused for 10, a future quarter was taken, a bad row hid a good one of its quarter.
 - Mutation check: 35 of 35 guards caught. The record's list of fields in `test_valuation_precompute_2026_10_21.py` has the new one.
-- Full suite: 6,140 passed, none failed (6,139 and the one field list above, run again after it).
+- Full suite: 6,232 passed, none failed, on top of S55 (main 99b2b1d), in three parts and in GitHub's own order.
