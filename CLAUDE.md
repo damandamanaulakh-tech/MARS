@@ -14,6 +14,14 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **24 DEC 23:34 IST (read first; supersedes the 20:03 bullet below for "what is live"). MAIN = `a0428c7` = S7 part 2 (PR #294,
+  NEW-42: a split NSE has not announced is read from Upstox's prices; half an announcement is held), LIVE 23:34 IST 24 Dec**
+  (`/healthz build_commit`, save 23:33:43 IST, write_error None, pending 0). Queue, one PR at a time, each confirmed by the owner on
+  24 Dec: New strategy (NEW-43) -> Shipment set 2 as ONE PR (parts 1 to 7 + part 8, the stop judged on the day's close, behind a
+  switch that starts OFF; worktree t8, NEW-54). **Part 8 had six review rounds on 24 Dec: rounds 4 to 6 found no wrong sale and no change with the
+  switch off (80, 40 and 60 random books identical to the old code), and each found narrow switch-on points in the fixes of the round
+  before. Ship set 2 with part 8 only after a round that finds nothing blocking and its points are closed.** The owner's 5-hour usage
+  limit stopped the session 21:25 to 23:30 IST on 24 Dec; the check-in trigger and the PR events waited in the queue until then.
 - **24 DEC 20:03 IST (read first; supersedes the 18:55 bullet below for "what is live"). MAIN = `d8585f7` = newest ownership in the
   valuation (PR #293, NEW-44, row D30 part 2), LIVE 20:03 IST 24 Dec** (`/healthz build_commit`, save 20:03:17 IST, write_error None,
   pending 0). Queue, one PR at a time, each confirmed by the owner on 24 Dec: S7 part 2 -> New strategy -> Shipment set 2 as ONE PR

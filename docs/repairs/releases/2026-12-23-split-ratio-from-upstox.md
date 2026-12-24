@@ -71,3 +71,12 @@ Independent reviews (readers and a skeptic each): the first, 15 points, 13 uphel
 separate); the third, 8 points, all upheld, none high. All are fixed. The most serious: the hold on a partial announcement ended by itself on the second
 or third session (first review), and a small part was applied by a step that runs before any price is asked (second review); both ended in a false stop
 loss. The third found the owner's sale and the Intraday close deciding small bonuses for stocks whose price they had not asked. Full suite pending.
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#294 squash-merged 23:32 IST 24 Dec 2026 under the owner's order of 24 Dec ("ship S7 part 2 after
+newest ownership once all 12 checks pass"). All 12 CI checks passed on e3d84c8 at 21:56 IST; full local suite 6,342 passed, in
+three parts and in GitHub's own order. Merged after the close: book save confirmed 21:42:30 IST, write_error None, pending exports 0, no job running. Main = `a0428c78db79e06a533c34107dce3809a6e851b6`.
+Live 23:34 IST: `/healthz` `build_commit` = `a0428c78db79e06a533c34107dce3809a6e851b6`, book save confirmed 23:33:43 IST by the new process,
+write_error None, pending exports 0. Runtime proof is the first held stock whose split NSE did not announce in full: its journal
+line and `/healthz` `corporate_actions` on that morning.
