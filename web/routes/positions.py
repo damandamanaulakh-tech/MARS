@@ -12,7 +12,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 
 from .. import auth, market_gate, nse_files, price_labels, sector_labels, state
 from ..templating import templates
-from trading import decision_evidence as de, quote_evidence as qe
+from trading import corporate_actions, decision_evidence as de, quote_evidence as qe
 from trading.paper import PaperPosition
 from trading import category_budget as category_budgets
 from trading.intraday_recovery import view as intraday_close_view
@@ -131,6 +131,13 @@ def _decay_floor_for(pos, cfg, cache: dict) -> float:
     return cache[mode]
 
 
+def _split_waiting(pos) -> str:
+    """Why a sale at a new-basis price waits: 'split_beyond' when the announced ratio
+    does not explain that price (row S7 part 2), else 'split_waiting' (row S20)."""
+    recs = (getattr(pos, "ca_pending", None) or {}).values()
+    return "split_beyond" if any(isinstance(r, dict) and r.get("beyond") and r.get("state") != "expired" for r in recs) else "split_waiting"
+
+
 def _ca_check_rows(pos) -> list:
     """Row S20: the splits/bonuses on this holding the price check has not
     applied - waiting for a price, held because the price did not move by the
@@ -139,8 +146,8 @@ def _ca_check_rows(pos) -> list:
     from trading.corporate_actions import UNPRICED_CHECKS, unproven_old_price
     out = []
     for key, rec in sorted((getattr(pos, "ca_pending", None) or {}).items()):
-        if not isinstance(rec, dict):
-            continue
+        if not isinstance(rec, dict) or rec.get("covered"):
+            continue                    # covered: a day inside a ratio read from Upstox, shown on its own record
         state = rec.get("state")
         if (state == "applied" and rec.get("check") in UNPRICED_CHECKS and not rec.get("proven_at")
                 and unproven_old_price(rec, rec.get("ref_price"))):
@@ -150,6 +157,8 @@ def _ca_check_rows(pos) -> list:
             state = "suspect" if rec.get("suspect_at") else "unproven"
         elif state not in ("waiting", "unconfirmed", "duplicate", "expired", "duplicate_closed"):
             continue
+        if rec.get("beyond") and state in ("waiting", "unconfirmed", "duplicate"):
+            state = "beyond"            # row S7 part 2: the price moved by much more than the announced ratio
         last = rec.get("last") or {}
         out.append({"key": key, "state": state, "subject": rec.get("subject") or key,
                     "ex_date": rec.get("ex_date"), "ratio": rec.get("ratio"),
@@ -964,7 +973,7 @@ def _owner_close(p, eng, ticker, price, reason, decision_of, now, expect_qty=Non
                 # is from before it
                 if why.endswith((":applied_today", ":unproven")):
                     return "split_old_price", why
-                return "split_waiting", why
+                return _split_waiting(pos), why
             if why.startswith("quote_stale"):
                 return "no_fresh_price", why
             if why.startswith(("market_closed_at_booking", "intraday_market_closed")):
@@ -978,14 +987,19 @@ def _owner_close(p, eng, ticker, price, reason, decision_of, now, expect_qty=Non
     return "closed", None
 
 
-def _absorb_first(eng):
+def _absorb_first(eng, typed=""):
     """Apply today's split/bonus to held names before an owner sale - the
     same step every engine pass takes first. Returns the tickers it changed.
-    Never raises; called before the book lock is taken."""
+    Never raises; called before the book lock is taken. `typed` = the holding
+    being sold at a typed price: an action still open is judged by its live
+    price first (row S7 part 2)."""
     try:
         before = {t: len(getattr(pos, "ca_applied", None) or [])
                   for t, pos in list(eng.portfolio.positions.items())}
         eng._absorb_corporate_actions("owner_sale")
+        if typed and corporate_actions.unresolved(eng.portfolio.positions.get(typed)):
+            prices, _live = state.marks([typed], max_age=_OWNER_FILL_MAX_AGE)
+            eng._absorb_corporate_actions("owner_sale_quote", prices, asked=[typed])
         return {t for t, pos in list(eng.portfolio.positions.items())
                 if len(getattr(pos, "ca_applied", None) or []) > before.get(t, 0)}
     except Exception:                                   # noqa: BLE001
@@ -1055,7 +1069,7 @@ def _sell_one(ticker: str, typed: str, shown: str = ""):
         return market_gate.blocked_redirect("/positions", _blocked)
 
     eng = state.engine()
-    if ticker in _absorb_first(eng) and typed:
+    if ticker in _absorb_first(eng, ticker if typed else "") and typed:
         # The screen the price was typed on showed the holding before today's
         # split/bonus; booking that price on the restated quantity would be
         # wrong. The owner sees the new quantity and sells again.
@@ -1078,7 +1092,7 @@ def _sell_one(ticker: str, typed: str, shown: str = ""):
                 # on the old basis of one already applied
                 held_why = held_out.get(ticker, "pending")
                 err = ("split_due_today" if held_why == "due_at_open"          # row S23
-                       else "split_waiting" if held_why == "pending" else "split_old_price")
+                       else _split_waiting(p.positions.get(ticker)) if held_why == "pending" else "split_old_price")
                 return RedirectResponse(f"/positions?error={err}&t={quote(ticker)}", status_code=303)
         px = prices.get(ticker)
         if px and px > 0 and live and (not isinstance(prices, qe.QuoteBatch) or qe.executable(prices, ticker, live_only=True)):
@@ -1122,7 +1136,7 @@ def _sell_one(ticker: str, typed: str, shown: str = ""):
         return RedirectResponse(f"/positions?error=already_sold&t={quote(ticker)}", status_code=303)
     if outcome == "no_fresh_price":
         return RedirectResponse(f"/positions?error=price_too_old&t={quote(ticker)}", status_code=303)
-    if outcome in ("split_waiting", "split_old_price", "split_due_today"):
+    if outcome in ("split_waiting", "split_beyond", "split_old_price", "split_due_today"):
         return RedirectResponse(f"/positions?error={outcome}&t={quote(ticker)}", status_code=303)
     if outcome == "left_open":
         return RedirectResponse(f"/positions?error=not_sold&t={quote(ticker)}&why={why[:60]}", status_code=303)
@@ -1212,6 +1226,8 @@ def _owner_sell_many(p, eng, tickers, reason, put_owner_gate):
             left_open.append(f"{t}: market closed before it was reached")
         elif outcome == "split_waiting":
             left_open.append(f"{t}: split/bonus not settled yet - the price shows it, the holding does not; left open")
+        elif outcome == "split_beyond":
+            left_open.append(f"{t}: the announced split/bonus does not explain the price - not settled yet; left open")
         elif outcome == "split_old_price":
             left_open.append(f"{t}: split/bonus applied - the price is still on the old share basis; left open")
         else:

@@ -250,6 +250,11 @@ def start_if_enabled() -> None:
         _SCHED.add_job(_fpi_sector_refresh, "cron", day_of_week="mon-fri", hour=19, minute=55, id="fpi_sector", max_instances=1)
         _SCHED.add_job(_ca_window_evening, "cron", day_of_week="mon-fri", hour=18, minute=40,
                        id="ca_window_evening")
+        # row S7 part 2: a held stock whose past prices Upstox has divided; after a restart
+        # the first exit check asks before it reads a stop (apply_corporate_actions_job)
+        from .split_from_upstox import run as _split_run
+        for _nh, _nm in ((8, 57), (9, 6)):
+            _SCHED.add_job(_split_run, "cron", day_of_week="mon-fri", hour=_nh, minute=_nm, args=[f"{_nh:02d}:{_nm:02d}"], id=f"split_prices_{_nh}", max_instances=1)
         from datetime import timedelta as _share_log_td
         _SCHED.add_job(_share_log_refresh, "date", args=["start-up"],
                        run_date=startup_catchup_run_date(ist, _share_log_td(seconds=60)),
@@ -762,6 +767,8 @@ def ask_nse_before_exit_check(where: str) -> None:
     try:
         if os.environ.get("SB_CA_FETCH_ON_APPLY", "1") != "0" and state.portfolio().positions:
             _ca_window_ask(where, wait=True)
+            from .split_from_upstox import first_of_day
+            first_of_day(where)                     # row S7 part 2
     except Exception:                               # noqa: BLE001
         log.exception("[%s] corporate-action ask before the exit check", where)
 
@@ -1380,6 +1387,8 @@ def apply_corporate_actions_job(where: str = "manual", today=None) -> list:
                 _ca_window_ask(where, wait=True)
             if not ca_window_today():
                 _note_ca_unknown_today(state.portfolio(), where)
+            from .split_from_upstox import first_of_day
+            first_of_day(where)                 # row S7 part 2: a restart lost the 08:57 reading
     except Exception:                           # noqa: BLE001
         log.exception("[%s] corporate-action fetch before the adjuster failed", where)
     try:
@@ -1519,6 +1528,8 @@ def _intraday_side_pass() -> str:
         return "skipped: a category rotation is running"
     if _degraded_halt("intraday 5-min"):
         return "skipped: new buys are paused"
+    from .split_from_upstox import first_of_day
+    first_of_day("intraday-5m")                     # row S7 part 2: this pass marks the holdings too; before the lock
     try:
         with holding_mode_lock(timeout=0):
             eng = state.engine()

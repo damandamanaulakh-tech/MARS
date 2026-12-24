@@ -44,10 +44,11 @@ def _clean():
     ("duplicate", "held as a likely revised date"),
     ("expired", "not carried out"),
     ("duplicate_closed", "the same action as one already applied"),
+    ("beyond", "moved by much more than this ratio"),
 ])
 def test_the_positions_row_names_an_action_the_check_has_not_applied(book, st, words):
     pos = _pos()
-    pos.ca_pending = {KEY: {"state": st, "ratio": 2.0, "ex_date": "2026-10-06",
+    pos.ca_pending = {KEY: {"state": "waiting" if st == "beyond" else st, "beyond": st == "beyond", "ratio": 2.0, "ex_date": "2026-10-06",
                             "subject": "Bonus 1:1", "last": {"ref_price": 320.0, "ref_day": "2026-10-05",
                                                              "quote": 318.0}}}
     book.positions = {pos.ticker: pos}
@@ -55,7 +56,7 @@ def test_the_positions_row_names_an_action_the_check_has_not_applied(book, st, w
     assert f'data-ca-check="{st}"' in page and words in page and "ca_check_marker" in page
     # the hold is promised only while the action is open (review of 15 Dec)
     promise = "no sale, mark or check uses a price that already shows it"
-    assert (promise in page) == (st in ("waiting", "unconfirmed", "duplicate"))
+    assert (promise in page) == (st in ("waiting", "unconfirmed", "duplicate", "beyond"))
 
 
 def test_an_applied_action_shows_no_marker(book):
@@ -87,6 +88,19 @@ def test_an_owner_sale_on_the_other_basis_is_refused_with_its_own_message(book):
     page = _owner().get(f"/positions?error=split_waiting&t={pos.ticker}").text
     assert 'data-split-waiting="1"' in page and "Nothing was sold" in page
     assert "within 30 minutes" not in page and "Upstox login" in page
+
+
+def test_an_owner_sale_far_beyond_the_announced_ratio_has_its_own_message(book):
+    """Row S7 part 2: only a part of the day's action on record."""
+    ex, prev = _sessions()
+    pos = _pos()
+    pos.session_marks = {prev: 320.0}
+    pos.ca_pending = {f"BLSE|{ex}": {"state": "waiting", "beyond": True, "ratio": 1.5, "ex_date": ex, "subject": "Bonus 1:2"}}
+    book.positions = {pos.ticker: pos}
+    r = _owner().post(f"/positions/{pos.ticker}/sell", data={"price": "107", "shown_qty": "100"}, follow_redirects=False)
+    assert _q(r)["error"] == ["split_beyond"] and book.positions[pos.ticker].qty == 100
+    page = _owner().get(f"/positions?error=split_beyond&t={pos.ticker}").text
+    assert 'data-split-beyond="1"' in page and "Nothing was sold" in page and "08:57" in page
 
 
 def test_an_owner_sale_at_an_old_price_on_the_day_of_the_restatement_has_its_own_message(book):

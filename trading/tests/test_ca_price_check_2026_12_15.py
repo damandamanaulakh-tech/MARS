@@ -58,6 +58,11 @@ def eng(tmp_path):
     return TradingEngine(cfg, p)
 
 
+#: a pass that asked for the holding's price and got none (row S7 part 2: only such a
+#: pass, or one with a price, applies a ratio the price cannot tell)
+NO_PRICE = qe.QuoteBatch({}, evidence={})
+
+
 def _run(eng, act, quotes=None, now=AT_10, today=TODAY, asked=None):
     acts = act if isinstance(act, list) else [act]
     if asked is None and isinstance(quotes, qe.QuoteBatch) and not quotes:
@@ -171,7 +176,8 @@ def test_without_a_quote_a_decisive_action_waits_and_stored_history_is_not_trust
 def test_a_small_bonus_is_applied_on_the_company_ratio_as_before(eng):
     pos = _pos()
     eng.portfolio.positions = {pos.ticker: pos}
-    applied = _run(eng, _act(ratio=1.5, subject="Bonus 1:2"))
+    assert _run(eng, _act(ratio=1.5, subject="Bonus 1:2")) == [] and pos.qty == 100        # its price has not been asked yet
+    applied = _run(eng, _act(ratio=1.5, subject="Bonus 1:2"), NO_PRICE)
     assert len(applied) == 1 and pos.qty == 150
     assert applied[0]["price_check"]["status"] == "not_decisive"
     assert "company's announced ratio" in applied[0]["why"]
@@ -322,9 +328,9 @@ def test_the_fallback_never_applies_a_second_row_with_the_same_ratio(eng):
     first = _act(ratio=1.5, subject="Bonus 1:2")
     again = _act(ratio=1.5, ex="2026-12-17", subject="Bonus 1:2")
     other = _act(ratio=1.25, ex="2026-12-17", subject="Bonus 1:4")
-    assert len(_run(eng, first)) == 1 and pos.qty == 150
+    assert len(_run(eng, first, NO_PRICE)) == 1 and pos.qty == 150
     day = datetime(2026, 12, 17, 5, 0)
-    assert _run(eng, [first, again], today=date(2026, 12, 17), now=day) == []
+    assert _run(eng, [first, again], NO_PRICE, today=date(2026, 12, 17), now=day) == []
     assert pos.qty == 150 and pos.ca_pending["BLSE|2026-12-17"]["duplicate_of"] == [KEY]
     assert pos.ca_pending["BLSE|2026-12-17"]["state"] == "duplicate"
     line = _journal(eng, "CORPORATE_ACTION_UNCONFIRMED")[-1]
@@ -332,8 +338,8 @@ def test_the_fallback_never_applies_a_second_row_with_the_same_ratio(eng):
     eng.portfolio.positions = {}
     pos2 = _pos(marks={})
     eng.portfolio.positions = {pos2.ticker: pos2}
-    _run(eng, first)
-    assert len(_run(eng, [first, other], today=date(2026, 12, 17), now=day)) == 1
+    _run(eng, first, NO_PRICE)
+    assert len(_run(eng, [first, other], NO_PRICE, today=date(2026, 12, 17), now=day)) == 1
     assert pos2.qty == 187                                # 150 x 1.25, floored
 
 

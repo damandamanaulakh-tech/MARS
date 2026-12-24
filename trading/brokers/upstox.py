@@ -282,7 +282,7 @@ class UpstoxClient:
             return None
 
     def ask_daily_candles(self, instrument_key: str, from_date: str,
-                          to_date: str) -> Optional["object"]:
+                          to_date: str, timeout: float = 30.0) -> Optional["object"]:
         """get_daily_candles, but a request Upstox refused or did not answer
         RAISES. None then means one thing: no candles in that window (measured
         23 Dec 2026 - a year before the listing answers 200 with none). Row D27."""
@@ -290,7 +290,7 @@ class UpstoxClient:
         headers = (self._auth_headers() if self.access_token
                    else {"accept": "application/json"})
         url = f"{HIST_URL}/{quote(instrument_key, safe='')}/day/{to_date}/{from_date}"
-        r = httpx.get(url, headers=headers, timeout=30.0)
+        r = httpx.get(url, headers=headers, timeout=timeout)
         r.raise_for_status()
         candles = (r.json().get("data") or {}).get("candles") or []
         if not candles:

@@ -138,7 +138,7 @@ def test_scan_absorbs_before_its_kill_switch_reads_live_marks():
     from pathlib import Path
     src = Path(__file__).resolve().parents[2].joinpath("trading", "engine.py").read_text()
     body = src[src.index("    def scan("):src.index("    def refresh(")]
-    assert body.index('self._absorb_corporate_actions("scan")') < body.index("check_kill_switch(")
+    assert body.index('self._absorb_corporate_actions("scan"') < body.index("check_kill_switch(")
 
 
 def test_on_the_ex_date_the_restatement_waits_for_the_open(eng):

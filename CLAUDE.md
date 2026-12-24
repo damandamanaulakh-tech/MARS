@@ -14,6 +14,12 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **24 DEC 20:03 IST (read first; supersedes the 18:55 bullet below for "what is live"). MAIN = `d8585f7` = newest ownership in the
+  valuation (PR #293, NEW-44, row D30 part 2), LIVE 20:03 IST 24 Dec** (`/healthz build_commit`, save 20:03:17 IST, write_error None,
+  pending 0). Queue, one PR at a time, each confirmed by the owner on 24 Dec: S7 part 2 -> New strategy -> Shipment set 2 as ONE PR
+  (parts 1 to 7 + part 8, the stop judged on the day's close, behind a switch that starts OFF; worktree t8, NEW-54: four review rounds,
+  each found real faults in the round before - do not ship it before a round comes back clean). **A change to a scheduler function's
+  arguments breaks older tests that stub it (`_exit_pass_due`, `_session_refresh`): run the FULL suite before trusting a row's own tests.**
 - **24 DEC 18:55 IST (read first; supersedes the 17:38 bullet below for "what is live"). MAIN = `99b2b1d` = S55, the fuller closed-trades
   download (PR #292, NEW-53), LIVE 18:55 IST 24 Dec** (`/healthz build_commit`, save 18:54:57 IST, write_error None, pending 0). Queue, one
   PR at a time, each confirmed by the owner on 24 Dec ("ship ... once all 12 checks pass"): newest ownership (NEW-44) -> S7 part 2 -> New
