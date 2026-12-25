@@ -7194,5 +7194,33 @@
     "deployment_revision": "3f249c6ddbf745979f1ca1ae7381ae7170da6f59",
     "source_sheet": "",
     "source_row": "S57"
+  },
+  {
+    "id": "NEW-57",
+    "priority": "P1",
+    "area": "Exits",
+    "finding": "The app verifies a year's calendar only when it holds NSE's whole holiday list, and it held 2026 alone. From 1 Jan 2027 a public one-minute price is refused (session_calendar_unverified), so no stop, target or trail can sell before the owner's daily login; nine NSE holidays of 2027 count as open days.",
+    "impact": "Holdings under their stop stay unsold until the login; the Intraday scan and the sector and index alarms stand still; scans and exit checks run on nine holidays.",
+    "source_severity": "HIGH",
+    "source_status": "Owner, 2 Dec 2026 (row S9)",
+    "updated_state": "BUILT",
+    "review_note": "",
+    "draft_state": "BUILT",
+    "proposed_fix": "trading/nse_holidays.py holds NSE circular NSE/CMTR/78111 of 22 Dec 2026 and is handed to the calendar when the package loads; the two fingerprinted calendar files stay as they are.",
+    "effort": "S",
+    "source_evidence": "MARS Upgrade Table row S9; EXIT_RULE_AUDIT_2026-12-01.md",
+    "source_origin": "Owner, 2 Dec 2026",
+    "owner_decision": "2 Dec 2026: \"yes add holiday list\"; 3 Dec 2026: \"Put it on hold for now; update when NSE publishes.\"",
+    "owner_note": "",
+    "current_evidence": "docs/repairs/releases/2026-12-25-nse-holidays-2027.md",
+    "related_id": "INTRA-005",
+    "acceptance": "Live before 1 Jan 2027, 09:15 IST: every date equals NSE's circular, no other year changes, and a stop can sell before the login on 1 Jan 2027.",
+    "workflow": "IN_PROGRESS",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "Own tests pass; 17 of 17 deliberate breakages noticed; two readers and a skeptic found nothing blocking; full suite passed, on today's date and with the clock at 4 Jan 2027.",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": "S9"
   }
 ]

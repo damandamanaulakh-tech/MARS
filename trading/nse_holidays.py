@@ -10,6 +10,10 @@ To add a year: take the dates from NSE's own yearly circular of the CAPITAL
 MARKET segment, "Trading holidays for the calendar year ...". Never guess one,
 and never take the clearing house's SETTLEMENT holidays: banks close on some
 days on which shares still trade (in 2027: 19 Feb, 1 Apr, 7 Apr, 20 May).
+What the two files say of 2027 in their own comments (only fixed holidays
+known), and the label "verified_regular_sessions_2026" that one of them writes
+beside bars of any verified year, are out of date and stay: they may not change.
+
 A year with no list stays unverified, as before: nothing is bought or sold on
 the public one-minute prices of that year.
 """

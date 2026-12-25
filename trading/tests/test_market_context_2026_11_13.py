@@ -94,6 +94,8 @@ def test_missing_or_unproved_windows_stay_unknown(mutation):
     elif mutation=='unverified_year': now=NOW.replace(year=2028)
     c=compare('TCS.NS',stock,daily(),daily(),identity(),now,lookback=2)
     assert c['stock']['return_pct'] is None and c['stock_vs_sector_pp'] is None
+    # a year without NSE's list has no window at all; the other gaps are in the prices
+    assert (c['stock']['reason']=='insufficient_completed_window') is (mutation=='unverified_year')
 
 
 def test_intraday_uses_completed_end_times_and_never_daily_sector_substitute():

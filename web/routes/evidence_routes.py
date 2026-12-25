@@ -51,6 +51,8 @@ def _text(value):
         return "; ".join(f"{k.replace('_', ' ')}: {_text(v)}" for k, v in value.items())
     if isinstance(value, (tuple, list)):
         return ", ".join(_text(v) for v in value) or "None"
+    if str(value).startswith("verified_regular_sessions"):
+        return "verified NSE sessions"      # the stored label names 2026 in every year: it is written in a fingerprinted file
     return str(value)
 
 

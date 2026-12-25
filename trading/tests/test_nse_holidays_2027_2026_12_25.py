@@ -129,9 +129,9 @@ def test_the_five_session_window_runs_over_new_year_and_over_a_holiday():
         "2027-04-09", "2027-04-12", "2027-04-13", "2027-04-16", "2027-04-20"]
 
 
-def _refresh_at(tmp_path, monkeypatch, utc: str, bar: str):
-    """One holding 10% under its buy price, no login: the real exit check on a
-    public one-minute price."""
+def _refresh_at(tmp_path, monkeypatch, utc: str, bar: str | None):
+    """One holding 10% under its buy price and the real exit check, on a public
+    one-minute price (no login) or, with no bar, on Upstox's own last price."""
     from freezegun import freeze_time
     from trading.config import Config
     from trading.engine import TradingEngine
@@ -150,8 +150,9 @@ def _refresh_at(tmp_path, monkeypatch, utc: str, bar: str):
         def quotes(tickers, upstox_client=None):
             b = qe.QuoteBatch({t: last for t in tickers if t == "DOWN.NS"})
             for t in b:
-                b.evidence[t] = qe.make(last, "upstox_1min_delayed", provider_at=bar, interval="1m",
-                                        timestamp_kind="bar_start")
+                b.evidence[t] = (qe.make(last, "upstox_1min_delayed", provider_at=bar, interval="1m",
+                                         timestamp_kind="bar_start") if bar else
+                                 qe.make(last, "upstox", datetime.fromisoformat(utc)))
             return b
         monkeypatch.setattr("trading.engine.routed_fetch_quotes", quotes)
         monkeypatch.setattr("trading.engine.fetch_daily", lambda t, period="6mo": {
@@ -171,9 +172,12 @@ def test_on_the_first_session_of_2027_a_stop_is_sold_before_the_login(tmp_path, 
     assert p.trades[-1].trade_evidence["exit"]["quote"]["source"] == "upstox_1min_delayed"
 
 
-def test_on_a_2027_holiday_nothing_is_sold(tmp_path, monkeypatch):
-    p = _refresh_at(tmp_path, monkeypatch, "2027-03-10 04:31:20", "2027-03-09T15:29:00+05:30")
-    assert not p.trades and "DOWN.NS" in p.positions
+@pytest.mark.parametrize("day,sold", [("2027-03-09", True), ("2027-03-10", False), ("2027-03-11", True)])
+def test_logged_in_on_a_holiday_yesterday_s_price_sells_nothing(day, sold, tmp_path, monkeypatch):
+    """After a login Upstox answers on a closed day too, with its last trade and
+    no time on it: only the calendar can stop that sale."""
+    p = _refresh_at(tmp_path, monkeypatch, day + " 04:31:20", None)
+    assert bool(p.trades) is sold and ("DOWN.NS" in p.positions) is not sold
 
 
 def test_the_monthly_expiry_moves_off_a_2027_holiday():
@@ -184,3 +188,10 @@ def test_mars_den_names_both_checked_years():
     from web import state
     from web.routes.den_routes import _entry_rules_block
     assert _entry_rules_block(state.cfg(), state.portfolio())["intraday"]["years"] == [2026, 2027]
+
+
+def test_a_decision_page_does_not_call_a_2027_session_calendar_2026():
+    from web.routes.evidence_routes import _text
+    _, info = ib.validate(None, datetime.fromisoformat("2027-01-04T10:30:00+05:30"), min_bars=2)
+    assert info["calendar_status"] == "verified_regular_sessions_2026"         # as stored: the file may not change
+    assert "calendar status: verified NSE sessions;" in _text(info) + ";" and "2026" not in _text(info)
