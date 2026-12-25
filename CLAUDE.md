@@ -18,7 +18,7 @@ Atlas, not in any repo — repo moves never touch money or memory.
   scan's or Ocean's "looked at, not bought" lines older than 90 full days go into a checked xz file (collections `journal_files`,
   `journal_file_parts`; download on Reports > Stored data), then leave `journal_archive`. **First removal: the lines of 12 Nov 2026 on 11 Feb 2027.
   From then on check `/healthz journal_files.last_run` after 23:10; no other code may remove a journal line (a test lists every removal call in
-  the app).** `journal_files.put_back(db, day)` puts a day back byte for byte. **A lease alone does not protect a stored file: a copy that slept
+  the app).** `journal_files.put_back(db._DB, day)` puts a day back byte for byte. **A lease alone does not protect a stored file: a copy that slept
   through another's turn can still write. Give every file its own id and make each step conditional on it.** D11's other proposals (90 days for
   raw FII/DII answers and news, 50 backtests) are NOT approved.
 - **25 DEC 10:06 IST (read first; supersedes the 06:36 bullet below for "what is live"). MAIN = `a94af6c` = the formula web's research folder

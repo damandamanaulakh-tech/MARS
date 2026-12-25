@@ -277,7 +277,7 @@ def test_a_large_file_is_unpacked_a_little_at_a_time(source, monkeypatch):
 def test_a_day_without_refusals_needs_no_file(source):
     one = put(source, line(outcome="bought"))
     out = jf.file_old_lines(source, DUE)
-    assert out == {**jf.NOTHING, "looked": 1}
+    assert out == {**jf.NOTHING, "looked": 1} and head(source)["told"] is True      # nothing to say about it
     assert head(source)["state"] == "empty" and not list(source[jf.PARTS].find({})) and ids(source) == set(one)
 
 
@@ -410,6 +410,19 @@ def test_the_fingerprint_is_checked_before_the_last_piece_is_given_out(source, m
     assert len(got) == h["pieces"] - 1
 
 
+def test_a_harmed_first_piece_of_two_names_the_day(live, monkeypatch):
+    """The fingerprint is asked before the last piece only: the unpacker meets the harm first."""
+    monkeypatch.setattr(jf, "PIECE", 500)
+    rows = _stopped_before_removal(live.source, monkeypatch, 9)
+    h = head(live.source)
+    assert h["pieces"] > 1
+    part = live.source[jf.PARTS].find_one({"_id": jf._part(h, 0)})
+    live.source[jf.PARTS].replace_one({"_id": part["_id"]}, {**part, "data": b"\xff" * 40 + bytes(part["data"])[40:]})
+    out = jf.run()
+    assert "the file of 2026-11-12 cannot be unpacked; of its 9 lines 9 are still in the journal" in out["error"] and ids(live.source) == set(rows)
+    assert head(live.source)["fault"] in jf.section()["months"][0]["faults"]
+
+
 def test_the_whole_file_is_read_before_the_first_line_goes(source, monkeypatch):
     monkeypatch.setattr(jf, "PIECE", 60)
     monkeypatch.setattr(jf, "BATCH", 1)
@@ -425,6 +438,52 @@ def test_pieces_without_their_record_are_left_alone(source):
     source[jf.PARTS].insert_one({"_id": f"{DAY}#00000", "data": b"perhaps the only copy"})
     assert "without its record" in jf.file_old_lines(source, DUE)["error"]
     assert ids(source) == set(rows) and source[jf.PARTS].find_one({"_id": f"{DAY}#00000"}) and head(source) is None
+
+
+def test_a_day_that_cannot_be_done_does_not_hold_up_the_others(live, monkeypatch):
+    live.day("2027-02-16")                                                          # 12 to 17 Nov are due
+    rows = {d: put(live.source, line(ts=f"2026-11-{d}T05:00:00+00:00"))[0] for d in range(12, 18)}
+    live.source[jf.PARTS].insert_one({"_id": "2026-11-14#other#00000", "data": b"perhaps the only copy"})
+    live.source[jf.FILES].insert_one({"_id": "2026-11-16", "state": "odd"})
+    out = jf.run()
+    assert out["days"] == ["2026-11-12", "2026-11-13", "2026-11-15", "2026-11-17"] and out["left"] == 2
+    assert "2026-11-14" in out["error"] and "'odd'" in out["error"] and ids(live.source) == {rows[14], rows[16]}
+    assert [r["action"] for r in live.book.decision_journal] == ["OLD_REFUSALS_FILED", "OLD_REFUSALS_NOT_FILED"]
+    read = {d: head(live.source, f"2026-11-{d}")["read_at"] for d in (12, 13, 15, 17)}
+    for _ in range(4):
+        jf.run()                                                                    # the same trouble is not told every evening
+    assert len(live.book.decision_journal) == 2 and "2026-11-14" in jf.section()["error"]
+    assert all(head(live.source, f"2026-11-{d}")["read_at"] > at for d, at in read.items())        # and the files are read again all the same
+    live.source[jf.PARTS].delete_one({"_id": "2026-11-14#other#00000"})
+    live.source[jf.FILES].delete_one({"_id": "2026-11-16"})
+    assert jf.run()["left"] == 0 and jf.section()["error"] == "" and not ids(live.source)
+
+
+def test_many_days_that_cannot_be_done_are_named_shortly(source):
+    for d in range(12, 18):
+        source[jf.FILES].insert_one({"_id": f"2026-11-{d}", "state": "odd"})
+    out = jf.file_old_lines(source, "2027-02-16")
+    assert out["left"] == 6 and out["error"].count("odd") == 3 and out["error"].endswith("; and 3 more days")
+
+
+def test_a_file_harmed_half_way_through_the_removal_says_what_is_left(page, monkeypatch):
+    """The one case in which lines can be in neither place: the owner must be told, not calmed."""
+    _stopped_before_removal(page.source, monkeypatch)
+    gone = sorted(ids(page.source))[:2]
+    for i in gone: page.source["journal_archive"].delete_one({"_id": i})
+    part = page.source[jf.PARTS].find_one({})
+    page.source[jf.PARTS].delete_one({"_id": part["_id"]})
+    for _ in range(3):
+        jf.run()
+    said = page.book.decision_journal
+    assert sorted(r["action"] for r in said) == ["OLD_REFUSALS_FILE_NOT_WHOLE", "OLD_REFUSALS_NOT_FILED"]
+    assert all("of its 6 lines 4 are still in the journal" in r["why"] for r in said)
+    assert "Not whole any more: piece 1 of 1 of the file of 2026-11-12 is missing; of its 6 lines 4 are still in the journal" in page.text()
+    page.source[jf.PARTS].insert_one(part)                                          # the piece comes back from a backup
+    assert jf.file_day(page.source, DAY, DUE)["fault"] == "" and head(page.source)["fault"] == ""
+    jf.run()
+    assert not ids(page.source) and head(page.source)["fault"] == "" and "Not whole any more" not in page.text()
+    assert [r["action"] for r in said][2:] == ["OLD_REFUSALS_FILED"]
 
 
 def test_a_record_that_says_something_unknown_stops_it(source):
@@ -579,6 +638,10 @@ def test_the_job_says_in_the_journal_what_it_did(live):
     said = live.book.decision_journal
     assert [r["action"] for r in said] == ["OLD_REFUSALS_FILED"] and said[0]["lines"] == 2 and said[0]["days"] == [DAY]
     assert "2 lines" in said[0]["why"] and "12 Nov 2026" in said[0]["why"] and live.book.saves == 1
+    was = head(live.source)
+    live.source[jf.FILES].replace_one({"_id": DAY}, {**was, "bytes": 5 * 1048576, "told": False})
+    assert jf.section()["months"][0]["mb"] == 5.0 and "(5.0 MB in all)" in jf._news(live.source, SimpleNamespace(decision_journal=[]))[0][0]["why"]
+    live.source[jf.FILES].replace_one({"_id": DAY}, was)
     assert live.docs[jf.STATUS_DOC]["last"]["error"] == "" and jf.status()["last_run"]["lines"] == 2
     jf.run()
     assert len(said) == 1 and live.book.saves == 1                                  # nothing left, nothing said
@@ -604,9 +667,11 @@ def test_a_clean_run_clears_the_old_error_even_when_the_day_had_nothing(live, mo
     assert jf.run()["looked"] == 1 and jf.section()["error"] == "" and len(live.book.decision_journal) == 1
 
 
-def test_lines_that_stay_are_told(live, monkeypatch):
+def test_lines_that_stay_are_told_also_after_a_run_that_died(live, monkeypatch):
     monkeypatch.setattr(jf, "_text", lambda doc, raw: None)
     put(live.source, line())
+    jf.file_old_lines(live.source, DUE)                                             # and the process ended
+    jf.run()
     jf.run()
     assert [(r["action"], r["lines"]) for r in live.book.decision_journal] == [("OLD_REFUSALS_STAY", 1)] and len(ids(live.source)) == 1
 
@@ -622,10 +687,9 @@ def test_a_day_that_was_filed_is_told_even_when_the_turn_is_lost_after_it(live, 
         return real(source, day, *a)
     with monkeypatch.context() as m:
         m.setattr(jf, "file_day", second_loses)
-        assert jf.run()["busy"]                                                     # the copy that took over says what was filed
-    assert [r["action"] for r in live.book.decision_journal] == ["OLD_REFUSALS_STAY"] and jf.section()["error"] == ""
+        assert jf.run()["busy"] and live.book.decision_journal == [] and not live.docs      # the copy that took over says it
     jf.run()
-    assert [r.get("days") for r in live.book.decision_journal] == [None, [DAY, "2026-11-13"]]
+    assert [r.get("days") for r in live.book.decision_journal] == [[DAY, "2026-11-13"], None] and "1 lines older" in live.book.decision_journal[1]["why"]
 
 
 def test_before_the_first_day_is_due_the_database_is_not_asked(live, monkeypatch):
@@ -653,11 +717,15 @@ def test_a_removal_is_told_even_when_the_app_ended_before_it_said_so(live, monke
     good = live.book.save
     live.book.save = lambda: False                                                  # the book was not stored: not told yet
     jf.run()
+    assert head(live.source)["told"] is False and head(live.source, "2026-11-13")["told"] is False
     live.book.save = good
     jf.run()
-    assert [(r["action"], r["days"], r["lines"]) for r in live.book.decision_journal] == [("OLD_REFUSALS_FILED", [DAY, "2026-11-13"], 2)] * 2
+    said = [("OLD_REFUSALS_FILED", [DAY, "2026-11-13"], 2)]
+    assert [(r["action"], r["days"], r["lines"]) for r in live.book.decision_journal] == said          # it was waiting in the book: not said twice
+    assert head(live.source)["told"] is True and head(live.source, "2026-11-13")["told"] is True
+    live.source[jf.FILES].update_one({"_id": DAY}, {"$set": {"told": False}})       # stored, but the mark was not
     jf.run()
-    assert len(live.book.decision_journal) == 2
+    assert len(live.book.decision_journal) == 1 and head(live.source)["told"] is True
 
 
 def test_a_stored_file_that_is_no_longer_whole_is_found_and_named(page, monkeypatch):
@@ -670,15 +738,45 @@ def test_a_stored_file_that_is_no_longer_whole_is_found_and_named(page, monkeypa
     was = parts.find_one({"_id": jf._part(head(page.source, "2026-11-13"), 0)})
     parts.delete_one({"_id": was["_id"]})
     monkeypatch.setattr(jf, "REREAD_DAYS", 3)                                       # one of the three each evening, longest ago first
-    told = []
-    for _ in range(3):
-        told += jf.run()["bad"]
-    assert told == ["2026-11-13"] and [r["action"] for r in page.book.decision_journal] == ["OLD_REFUSALS_FILE_NOT_WHOLE"]
+    for _ in range(6):
+        jf.run()
+    said = page.book.decision_journal
+    assert [(r["action"], r["days"]) for r in said] == [("OLD_REFUSALS_FILE_NOT_WHOLE", ["2026-11-13"])]        # once, however often it is read
     assert "Not whole any more: piece 1 of 1 of the file of 2026-11-13 is missing" in page.text()
     parts.insert_one(was)
     for _ in range(3):
-        assert jf.run()["bad"] == []
-    assert "Not whole any more" not in page.text()
+        jf.run()
+    assert "Not whole any more" not in page.text() and len(said) == 1
+
+
+def test_a_thirtieth_of_the_files_each_evening_and_not_for_ever(source, monkeypatch):
+    for i in range(61):
+        source[jf.FILES].insert_one({"_id": f"2027-{i:03d}", "file": "f", "state": "done", "read_at": f"{i:03d}", "pieces": 0, "lines": 0, "bytes": 0})
+    read = []
+    monkeypatch.setattr(jf, "read_day", lambda parts, h: read.append(h["_id"]) or iter(()))
+    jf.reread(source[jf.FILES], source[jf.PARTS])
+    assert read == ["2027-000", "2027-001", "2027-002"]                             # 61 / 30, rounded up; longest ago first
+    for _ in range(20):
+        jf.reread(source[jf.FILES], source[jf.PARTS])
+    assert len(set(read)) == 61
+    clock = [0.0]
+    monkeypatch.setattr(jf.time, "monotonic", lambda: clock.__setitem__(0, clock[0] + 70) or clock[0])
+    read.clear()
+    jf.reread(source[jf.FILES], source[jf.PARTS])
+    assert len(read) == 1                                                           # two minutes an evening
+
+
+def test_a_trouble_while_reading_again_is_told_with_what_was_found_before_it(live, monkeypatch):
+    live.day("2027-02-13")
+    put(live.source, *[line(ts=f"2026-11-{d}T05:00:00+00:00") for d in (12, 13, 14)])
+    jf.run()
+    live.book.decision_journal.clear()
+    live.source[jf.PARTS].delete_one({"_id": jf._part(head(live.source, "2026-11-13"), 0)})        # read next: the 12th was read last
+    monkeypatch.setattr(jf, "REREAD_DAYS", 1)
+    real = jf.read_day
+    monkeypatch.setattr(jf, "read_day", lambda parts, h: (_ for _ in ()).throw(OSError()) if h["_id"] == "2026-11-14" else real(parts, h))
+    jf.run()
+    assert [r["action"] for r in live.book.decision_journal] == ["OLD_REFUSALS_FILE_NOT_WHOLE", "OLD_REFUSALS_NOT_FILED"]
 
 
 @pytest.mark.parametrize("harm", ["not xz", "fewer lines"])
@@ -689,7 +787,26 @@ def test_other_ways_a_stored_file_can_be_harmed(source, harm):
     data = b"nothing of the kind" if harm == "not xz" else lzma.compress(b'{"_id": "1"}\n')
     source[jf.PARTS].replace_one({"_id": jf._part(h, 0)}, {"_id": jf._part(h, 0), "data": data})
     source[jf.FILES].update_one({"_id": DAY}, {"$set": {"bytes": len(data), "sha256": jf.hashlib.sha256(data).hexdigest()}})
-    assert jf.file_old_lines(source, DUE)["bad"] == [DAY] and head(source)["fault"]
+    jf.file_old_lines(source, DUE)
+    assert head(source)["fault"] and head(source)["fault_told"] is False
+
+
+def test_put_back_needs_a_whole_file(source, monkeypatch):
+    with pytest.raises(jf.Stop, match="there is no file of"):
+        jf.put_back(source, DAY)
+    monkeypatch.setattr(jf, "PIECE", 60)
+    put(source, *[line(ts=f"{DAY}T05:{i // 60:02d}:{i % 60:02d}+00:00") for i in range(130)])        # more than one group of 100
+    jf.file_old_lines(source, DUE)
+    h = head(source)
+    assert jf.put_back(source, DAY) == 130 and jf.file_old_lines(source, DUE)["days"] == []
+    source["journal_archive"].delete_many({"action": "SCAN_DECISION"})
+    source[jf.PARTS].delete_one({"_id": jf._part(h, h["pieces"] - 1)})
+    with pytest.raises(jf.Stop, match="is missing"):
+        jf.put_back(source, DAY)
+    assert not ids(source)
+    source[jf.FILES].replace_one({"_id": DAY}, {**h, "state": "writing"})
+    with pytest.raises(jf.Stop, match="there is no file of"):
+        jf.put_back(source, DAY)
 
 
 def test_no_server_name_reaches_the_open_health_page_or_the_owner(live, monkeypatch):
@@ -699,6 +816,17 @@ def test_no_server_name_reaches_the_open_health_page_or_the_owner(live, monkeypa
     jf.run()
     for said in (jf.status()["last_run"]["error"], jf.section()["error"], live.book.decision_journal[0]["why"]):
         assert "mongodb.net" not in said and "the database did not answer as it should (ServerSelectionTimeoutError)" in said
+
+
+@pytest.mark.parametrize("what", ["save_settings", "load_settings"])
+def test_a_status_that_cannot_be_stored_does_not_raise(live, monkeypatch, what):
+    put(live.source, line())
+    with monkeypatch.context() as m:
+        m.setattr(db, what, lambda *a, **k: (_ for _ in ()).throw(RuntimeError("database not connected")))
+        out = jf.run()
+    assert out["days"] == [DAY] and "RuntimeError" in out["error"] and jf.status()["last_run"]["error"] == out["error"]
+    jf.run()
+    assert [r["action"] for r in live.book.decision_journal] == ["OLD_REFUSALS_FILED"]             # told the next evening
 
 
 def test_it_runs_every_evening_after_the_market(monkeypatch):
@@ -737,6 +865,7 @@ def test_reports_says_what_goes_next_and_lists_the_files(page):
     jf.run()
     jf._text = real
     body = page.text()
+    assert jf._dates(["2026-12-30", "2027-01-04"]) == "30 Dec 2026 to 4 Jan 2027"
     assert "1 old line could not be read or copied exactly, so it stays in the journal." in body
     assert "November 2026 (12 Nov to 13 Nov 2026): 2 lines" in body and "December 2026 (1 Dec 2026): 1 line," in body
     assert body.index("December 2026") < body.index("November 2026 (") and "/reports/scan-refusals/2026-11.jsonl.xz" in body
@@ -748,7 +877,9 @@ def test_a_list_that_cannot_be_read_is_not_an_empty_list(page, monkeypatch):
     jf.run()
     monkeypatch.setattr(jf, "_heads", lambda *a: (_ for _ in ()).throw(OSError("slow")))
     body = page.text()
-    assert "The list of files could not be read just now" in body and "No file yet" not in body and "The last run stopped" not in body
+    assert "The list of files could not be read just now" in body and "No file yet" not in body and "The last run could not" not in body
+    monkeypatch.setattr(db, "is_connected", lambda: False)
+    assert jf.section()["unread"] is True
 
 
 def test_the_download_is_the_months_lines_and_the_owners_only(page):
@@ -786,7 +917,8 @@ def test_a_harmed_file_is_not_handed_out_as_whole(page):
 def test_a_saved_decision_that_went_says_where_it_is(page, monkeypatch):
     monkeypatch.setattr(db, "read_decision", lambda i: None)
     r = page.web.get("/decisions/" + "a" * 32)
-    assert r.status_code == 404 and "monthly files on Reports" in r.text
+    assert r.status_code == 404 and "is kept here for 90 days; older ones move to files on Reports" in r.text
+    assert "is kept here for 90 days; older ones move to files on" in page.web.get("/decisions").text
 
 
 def test_healthz_shows_the_last_run(live):
@@ -803,26 +935,30 @@ def test_healthz_shows_the_last_run(live):
 # ------------------------------------------------------------------ the rest of the app
 
 def test_no_other_code_removes_journal_lines():
-    """Every call in the app that can take records out of the database, by name. A new
-    one fails here, whatever it calls the collection, until it is looked at."""
-    root, found = Path(jf.__file__).resolve().parents[1], set()
+    """The calls in the app that take records out of the database, counted by file and
+    by what they are called on. One more, anywhere, fails here until it was looked at."""
+    root, found = Path(jf.__file__).resolve().parents[1], []
+    calls = {"delete_one", "delete_many", "find_one_and_delete", "DeleteOne", "DeleteMany", "drop_collection", "drop_database", "drop_indexes", "drop_index"}
+    words = {"$out", "$merge", "$replaceWith", "$replaceRoot", "$unset", "dropDatabase", "drop", "delete", "findAndModify", "renameCollection"}
     for f in [*root.glob("web/**/*.py"), *root.glob("trading/**/*.py"), *root.glob("scripts/**/*.py")]:
         if "tests" in f.parts:
             continue
         text = f.read_text()
-        mongo = "pymongo" in text or "_DB" in text or "journal_archive" in text or "collection" in text
+        mongo = any(w in text for w in ("pymongo", "_DB", "journal_archive", "collection"))
         for n in ast.walk(ast.parse(text)):
+            if isinstance(n, ast.ImportFrom) and (n.module or "").startswith("pymongo"):
+                found += [(f.name, a.name, "import") for a in n.names if a.name in calls]
             name = getattr(n, "attr", None) or getattr(n, "id", None)
-            if name in ("delete_one", "delete_many", "find_one_and_delete", "DeleteOne", "DeleteMany", "drop_collection", "drop_database", "drop_indexes", "drop_index"):
-                found.add((f.name, name, ast.unparse(n.value) if isinstance(n, ast.Attribute) else ""))
-            if name == "drop" and mongo and isinstance(n, ast.Attribute):
-                found.add((f.name, name, ast.unparse(n.value)))
-            if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value in ("$out", "$merge", "dropDatabase", "drop", "delete", "findAndModify"):
-                found.add((f.name, n.value, "text"))
-    assert found == {("journal_files.py", "delete_many", "archive"), ("journal_files.py", "delete_many", "parts"), ("journal_files.py", "delete_one", "files"),
-                     ("storage_care.py", "drop_database", "client"), ("db.py", "delete_one", "_DB.upstox_token"),
-                     ("db.py", "delete_many", "_DB.watchlist_snapshots"), ("db.py", "delete_many", "_DB.scan_readings"),
-                     ("bt_calibration_external_v1.py", "drop", "cal.sort_values(['side', '_sort'], ascending=[True, False])")}      # a table's column
+            if name in calls or name in ("drop", "rename") and mongo and isinstance(n, ast.Attribute):
+                found.append((f.name, name, ast.unparse(n.value) if isinstance(n, ast.Attribute) else ""))
+            if isinstance(n, ast.keyword) and n.arg == "dropTarget":
+                found.append((f.name, "dropTarget", ""))
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value in words:
+                found.append((f.name, n.value, "text"))
+    assert sorted(x for x in found if not x[2].startswith(("df", "d.", "frame", "cal."))) == sorted([
+        ("journal_files.py", "delete_many", "archive"), ("journal_files.py", "delete_many", "parts"), ("journal_files.py", "delete_one", "files"),
+        ("storage_care.py", "drop_database", "client"), ("storage_care.py", "drop_database", "client"), ("db.py", "$unset", "text"),
+        ("db.py", "delete_one", "_DB.upstox_token"), ("db.py", "delete_many", "_DB.watchlist_snapshots"), ("db.py", "delete_many", "_DB.scan_readings")])
 
 
 def test_the_monthly_restore_test_covers_the_files(source):

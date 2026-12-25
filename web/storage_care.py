@@ -47,8 +47,8 @@ RULES = {
     "journal_archive": ("The journal: every line that left the screen", "trades and your own actions always; scan refusals 90 days (approved 25 Dec 2026)",
                         "Nearly all of it is one line per stock a scan looked at and did not buy. After 90 days those go into a "
                         "compressed file you can download below, and only then leave the journal."),
-    "journal_files": ("Old scan refusals: the list of files", ALWAYS, "Tiny; one line per day filed."),
-    "journal_file_parts": ("Old scan refusals: the files", ALWAYS, "What left the journal after 90 days, at less than a tenth of its size. The app never removes it."),
+    "journal_files": ("Old scan refusals: the list of files", ALWAYS, "Tiny."),
+    "journal_file_parts": ("Old scan refusals: the files", ALWAYS, "What left the journal after 90 days, at about a tenth of its size. The app never removes it."),
     "ohlcv": ("Daily prices of every stock", ALWAYS, "Every scan reads it. Grows by one bar per stock a day."),
     "fundamentals": ("Company figures", ALWAYS, "Refreshed in place; barely grows."),
     "delivery_daily": ("NSE delivery figures, a document a day", ALWAYS, "About 0.1 MB a day; the past is not published again for ever."),
@@ -242,7 +242,7 @@ def run_drill(where: str) -> dict:
         day = next((c["part"] for c in rep["collections"] if c["name"] == "journal_archive"), "")
         p.decision_journal.append({
             "ts": at.isoformat(), "action": "RESTORE_TEST_PASSED" if rep["ok"] else "RESTORE_TEST_FAILED", "where": where,
-            "why": (f"A copy of {n:,} records (the book, closed trades and their evidence, decision records, run settings and "
+            "why": (f"A copy of {n:,} records (the book, closed trades and their evidence, decision records, run settings, the newest file of old scan refusals and "
                     f"{'no journal line: ' + day if day == 'no full day yet' else 'the journal of ' + day}) "
                     "was written to a file, loaded into a separate test database and compared: every record came back the same. "
                     "The test database was removed." if rep["ok"] else
