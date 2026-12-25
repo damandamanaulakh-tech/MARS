@@ -15,7 +15,8 @@ day is stored between the steps, so a run that dies goes on from there: a file
 that was never checked is written again, a checked one is only ever read. Any
 doubt stops the run with nothing removed.
 
-The app never removes a file. A file is JSON text, one line per decision,
+The app never removes a file. Every file is read again to its end about once a
+month, and Reports names one that is no longer whole. A file is JSON text, one line per decision,
 compressed with xz; the days of a month are one download, because xz files can
 simply follow each other. `put_back` is the way back.
 """
@@ -45,6 +46,7 @@ PIECE = 4_000_000                       # bytes of a file in one record (the ser
 BATCH = 500                             # lines removed in one call
 READ_MS = 180_000
 RUN_MINUTES = 10                        # no new day is started after this
+REREAD_DAYS = 30                        # every stored file is read again within about this many evenings
 LEASE_MINUTES = 30                      # a run that has not reported for this long died
 LAST: dict = {}                         # this process's last run, for /healthz
 
@@ -264,7 +266,8 @@ def file_day(source, day: str, today: str, hold=lambda: None) -> dict:
         _next_state(files, head, "writing", state="checked" if head["lines"] else "empty")
     if head["state"] == "checked":
         gone = _remove(parts, archive, head, hold)
-        _next_state(files, head, "checked", state="done", removed=gone, removed_at=datetime.utcnow().isoformat())
+        _next_state(files, head, "checked", state="done", removed=gone, removed_at=datetime.utcnow().isoformat(),
+                    read_at=datetime.utcnow().isoformat(), told=False)
     if head["state"] not in ("done", "empty"):
         raise Stop(f"the record of {day} says {head['state']!r}, which is not known")
     return head
@@ -306,6 +309,28 @@ def _lease(files, run: str):
     return hold
 
 
+def reread(files, parts, end: float) -> list:
+    """Read the files that were read longest ago once more, a thirtieth of them
+    each evening: is what left the journal still there, whole? Returns the days
+    whose file is not. The finding is kept in the day's record, and goes when a
+    later read is good."""
+    heads = list(files.find({"state": "done"}))
+    bad, some = [], sorted(heads, key=lambda h: str(h.get("read_at") or ""))[:-(-len(heads) // REREAD_DAYS)]
+    for h in some:
+        if time.monotonic() >= end:
+            break
+        try:
+            n = sum(1 for _ in read_day(parts, h))
+            fault = "" if n == h["lines"] else f"the file of {h['_id']} has {n} lines, not {h['lines']}"
+        except (Stop, lzma.LZMAError, EOFError) as e:
+            fault = str(e) if isinstance(e, Stop) else f"the file of {h['_id']} cannot be unpacked"
+        files.update_one({"_id": h["_id"], "file": h["file"]}, {"$set": {"read_at": datetime.utcnow().isoformat(), "fault": fault}})
+        if fault:
+            log.error("old scan refusals: %s", fault)
+            bad.append(h["_id"])
+    return bad
+
+
 def _plain(e: Exception) -> str:
     """For the owner and the open /healthz page: no server names. The log has the rest."""
     from pymongo.errors import PyMongoError
@@ -315,7 +340,7 @@ def _plain(e: Exception) -> str:
 
 def file_old_lines(source, today: str, minutes: float = RUN_MINUTES) -> dict:
     """Every day that is due, oldest first, until the time is used up."""
-    out = dict(NOTHING, days=[])
+    out = dict(NOTHING, days=[], bad=[])
     files, run, end = _sure(source[FILES]), uuid.uuid4().hex, time.monotonic() + minutes * 60
     try:
         hold = _lease(files, run)
@@ -331,6 +356,7 @@ def file_old_lines(source, today: str, minutes: float = RUN_MINUTES) -> dict:
                 out["lines"] += head["lines"]
                 out["bytes"] += head["bytes"]
         out["left"] = len(todo)
+        out["bad"] = reread(files, _sure(source[PARTS]), end)
     except Busy as e:                                           # nothing wrong: the other copy does it
         out.update(error=str(e), busy=True)
     except Stop as e:
@@ -346,8 +372,9 @@ def file_old_lines(source, today: str, minutes: float = RUN_MINUTES) -> dict:
     return out
 
 
-#: days: filed; looked: days gone through, the ones without a refusal too; stay: refusals a file could not hold exactly
-NOTHING = {"days": [], "lines": 0, "bytes": 0, "looked": 0, "stay": 0, "error": "", "busy": False, "left": 0}
+#: days: filed; looked: days gone through, the ones without a refusal too; stay: refusals a file could not hold exactly;
+#: bad: days whose stored file is no longer whole
+NOTHING = {"days": [], "lines": 0, "bytes": 0, "looked": 0, "stay": 0, "bad": [], "error": "", "busy": False, "left": 0}
 
 
 def _stay(head: dict) -> int:
@@ -360,7 +387,7 @@ def run(where: str = "23:10") -> dict:
     from . import db, state
     from .clock import ist_today_iso
     today, at = ist_today_iso(), datetime.utcnow().isoformat()
-    out = dict(NOTHING, days=[])
+    out, untold = dict(NOTHING, days=[], bad=[]), []
     try:
         if not due_days(today):
             LAST.update(out, at=at)
@@ -369,36 +396,45 @@ def run(where: str = "23:10") -> dict:
             out["error"] = "the database is not connected"
         else:
             out = file_old_lines(db._DB, today)
+            if not out["busy"]:                                 # an earlier run's too, if it died before it said so
+                untold = list(_sure(db._DB[FILES]).find({"state": "done", "told": False}).sort([("_id", 1)]))
     except Exception as e:                                      # noqa: BLE001
         log.exception("old scan refusals")
         out["error"] = _plain(e)
     LAST.update(out, at=at)
-    if not out["looked"] and (out["busy"] or not out["error"]):
+    if not out["looked"] and not untold and not out["bad"] and (out["busy"] or not out["error"]):
         return out
     try:                                                        # a clean run also clears an older run's error
         db.save_settings({"last": {**out, "error": "" if out["busy"] else out["error"], "at": at, "where": where}}, doc_id=STATUS_DOC)
     except Exception:                                           # noqa: BLE001
         pass
-    if not out["days"] and (out["busy"] or not out["error"]) and not out["stay"]:
+    if not untold and not out["bad"] and not out["stay"] and (out["busy"] or not out["error"]):
         return out
     p = state.portfolio()
-    if out["days"]:
+    if untold:
+        days, lines = [h["_id"] for h in untold], sum(h["lines"] for h in untold)
         p.decision_journal.append({
-            "ts": at, "action": "OLD_REFUSALS_FILED", "where": where, "days": out["days"], "lines": out["lines"],
-            "why": (f"{out['lines']:,} lines of stocks a scan looked at and did not buy, {_dates(out['days'])}, are older than "
-                    f"{KEEP_DAYS} days. They were written to a file ({out['bytes'] / 1048576:.1f} MB), the file was compared line by "
+            "ts": at, "action": "OLD_REFUSALS_FILED", "where": where, "days": days, "lines": lines,
+            "why": (f"{lines:,} lines of stocks a scan looked at and did not buy, {_dates(days)}, are older than "
+                    f"{KEEP_DAYS} days. They were written to a file ({sum(h['bytes'] for h in untold) / 1048576:.1f} MB), the file was compared line by "
                     "line, and only then they left the journal. Download it on Reports, Stored data.")})
     if out["stay"]:
         p.decision_journal.append({"ts": at, "action": "OLD_REFUSALS_STAY", "where": where, "lines": out["stay"],
                                    "why": f"{out['stay']:,} lines older than {KEEP_DAYS} days could not be read or copied exactly, so they stay in the journal."})
+    if out["bad"]:
+        p.decision_journal.append({"ts": at, "action": "OLD_REFUSALS_FILE_NOT_WHOLE", "where": where, "days": out["bad"],
+                                   "why": f"The stored file of old scan refusals of {', '.join(_say(d, True) for d in out['bad'])} is no longer whole. "
+                                          "A copy downloaded earlier is still good; the database's own backup is the other way back."})
     if out["error"] and not out["busy"]:
         p.decision_journal.append({"ts": at, "action": "OLD_REFUSALS_NOT_FILED", "where": where,
                                    "why": "Filing the scan refusals older than 90 days stopped: " + out["error"]
                                           + ". What was not in a checked file is still in the journal; the next evening tries again."})
     try:
-        p.save()
-    except Exception:                                           # noqa: BLE001
-        pass
+        if p.save() is True:
+            for h in untold:
+                _sure(db._DB[FILES]).update_one({"_id": h["_id"]}, {"$set": {"told": True}})
+    except Exception:                                           # noqa: BLE001 - said again tomorrow
+        log.exception("old scan refusals: the journal line")
     return out
 
 
@@ -425,7 +461,7 @@ def section() -> dict:
     """For Reports: the months there are files of, and which day goes next."""
     from . import db
     from .clock import ist_today_iso
-    out = {"months": [], "next": "", "next_on": "", "waits": False, "error": "", "unread": False}
+    out = {"months": [], "next": "", "next_on": "", "waits": False, "stay": 0, "error": "", "unread": False}
     try:
         if not db.is_connected():
             return out
@@ -436,8 +472,9 @@ def section() -> dict:
             hs = by_month[month]
             out["months"].append({"month": month, "name": f"{date.fromisoformat(month + '-01'):%B %Y}", "dates": _dates([h["_id"] for h in hs]),
                                   "days": [{"day": h["_id"], "say": _say(h["_id"])} for h in hs],
-                                  "lines": sum(h["lines"] for h in hs), "stay": sum(_stay(h) for h in hs), "mb": sum(h["bytes"] for h in hs) / 1048576})
-        ready = {h["_id"] for h in db._DB[FILES].find({"state": {"$in": ["done", "empty"]}}, {"_id": 1}).max_time_ms(5000)}
+                                  "lines": sum(h["lines"] for h in hs), "faults": [h["fault"] for h in hs if h.get("fault")], "mb": sum(h["bytes"] for h in hs) / 1048576})
+        heads = list(db._DB[FILES].find({"state": {"$in": ["done", "empty"]}}, {"kept": 1}).max_time_ms(5000))
+        ready, out["stay"] = {h["_id"] for h in heads}, sum(_stay(h) for h in heads)
         day = date.fromisoformat(FIRST_DAY)
         while day.isoformat() in ready:
             day += timedelta(days=1)

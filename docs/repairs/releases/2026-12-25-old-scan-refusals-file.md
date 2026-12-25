@@ -34,7 +34,8 @@ change, order, the owner's own buys and refusals of them, strategy batches, impo
 are one file, `mars_scan_refusals_2026-11.jsonl.xz`; each day can be downloaded alone as well), and shows why a run stopped. The files stay in the
 database for good; a download is a copy. `journal_files.put_back` puts a day's lines back byte for byte, for a repair by hand. The saved page of a
 decision that went says where it is. `/healthz` `journal_files` shows the last run since the app started. The monthly restore test now copies the
-list of files and the newest file too.
+list of files and the newest file too, and every evening a thirtieth of all stored files is read again to its end: one that is no longer whole is
+named on Reports and in the journal. A removal is told in the journal even when the app ended before it could say so.
 
 **When:** these lines exist since 12 Nov 2026 (row SEQ-03), so nothing is 90 days old yet. The first day to go is 12 Nov 2026, on the evening of
 **11 Feb 2027**; after that one day an evening.
@@ -70,14 +71,15 @@ None. No trading rule, holding or order reads these lines.
 
 ## Tests
 
-`web/tests/test_journal_files_2026_12_25.py` (71), on a small stand-in in CI and, with `SB_TEST_MONGO` set, the same 71 on a real MongoDB 8, alone
+`web/tests/test_journal_files_2026_12_25.py` (75), on a small stand-in in CI and, with `SB_TEST_MONGO` set, the same 75 on a real MongoDB 8, alone
 and as a replica set; `web/tests/test_storage_care_2026_12_23.py` (22, one new).
 
 ## Independent review (25 Dec: losing a line; living inside the app; is every sentence true; then a skeptic)
 
 No reviewer could make a run lose a line: killed or cut off before and after each of its database calls, forced step-downs and a stopped replica on a
 three-server cluster, three copies at once. One dangerous case was found by a reviewer and by the author at the same time: a copy of the app that
-slept through another's whole turn, more than 30 minutes, could have cleared the finished file. Fixed by the file ids above and tested at each call.
+slept through another's whole turn, more than 30 minutes, could have cleared the finished file. Fixed by the file ids above and tested at each call;
+the skeptic tried the same fix on 5,900 combinations of killed, sleeping and overlapping runs and lost nothing.
 Also fixed: the form of the November lines, the download line that could not open a month, a page that said "no file yet" when the list could not be
-read, an old error that stayed after a clean run, server names in the open health page, a damaged day that blocked its whole month, and tests that did
+read, stored files that nobody would have read again until a download, a removal that could go untold, an old error that stayed after a clean run, server names in the open health page, a damaged day that blocked its whole month, and tests that did
 not notice a weaker question to the database.

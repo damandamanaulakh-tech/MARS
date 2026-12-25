@@ -304,7 +304,7 @@ def download_old_refusals(request: Request, when: str):
         except Exception:
             log.exception("old scan refusals of %s could not be read", when)
     if not got:
-        return RedirectResponse("/reports?generated=missing", status_code=303)
+        return RedirectResponse("/reports?generated=refusals_unread#old-refusals", status_code=303)
     size, data = got
     return StreamingResponse(data, media_type="application/x-xz", headers={
         "Content-Length": str(size), "Content-Disposition": f'attachment; filename="mars_scan_refusals_{when}.jsonl.xz"'})

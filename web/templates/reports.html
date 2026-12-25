@@ -117,16 +117,19 @@
     <div class="font-semibold">Scan refusals older than 90 days</div>
     <p class="mt-1 text-ink-faint">One line for each stock a scan looked at and did not buy. Each evening at 23:10 the day that is more than 90 days old is written to a file, the file is compared with the journal line by line, and only then those lines leave the journal. Trades, exits, stop changes and everything you did yourself always stay.{% if old_refusals.next %} Next: the lines of {{ old_refusals.next }}, on the evening of {{ old_refusals.next_on }}.{% endif %}</p>
     {% if old_refusals.error %}<p class="mt-2 text-amber-900 bg-amber-50 px-3 py-2">The last run stopped: {{ old_refusals.error }}. Lines that are not in a checked file are still in the journal.</p>{% endif %}
+    {% if generated == 'refusals_unread' %}<p class="mt-2 text-amber-900 bg-amber-50 px-3 py-2">That file could not be read just now, or there is none for that date. Nothing was changed; try again in a minute.</p>{% endif %}
     {% if old_refusals.unread %}<p class="mt-2 text-amber-900 bg-amber-50 px-3 py-2">The list of files could not be read just now. The files are safe; reload the page in a minute.</p>{% endif %}
     {% for m in old_refusals.months %}
     <div class="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1" data-refusals-month="{{ m.month }}">
-      <span>{{ m.name }} ({{ m.dates }}): {{ '{:,}'.format(m.lines) }} line{{ '' if m.lines == 1 else 's' }}, {{ '{:,.1f}'.format(m.mb) }} MB{% if m.stay %} ({{ '{:,}'.format(m.stay) }} more could not be copied exactly and stay in the journal){% endif %}</span>
+      <span>{{ m.name }} ({{ m.dates }}): {{ '{:,}'.format(m.lines) }} line{{ '' if m.lines == 1 else 's' }}, {{ '{:,.1f}'.format(m.mb) }} MB</span>
       {% if user and user.role == 'owner' %}<a class="underline" href="/reports/scan-refusals/{{ m.month }}.jsonl.xz">Download</a>
       <details class="text-xs"><summary class="cursor-pointer text-ink-faint">One day at a time</summary><div class="mt-1 flex flex-wrap gap-x-3 gap-y-1">{% for d in m.days %}<a class="underline whitespace-nowrap" href="/reports/scan-refusals/{{ d.day }}.jsonl.xz">{{ d.say }}</a>{% endfor %}</div></details>{% endif %}
+      {% for f in m.faults %}<span class="basis-full text-amber-900 bg-amber-50 px-3 py-1">Not whole any more: {{ f }}. The other days can be downloaded one at a time.</span>{% endfor %}
     </div>
     {% else %}{% if not old_refusals.unread %}
     <p class="mt-2 text-ink-faint">No file yet{% if old_refusals.waits %}: nothing is that old{% endif %}.</p>{% endif %}
     {% endfor %}
+    {% if old_refusals.stay %}<p class="mt-2">{{ '{:,}'.format(old_refusals.stay) }} old line{{ '' if old_refusals.stay == 1 else 's' }} could not be read or copied exactly, so {{ 'it stays' if old_refusals.stay == 1 else 'they stay' }} in the journal.</p>{% endif %}
     {% if old_refusals.months %}<p class="mt-2 text-xs text-ink-faint">The files stay in the app's database; a download is a copy. A full month is several GB once unpacked, so read it in parts, in Colab for example: <code>for part in pandas.read_json("the file", lines=True, chunksize=2000): ...</code></p>{% endif %}
   </div>
   {% endif %}
