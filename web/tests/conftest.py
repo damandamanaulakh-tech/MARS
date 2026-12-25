@@ -37,6 +37,12 @@ os.environ.setdefault("SB_CA_FETCH_PACE_S", "0")
 os.environ.setdefault("SB_DEN_CHAIN_RSS_CEILING_MB", "0")
 os.environ.setdefault("SB_DEN_CHAIN_BUDGET_S", "0")
 
+# 26 Dec 2026: the memory watcher keeps the real thread class it finds when it
+# loads. Several tests replace `threading.Thread` with one that runs on the
+# spot; the first of them to load the watcher made it keep that one, and it then
+# waited for itself for ever. Which test came first depended on the order.
+import web.job_memory  # noqa: E402, F401
+
 
 @pytest.fixture(autouse=True)
 def _fresh_rotation_progress(monkeypatch):

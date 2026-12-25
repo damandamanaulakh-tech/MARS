@@ -107,3 +107,5 @@ PR damandamanaulakh-tech/MARS#298, all 12 CI checks passed on head `9133762`; me
 (`/healthz build_commit`, save 16:00:44 IST, write_error None, pending 0). `/healthz journal_files` then read `keep_days` 90, `first_removal` 2027-02-11,
 `last_run` null (no evening run since the start-up). Still to be seen on the live app: the 23:10 IST run of 25 Dec, which has nothing to remove, and the
 first removal, the evening of 11 Feb 2027.
+
+First evening run, 25 Dec 2026, 23:10 IST (read from `/healthz` at 23:25 IST): no day was due, no line was removed, no error; first removal 11 Feb 2027.

@@ -14,7 +14,12 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
-- **25 DEC ~20:00 IST: NSE'S 2027 HOLIDAYS (row S9, NEW-57, PR #299) ARE BUILT, NOT YET LIVE; THEY MUST BE LIVE BEFORE FRI 1 JAN 2027 09:15 IST.**
+- **25 DEC 23:02 IST (read first; supersedes the 16:00 bullet below for "what is live"). MAIN = `2d3afca` = NSE's 2027 holidays (PR #299, row S9,
+  NEW-57), LIVE 23:02 IST 25 Dec** (`/healthz build_commit`, save 23:02:31 IST, write_error None, pending 0). **THE SHIP QUEUE IS EMPTY.** Awaited:
+  the owner's result zip from Colab. Open with the owner: S32's two switches (GitHub, Render). **A test that hands a page a fixed date and expects it
+  to be fresh fails later by date alone and turns every PR red: one would have from 31 Dec 2026. Before a year or month turns, run the full suite
+  once with the clock moved (a small LD_PRELOAD shim over clock_gettime; file time stamps do not move with it).**
+- **25 DEC, NSE'S 2027 HOLIDAYS (row S9, NEW-57, PR #299), live 23:02 IST; it had to be before Fri 1 Jan 2027 09:15 IST.**
   Without them no stop, target or trail sells before the owner's daily login in 2027 (`session_calendar_unverified`), and nine NSE holidays count as
   open days. Source: NSE circular NSE/CMTR/78111 of 22 Dec 2026. `trading/nse_holidays.py` holds the dates; `trading/__init__.py` hands them to the
   two calendar files, which three frozen studies fingerprint and which may never change by a byte. **NSE's holiday page (`api/holiday-master`) lagged
