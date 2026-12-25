@@ -119,7 +119,7 @@ def _run(where, today, source) -> dict:
             rep["failed"].append(feed)
     seen = {d for f in stored.values() for d in f}
     # A weekday no file exists for, once a later day's files are here, at two looks in
-    # a row, was a holiday the app's list lacks (its 2027 list holds only the fixed ones).
+    # a row, was a holiday the app's list lacks (a day the exchange closes on short notice).
     newest = max(stored["trades"], default="")
     rep["absent"] = [d.isoformat() for d in sessions[1:-1] if d.isoformat() < newest and d.isoformat() not in seen]
     rep["no_session"] = sorted({d for d in last.get("no_session") or () if d not in seen}

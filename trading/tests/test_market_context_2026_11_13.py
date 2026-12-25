@@ -91,7 +91,7 @@ def test_missing_or_unproved_windows_stay_unknown(mutation):
     elif mutation=='wrong_interval': stock.attrs['interval']='30m'
     elif mutation=='no_interval': stock.attrs.clear()
     elif mutation=='short': stock=stock.tail(1)
-    elif mutation=='unverified_year': now=NOW.replace(year=2027)
+    elif mutation=='unverified_year': now=NOW.replace(year=2028)
     c=compare('TCS.NS',stock,daily(),daily(),identity(),now,lookback=2)
     assert c['stock']['return_pct'] is None and c['stock_vs_sector_pp'] is None
 

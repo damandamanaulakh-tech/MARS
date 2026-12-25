@@ -62,8 +62,8 @@ def test_bar_start_end_boundary_and_freshness_are_not_receipt_time():
     assert ib.bar_status(start, 5, NOW+timedelta(seconds=361)) == 'stale_bar'
     assert ib.bar_status(start, 30, NOW) == 'wrong_interval'
     assert ib.bar_status('bad', 5, NOW) == 'invalid_timestamp'
-    assert ib.bar_status('2027-01-04T10:25:00+05:30', 5,
-        datetime.fromisoformat('2027-01-04T10:30:00+05:30')) == 'session_calendar_unverified'
+    assert ib.bar_status('2028-01-04T10:25:00+05:30', 5,
+        datetime.fromisoformat('2028-01-04T10:30:00+05:30')) == 'session_calendar_unverified'
 
 
 def test_completed_window_spans_real_sessions_skipping_holiday():

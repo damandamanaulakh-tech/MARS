@@ -198,8 +198,8 @@ def test_invalid_bar_invalidates_whole_session(mutation,reason):
 
 
 def test_unverified_calendar_and_holiday_never_become_trading_data():
-    for day, reason in [(date(2027,8,10),'session_calendar_unverified'),(date(2026,8,15),'non_trading_session')]:
-        bars,issues=s.validate_session(rows_for_day(day),day,datetime(2027,8,11,tzinfo=s.IST) if day.year==2027 else datetime(2026,8,16,tzinfo=s.IST))
+    for day, reason in [(date(2028,8,10),'session_calendar_unverified'),(date(2026,8,15),'non_trading_session')]:
+        bars,issues=s.validate_session(rows_for_day(day),day,datetime(2028,8,11,tzinfo=s.IST) if day.year==2028 else datetime(2026,8,16,tzinfo=s.IST))
         assert not bars and issues[reason]>0
 
 

@@ -770,7 +770,7 @@ def _ocean_block(cfg) -> dict:
              "rule": ("a danger tripwire firing blocks it: the ten "
                       "price tripwires on the name's own history, plus the sector-contagion "
                       "and index-overlay tripwires (row S41). When either of those two cannot "
-                      "run (no verified peers, no exact index window, no 2027 calendar yet), "
+                      "run (no verified peers, no exact index window, no NSE holiday list for the year), "
                       "the candidate is judged on the checks that did run and the buy reason "
                       "names the check and why (your order 21 Dec, 'Buy and record why'); "
                       "see §4 for which ones the layer can count today"),

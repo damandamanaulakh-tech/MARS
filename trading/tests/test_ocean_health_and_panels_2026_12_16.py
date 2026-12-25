@@ -219,11 +219,11 @@ def test_a_tripwire_refusal_is_journaled_as_the_danger_veto(tmp_path, monkeypatc
     assert _scan_decision(e)["why"] == "ocean_danger"
 
 
-def test_from_2027_the_buy_reason_names_the_missing_calendar(tmp_path, monkeypatch):
-    """Second review of S41 (critic): with no 2027 NSE calendar in the app the
+def test_in_a_year_without_a_list_the_buy_reason_names_the_missing_calendar(tmp_path, monkeypatch):
+    """Second review of S41 (critic): with no NSE calendar for the year in the app the
     builder must say so, not 'target_history_unavailable'."""
     e = _ocean_engine(tmp_path, monkeypatch)
-    picks = e._ocean_picks(None, {"UPP.NS": _frame()}, ["UPP.NS"], datetime(2027, 1, 5, 5, 0))
+    picks = e._ocean_picks(None, {"UPP.NS": _frame()}, ["UPP.NS"], datetime(2028, 1, 5, 5, 0))
     why = picks[0]["reasoning"]
     assert "sector check not run (session_calendar_unverified)" in why
     assert "index check not run (session_calendar_unverified)" in why
