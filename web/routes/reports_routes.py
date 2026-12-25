@@ -287,9 +287,9 @@ def download_watchlist(request: Request, ts_key: str):
                         filename=f"sourceborn_watchlist_{ts_key}.csv")
 
 
-@router.get("/reports/scan-refusals/{month}.jsonl.xz")
-def download_old_refusals(request: Request, month: str):
-    """Row S57: a month of the scan refusals that left the journal. Owner only.
+@router.get("/reports/scan-refusals/{when}.jsonl.xz")
+def download_old_refusals(request: Request, when: str):
+    """Row S57: a month (or one day) of the scan refusals that left the journal. Owner only.
     Sent as stored, piece by piece; the size is announced first, so a transfer
     that breaks off shows as a failed download, never as a shorter file."""
     user = auth.current_user(request)
@@ -298,16 +298,16 @@ def download_old_refusals(request: Request, month: str):
     if user.get("role") != "owner":
         return RedirectResponse("/reports", status_code=303)
     got = None
-    if re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month or ""):
+    if re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])(-[0-3][0-9])?", when or ""):
         try:
-            got = journal_files.download(month)
+            got = journal_files.download(when)
         except Exception:
-            log.exception("old scan refusals of %s could not be read", month)
+            log.exception("old scan refusals of %s could not be read", when)
     if not got:
         return RedirectResponse("/reports?generated=missing", status_code=303)
     size, data = got
     return StreamingResponse(data, media_type="application/x-xz", headers={
-        "Content-Length": str(size), "Content-Disposition": f'attachment; filename="mars_scan_refusals_{month}.jsonl.xz"'})
+        "Content-Length": str(size), "Content-Disposition": f'attachment; filename="mars_scan_refusals_{when}.jsonl.xz"'})
 
 
 @router.post("/reports/restore-test")

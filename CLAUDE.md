@@ -14,11 +14,18 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **25 DEC ~13:00 IST, OWNER: "keep 90 days"** = row S57 / NEW-56, built the same afternoon (`web/journal_files.py`, 23:10 IST every evening): a
+  scan's or Ocean's "looked at, not bought" lines older than 90 full days go into a checked xz file (collections `journal_files`,
+  `journal_file_parts`; download on Reports > Stored data), then leave `journal_archive`. **First removal: the lines of 12 Nov 2026 on 11 Feb 2027.
+  From then on check `/healthz journal_files.last_run` after 23:10; no other code may remove a journal line (a test lists every removal call in
+  the app).** `journal_files.put_back(db, day)` puts a day back byte for byte. **A lease alone does not protect a stored file: a copy that slept
+  through another's turn can still write. Give every file its own id and make each step conditional on it.** D11's other proposals (90 days for
+  raw FII/DII answers and news, 50 backtests) are NOT approved.
 - **25 DEC 10:06 IST (read first; supersedes the 06:36 bullet below for "what is live"). MAIN = `a94af6c` = the formula web's research folder
   (PR #297, row S56, NEW-55; no app code), LIVE 10:06 IST 25 Dec** (`/healthz build_commit`, save 10:05:36 IST, write_error None, pending 0).
   **THE SHIP QUEUE IS EMPTY.** The corrected notebook and pack (728 formulas) went to the owner ~08:10 IST 25 Dec and replace the 24 Dec ones;
   their result zip is awaited. To rebuild: `pack.py <out> <files-read list>`; the program's own tests are in its README. Open with the owner:
-  how long to keep "looked at, not bought" journal lines (D11: ~44 MB a day; 90 days suggested), S32's two switches (GitHub, Render).
+  S32's two switches (GitHub, Render).
   **Watch the saved book: 13.84 MiB of 16 on 25 Dec (13.42 on 16 Dec); S52, its trim, is parked by the owner.** 28 Dec 11:45 IST: review New
   strategy's last changes (scheduled).
 - **25 DEC 06:36 IST (read first; supersedes the 25 Dec 01:38 bullet below for "what is live"). MAIN = `e964897` = Shipment set 2
@@ -6769,7 +6776,10 @@ commit. Owner works the nodes one by one — wait for their pick per node.
 0. Merge authorization (owner, 2026-07-27, this session): Claude MAY merge
    its own PRs once CI is green — "u r also authorize for doing the merge".
 1. Paper-only until explicit go-live. 2. No fake data — DATA_NEEDED.
-3. Journal append-only. 4. Session end: update CLAUDE.md, commit, push
+3. Journal append-only; ONE exception (owner, 25 Dec 2026, "keep 90
+days"): `web/journal_files.py` moves scan refusals older than 90 days into
+checked files the owner can download. Nothing else may remove a journal
+line. 4. Session end: update CLAUDE.md, commit, push
 BOTH branches. 5. Propose → approve → adopt; review-only = no code.
 6. Fetch extra data from Upstox API directly rather than asking. 7. Every
 change traceable to a user ask; disclose deviations pre-commit; never

@@ -2,7 +2,9 @@
 
 Scans the full NSE cash market every trading day, opens and manages
 **paper** positions (₹50L practice capital) by tested momentum rules,
-and journals every decision it makes — append-only, nothing hidden.
+and journals every decision it makes — append-only, nothing hidden
+(after 90 days the lines of stocks a scan looked at and did not buy move
+to files you can download).
 FastAPI + MongoDB Atlas + APScheduler, deployed on Render
 (`render.yaml`, always-on 512 MB).
 

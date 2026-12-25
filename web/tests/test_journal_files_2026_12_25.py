@@ -6,9 +6,11 @@ SB_TEST_MONGO=mongodb://... the same tests run on a real server (release record)
 from __future__ import annotations
 
 import ast
+import inspect
 import json
 import lzma
 import os
+import random
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -20,6 +22,7 @@ from bson.raw_bson import RawBSONDocument
 from fastapi.testclient import TestClient
 from pymongo.errors import DuplicateKeyError
 
+from web.journal_archive_codec import unpack_raw
 from web import db, journal_files as jf, journal_storage, state, storage_care
 
 DAY, DUE = "2026-11-12", "2027-02-11"           # the first day of such lines, and the first evening it may go
@@ -41,6 +44,14 @@ def _fits(doc, q):
     return True
 
 
+ASKED: list = []                                 # how the module asks the database
+
+
+def _mixed(rows):
+    random.shuffle(rows)
+    return rows
+
+
 class Cur:
     def __init__(self, rows): self.rows = rows
     def sort(self, keys):
@@ -56,9 +67,10 @@ class Cur:
 class Coll:
     def __init__(self, data=None, raw=False): self.data, self.raw = {} if data is None else data, raw
     def with_options(self, codec_options=None, **k):
+        ASKED.append(k)
         return Coll(self.data, bool(codec_options and codec_options.document_class is RawBSONDocument))
-    def find(self, q=None, proj=None):
-        return Cur([(RawBSONDocument(b) if self.raw else bson.decode(b), bson.decode(b)) for b in list(self.data.values()) if _fits(bson.decode(b), q)])
+    def find(self, q=None, proj=None):              # in no order unless one is asked for
+        return Cur(_mixed([(RawBSONDocument(b) if self.raw else bson.decode(b), bson.decode(b)) for b in list(self.data.values()) if _fits(bson.decode(b), q)]))
     def find_one(self, q=None, proj=None): return next(iter(self.find(q)), None)
     def insert_one(self, d):
         if d["_id"] in self.data: raise DuplicateKeyError("taken")
@@ -66,7 +78,9 @@ class Coll:
     def insert_many(self, docs, ordered=True):
         for d in docs: self.data[d["_id"]] = bytes(d.raw) if isinstance(d, RawBSONDocument) else bson.encode(d)
     def replace_one(self, q, d, upsert=False):
-        if upsert or q["_id"] in self.data: self.data[q["_id"]] = bson.encode(d)
+        found = self.find_one(q) is not None
+        if upsert or found: self.data[q["_id"]] = bson.encode(d)
+        return SimpleNamespace(matched_count=int(found))
     def update_one(self, q, u, upsert=False):
         row = self.find_one(q)
         if row is None and upsert:
@@ -81,8 +95,9 @@ class Coll:
     def delete_one(self, q): return self.delete_many(q)
     def count_documents(self, q): return len(list(self.find(q)))
     def bulk_write(self, ops, ordered=False):
+        had = len(self.data)
         for op in ops: self.data.setdefault(op._filter["_id"], bson.encode(op._doc["$setOnInsert"]))
-        return SimpleNamespace(acknowledged=True)
+        return SimpleNamespace(acknowledged=True, upserted_count=len(self.data) - had)
 
 
 class DB:
@@ -116,13 +131,19 @@ def put(source, *rows):
     return [r["_id"] for r in rows]
 
 
+def raw_book(source):
+    """Every line byte for byte, out of its packed form."""
+    from bson.codec_options import CodecOptions
+    return {unpack_raw(bytes(r.raw)) for r in source["journal_archive"].with_options(codec_options=CodecOptions(document_class=RawBSONDocument)).find({})}
+
+
 def ids(source): return {r["_id"] for r in source["journal_archive"].find({}, {"_id": 1})}
 def book(source): return {r["_id"]: r for r in source["journal_archive"].find({})}
 def head(source, day=DAY): return source[jf.FILES].find_one({"_id": day})
 
 
 STAY = {
-    "a buy": dict(outcome="bought"), "an order that waits": dict(path="owner_limit", outcome="waiting"),
+    "a buy": dict(outcome="bought"), "a scan's line that waits": dict(outcome="waiting"), "an order that waits": dict(path="owner_limit", outcome="waiting"),
     "the owner's buy, refused": dict(path="owner_market"), "the owner's limit order": dict(path="owner_limit"),
     "the owner's strategy batch": dict(path="owner_strategy_batch"), "an import": dict(path="owner_import", outcome="imported"),
     "a direct buy": dict(path="direct"), "an exit check": dict(action="EXIT_DECISION", path="exit", outcome="held"),
@@ -143,6 +164,7 @@ def test_the_batch_mark_alone_keeps_a_line_and_so_does_a_line_without_its_record
     assert jf.refusal(ok)
     ok["evidence"]["strategy_batch"] = {"id": 1}
     assert not jf.refusal(ok)
+    assert not jf.refusal({**line(), "action": "EXIT_DECISION"})                    # asked here as well as in the query
     assert not jf.refusal({**line(), "evidence": None}) and not jf.refusal({"action": "SCAN_DECISION"})
 
 
@@ -184,28 +206,76 @@ def test_the_file_holds_the_same_lines_and_they_can_be_put_back(source, monkeypa
     old[3]["evidence"]["n"] = 2 ** 40
     old[4]["evidence"]["gates"]["gate_1"]["reason"] = "two\nlines \u2028 and ₹"
     put(source, *old, line(outcome="bought"))
-    before = book(source)
+    before = raw_book(source)
     out = jf.file_old_lines(source, DUE)
     h = head(source)
     assert out["lines"] == h["lines"] == h["removed"] == 40 and h["state"] == "done" and h["pieces"] > 3 and not out["error"]
     assert len(ids(source)) == 1
     plain = [json.loads(t) for t in lzma.decompress(b"".join(jf.pieces(source[jf.PARTS], h))).decode().split("\n")[:-1]]
     assert [p["_id"] for p in plain] == [r["_id"] for r in old] and plain[0]["evidence"]["gates"] == old[0]["evidence"]["gates"]
-    journal_storage.append(source["journal_archive"], [jf._doc(t) for t in jf.read_day(source[jf.PARTS], h)])
-    assert book(source) == before                                                  # byte for byte the same records
+    assert jf.put_back(source, DAY) == 40 and raw_book(source) == before             # byte for byte the same records
+    assert jf.put_back(source, DAY) == 0 and raw_book(source) == before              # what is there is left as it is
+    assert jf.file_old_lines(source, DUE)["days"] == [] and raw_book(source) == before      # and the job does not take them again
 
 
-def test_a_large_file_is_unpacked_a_little_at_a_time(source):
+def test_the_first_lines_of_november_read_like_all_others(source):
+    """12 to 20 Nov 2026: stored with the server's own ids and their own order of fields."""
+    old, new = {"_id": bson.ObjectId(), **line()}, line(ts=f"{DAY}T06:00:00+00:00")
+    old["evidence"]["big"] = 2 ** 40
+    assert list(old) != sorted(old)
+    source["journal_archive"].insert_many([old])
+    put(source, new)
+    before = raw_book(source)
+    assert jf.file_old_lines(source, DUE)["lines"] == 2
+    first, second = (json.loads(t) for t in jf.read_day(source[jf.PARTS], head(source)))
+    assert first["_id"] == {"$oid": str(old["_id"])} and first["evidence"] == old["evidence"]       # only the id is written differently
+    assert second["evidence"] == new["evidence"] and jf.put_back(source, DAY) == 2 and raw_book(source) == before
+
+
+def test_the_database_is_asked_strictly(source, monkeypatch):
+    """The lines may go only when most of the cluster holds the file: one server that
+    fails in between must not take the only copy with it."""
+    used = []
+    real = jf._sure
+
+    def watch(collection, raw=False):
+        got = real(collection, raw)
+        used.append(got)
+        return got
+    monkeypatch.setattr(jf, "_sure", watch)
+    ASKED.clear()
+    put(source, line())
+    assert jf.file_old_lines(source, DUE)["lines"] == 1
+    assert len(used) == 6                                        # the lease; the three of the day; the lines, read twice
+    if ASKED:
+        assert all(k["write_concern"].document == {"w": "majority", "wtimeout": 60_000} and k["read_concern"].level == "majority"
+                   and k["read_preference"].name == "Primary" for k in ASKED)
+        for name in ("_begin", "_write", "_check", "_remove", "_next_state", "_lease", "file_day", "file_old_lines"):
+            assert 'source["journal_archive"]' not in inspect.getsource(getattr(jf, name))          # never past _sure
+
+
+def test_a_large_file_is_unpacked_a_little_at_a_time(source, monkeypatch):
+    real, most = lzma.LZMADecompressor, [0]
+
+    class Watch:
+        def __init__(self): self.x = real()
+        def decompress(self, data, max_length=-1):
+            out = self.x.decompress(data, max_length)
+            most[0] = max(most[0], len(out))
+            return out
+        def __getattr__(self, n): return getattr(self.x, n)
+    monkeypatch.setattr(jf.lzma, "LZMADecompressor", Watch)
     big = line()
     big["evidence"]["gates"]["gate_1"]["reason"] = "the same words again and again " * 100_000       # 3 MB of text in a few KB
     put(source, big, line())
     assert jf.file_old_lines(source, DUE)["lines"] == 2 and not ids(source)
+    assert 0 < most[0] <= 1_000_000
 
 
 def test_a_day_without_refusals_needs_no_file(source):
     one = put(source, line(outcome="bought"))
     out = jf.file_old_lines(source, DUE)
-    assert out == {"days": [], "lines": 0, "bytes": 0, "error": "", "busy": False, "left": 0}
+    assert out == {**jf.NOTHING, "looked": 1}
     assert head(source)["state"] == "empty" and not list(source[jf.PARTS].find({})) and ids(source) == set(one)
 
 
@@ -217,7 +287,7 @@ def test_a_line_that_cannot_be_read_or_kept_exactly_stays(source, monkeypatch):
     real = jf._text
     monkeypatch.setattr(jf, "_text", lambda doc, raw: None if doc["ticker"] == "ODD.NS" else real(doc, raw))
     assert jf.file_old_lines(source, DUE)["lines"] == 1
-    assert ids(source) == {odd, broken} and head(source)["kept"] == {"unreadable": 1, "not_exact": 1}
+    assert ids(source) == {odd, broken} and head(source)["kept"] == {"unreadable": 1, "not_exact": 1} and jf._stay(head(source)) == 2
 
 
 def test_a_form_that_changes_a_value_is_not_used():
@@ -251,9 +321,8 @@ def test_a_line_that_comes_or_goes_while_it_is_written_stops_it(source, monkeypa
     real = jf._write
 
     def write(*a):
-        h = real(*a)
+        real(*a)
         put(source, line(ts=f"{DAY}T07:00:00+00:00")) if late == "one more line" else source["journal_archive"].delete_one({"_id": rows[1]})
-        return h
     monkeypatch.setattr(jf, "_write", write)
     assert "not the same" in jf.file_old_lines(source, DUE)["error"]
     assert len(ids(source)) == (3 if late == "one more line" else 1)
@@ -263,7 +332,7 @@ def _stopped_before_removal(source, monkeypatch, n=6):
     rows = put(source, *[line(ts=f"{DAY}T05:0{i}:00+00:00") for i in range(n)])
     with monkeypatch.context() as m:
         m.setattr(jf, "_remove", lambda *a: (_ for _ in ()).throw(OSError("the app was restarted")))
-        assert "restarted" in jf.file_old_lines(source, DUE)["error"]
+        assert "unexpected fault (OSError)" in jf.file_old_lines(source, DUE)["error"]
     assert head(source)["state"] == "checked" and ids(source) == set(rows)
     return rows
 
@@ -285,7 +354,7 @@ def test_a_checked_file_is_never_written_again(source, monkeypatch):
         return count
     with monkeypatch.context() as m:
         m.setattr(jf, "_lease", dies_after_two)
-        assert "restarted" in jf.file_old_lines(source, DUE)["error"]
+        assert "OSError" in jf.file_old_lines(source, DUE)["error"]
     assert len(ids(source)) == 2 and head(source)["state"] == "checked"            # four gone, all of them in the file
     out = jf.file_old_lines(source, DUE)
     assert out["days"] == [DAY] and out["lines"] == 6 and not ids(source) and head(source)["removed"] == 2
@@ -306,6 +375,29 @@ def test_a_harmed_file_removes_nothing(source, monkeypatch, harm):
     assert jf.file_old_lines(source, DUE)["error"] and ids(source) == set(rows) and head(source)["state"] == "checked"
 
 
+def test_a_file_that_ends_too_early_or_holds_another_number_of_lines_is_refused(source):
+    put(source, *[line(ts=f"{DAY}T05:0{i}:00+00:00") for i in range(4)])
+    jf.file_old_lines(source, DUE)
+    h, parts = head(source), source[jf.PARTS]
+    data = bytes(parts.find_one({})["data"])
+    assert len(list(jf.read_day(parts, h))) == 4
+    short = lzma.LZMACompressor(preset=1)
+    key = parts.find_one({})["_id"]
+    for name, bad in {"cut": data[:-16], "more behind it": data + b"\0\0\0\0", "half a line": short.compress(b'{"a": 1}\n{"b"') + short.flush()}.items():
+        parts.replace_one({"_id": key}, {"_id": key, "data": bad})
+        with pytest.raises(jf.Stop, match="does not end where it should"):                          # written wrong, so size and fingerprint agree
+            list(jf.read_day(parts, {**h, "bytes": len(bad), "sha256": jf.hashlib.sha256(bad).hexdigest()}))
+        assert name
+    parts.replace_one({"_id": key}, {"_id": key, "data": data})
+    jf.put_back(source, DAY)
+    jf._check(parts, source["journal_archive"], h)
+    with pytest.raises(jf.Stop, match="has 4 lines, not 5"):
+        jf._check(parts, source["journal_archive"], {**h, "lines": 5})
+    parts.delete_one({"_id": key})
+    with pytest.raises(jf.Stop, match="piece 1 of 1 .* is missing"):
+        list(jf.pieces(parts, h))
+
+
 def test_the_fingerprint_is_checked_before_the_last_piece_is_given_out(source, monkeypatch):
     monkeypatch.setattr(jf, "PIECE", 60)
     put(source, *[line(ts=f"{DAY}T05:0{i}:00+00:00") for i in range(5)])
@@ -314,6 +406,16 @@ def test_the_fingerprint_is_checked_before_the_last_piece_is_given_out(source, m
     with pytest.raises(jf.Stop, match="not the one that was written"):
         for piece in jf.pieces(source[jf.PARTS], {**h, "sha256": "0" * 64}): got.append(piece)
     assert len(got) == h["pieces"] - 1
+
+
+def test_the_whole_file_is_read_before_the_first_line_goes(source, monkeypatch):
+    monkeypatch.setattr(jf, "PIECE", 60)
+    monkeypatch.setattr(jf, "BATCH", 1)
+    rows = _stopped_before_removal(source, monkeypatch)
+    last = source[jf.PARTS].find_one({"_id": jf._part(head(source), head(source)["pieces"] - 1)})
+    data = bytes(last["data"])
+    source[jf.PARTS].replace_one({"_id": last["_id"]}, {**last, "data": data[:-1] + bytes([data[-1] ^ 1])})
+    assert "not the one that was written" in jf.file_old_lines(source, DUE)["error"] and ids(source) == set(rows)
 
 
 def test_pieces_without_their_record_are_left_alone(source):
@@ -335,7 +437,7 @@ def test_two_copies_of_the_app_do_not_work_at_once(source):
     rows = put(source, line())
     hold = jf._lease(source[jf.FILES], "other")
     out = jf.file_old_lines(source, DUE)
-    assert out["busy"] and ids(source) == set(rows)
+    assert out["busy"] and ids(source) == set(rows) and head(source) is None        # not even a record was begun
     hold()                                                                          # still the other's
     source[jf.FILES].update_one({"_id": "lease"}, {"$set": {"until": (datetime.utcnow() - timedelta(minutes=1)).isoformat()}})
     assert jf.file_old_lines(source, DUE)["days"] == [DAY]                          # the other one died
@@ -353,8 +455,87 @@ def test_a_run_that_lost_its_turn_removes_nothing_more(source, monkeypatch):
         source[jf.FILES].update_one({"_id": "lease"}, {"$set": {"run": "another"}})
     monkeypatch.setattr(jf, "_check", check)
     out = jf.file_old_lines(source, DUE)
-    assert out["busy"] and "took over" in out["error"] and ids(source) == set(rows)
+    assert out["busy"] and "took over" in out["error"] and ids(source) == set(rows) and head(source)["state"] == "writing"
     assert source[jf.FILES].find_one({"_id": "lease"})["run"] == "another"          # and the other's turn is not given back
+
+
+class Asleep:
+    """A collection whose first `call` waits while the other copy of the app does the whole day."""
+    def __init__(self, real, call, other): self.real, self.call, self.other = real, call, other
+    def with_options(self, **k): return Asleep(self.real.with_options(**k), self.call, self.other)
+    def __getattr__(self, name):
+        got = getattr(self.real, name)
+        if name != self.call or not self.other: return got
+
+        def late(*a, **k):
+            if self.other: self.other.pop()()
+            return got(*a, **k)
+        return late
+
+
+@pytest.mark.parametrize("where, call, died", [(jf.FILES, "insert_one", False), (jf.FILES, "replace_one", True), (jf.PARTS, "delete_many", True), (jf.PARTS, "insert_one", False)])
+def test_a_copy_that_slept_does_not_clear_the_others_file(source, monkeypatch, where, call, died):
+    """The worst case: the lines are gone from the journal, and the file it would clear is the only copy."""
+    before = [line(ts=f"{DAY}T05:0{i}:00+00:00") for i in range(3)]
+    put(source, *before)
+    if died:
+        with monkeypatch.context() as m:                                            # a run that died while writing
+            m.setattr(jf, "_check", lambda *a: (_ for _ in ()).throw(OSError("restarted")))
+            jf.file_old_lines(source, DUE)
+        assert head(source)["state"] == "writing"
+    kept = []
+
+    def other():
+        source[jf.FILES].update_one({"_id": "lease"}, {"$set": {"until": "2026-01-01"}})
+        assert jf.file_old_lines(source, DUE)["days"] == [DAY] and not ids(source)
+        kept.append(head_and_lines(source))
+    slow = {c: source[c] for c in (jf.FILES, jf.PARTS, "journal_archive")}
+    slow[where] = Asleep(slow[where], call, [other])
+    # the lease is asked of the plain collection first, so the sleep falls inside the day's work
+    out = jf.file_old_lines(slow, DUE)
+    assert kept and out["busy"] and out["days"] == [] and not ids(source)
+    assert head_and_lines(source) == kept[0] and [json.loads(t)["_id"] for t in kept[0][1]] == [r["_id"] for r in before]
+
+
+@pytest.mark.parametrize("asleep_at", ["checked", "done"])
+def test_a_copy_that_slept_does_not_write_over_the_others_record(source, monkeypatch, asleep_at):
+    """It stops between "still my turn" and storing the step; the other copy does the whole day meanwhile."""
+    put(source, line(), line(ts=f"{DAY}T06:00:00+00:00"))
+    real, slept = jf._next_state, []
+
+    def sleeps(files, head, was, **new):
+        if not slept and new["state"] == asleep_at:
+            slept.append(1)
+            source[jf.FILES].update_one({"_id": "lease"}, {"$set": {"until": "2026-01-01"}})
+            put(source, line(ts=f"{DAY}T07:00:00+00:00")) if asleep_at == "checked" else None
+            assert jf.file_old_lines(source, DUE)["days"] == [DAY]
+            slept.append(book_record())
+        real(files, head, was, **new)
+    book_record = lambda: head_and_lines(source)                                    # noqa: E731
+    monkeypatch.setattr(jf, "_next_state", sleeps)
+    out = jf.file_old_lines(source, DUE)
+    assert out["busy"] and slept[1] == head_and_lines(source) and not ids(source)
+    assert slept[1][0]["state"] == "done" and len(slept[1][1]) == (3 if asleep_at == "checked" else 2)
+
+
+def test_only_the_unfinished_file_it_read_can_be_replaced(source):
+    files, parts = source[jf.FILES], source[jf.PARTS]
+    old = jf._begin(files, parts, DAY, None)
+    parts.insert_one({"_id": jf._part(old, 0), "data": b"x"})
+    for now in ({**old, "state": "checked"}, {**old, "file": "another"}):
+        files.replace_one({"_id": DAY}, now)
+        with pytest.raises(jf.Busy):
+            jf._begin(files, parts, DAY, old)
+        with pytest.raises(jf.Busy):
+            jf._next_state(files, dict(old), "writing", state="checked")
+        assert head(source) == now and parts.find_one({"_id": jf._part(old, 0)})
+    files.replace_one({"_id": DAY}, old)
+    new = jf._begin(files, parts, DAY, old)
+    assert head(source) == new and new["file"] != old["file"] and parts.find_one({"_id": jf._part(old, 0)}) is None
+
+
+def head_and_lines(source):
+    return head(source), list(jf.read_day(source[jf.PARTS], head(source)))
 
 
 def test_oldest_first_and_no_new_day_after_the_time_is_used(source, monkeypatch):
@@ -413,6 +594,33 @@ def test_a_run_that_stops_says_why_and_the_next_one_goes_on(live, monkeypatch):
     assert not ids(live.source) and jf.section()["error"] == ""
 
 
+def test_a_clean_run_clears_the_old_error_even_when_the_day_had_nothing(live, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setattr(jf, "_begin", lambda *a: (_ for _ in ()).throw(OSError("no answer")))
+        jf.run()
+    assert "OSError" in jf.section()["error"] and len(live.book.decision_journal) == 1
+    assert jf.run()["looked"] == 1 and jf.section()["error"] == "" and len(live.book.decision_journal) == 1
+
+
+def test_lines_that_stay_are_told(live, monkeypatch):
+    monkeypatch.setattr(jf, "_text", lambda doc, raw: None)
+    put(live.source, line())
+    jf.run()
+    assert [(r["action"], r["lines"]) for r in live.book.decision_journal] == [("OLD_REFUSALS_STAY", 1)] and len(ids(live.source)) == 1
+
+
+def test_a_day_that_was_filed_is_told_even_when_the_turn_is_lost_after_it(live, monkeypatch):
+    live.day("2027-02-12")
+    put(live.source, line(), line(ts="2026-11-13T05:00:00+00:00"))
+    real = jf.file_day
+
+    def second_loses(source, day, *a):
+        if day != DAY: raise jf.Busy("another copy of the app took over")
+        return real(source, day, *a)
+    monkeypatch.setattr(jf, "file_day", second_loses)
+    assert jf.run()["busy"] and [r["action"] for r in live.book.decision_journal] == ["OLD_REFUSALS_FILED"]
+
+
 def test_before_the_first_day_is_due_the_database_is_not_asked(live, monkeypatch):
     live.day("2027-02-10")
     monkeypatch.setattr(db, "is_connected", lambda: pytest.fail("not needed"))
@@ -423,11 +631,20 @@ def test_before_the_first_day_is_due_the_database_is_not_asked(live, monkeypatch
 def test_the_job_never_raises_and_another_copys_turn_is_not_an_error(live, monkeypatch):
     put(live.source, line())
     jf._lease(live.source[jf.FILES], "other")
-    assert jf.run()["busy"] and not live.book.decision_journal
+    assert jf.run()["busy"] and not live.book.decision_journal and not live.book.saves and not live.docs
     monkeypatch.setattr(db, "is_connected", lambda: False)
     assert "not connected" in jf.run()["error"]
     monkeypatch.setattr(db, "is_connected", lambda: (_ for _ in ()).throw(OSError("gone")))
     assert "OSError" in jf.run()["error"]
+
+
+def test_no_server_name_reaches_the_open_health_page_or_the_owner(live, monkeypatch):
+    from pymongo.errors import ServerSelectionTimeoutError
+    put(live.source, line())
+    monkeypatch.setattr(jf, "file_day", lambda *a: (_ for _ in ()).throw(ServerSelectionTimeoutError("cluster0-shard-00-00.abc.mongodb.net:27017: timed out")))
+    jf.run()
+    for said in (jf.status()["last_run"]["error"], jf.section()["error"], live.book.decision_journal[0]["why"]):
+        assert "mongodb.net" not in said and "the database did not answer as it should (ServerSelectionTimeoutError)" in said
 
 
 def test_it_runs_every_evening_after_the_market(monkeypatch):
@@ -459,12 +676,25 @@ def test_reports_says_what_goes_next_and_lists_the_files(page):
     body = page.text()
     assert "Next: the lines of 12 Nov 2026, on the evening of 11 Feb 2027" in body and "No file yet: nothing is that old." in body
     page.day("2027-03-10")
-    put(page.source, line(), line(ts="2026-11-13T05:00:00+00:00"), line(ts="2026-12-01T05:00:00+00:00"))
+    assert "No file yet." in page.text()                                            # due, only not done yet
+    real = jf._text
+    jf._text, odd = (lambda doc, raw: None if doc["ticker"] == "ODD.NS" else real(doc, raw)), line(ticker="ODD.NS")
+    put(page.source, line(), odd, line(ts="2026-11-13T05:00:00+00:00"), line(ts="2026-12-01T05:00:00+00:00"))
     jf.run()
+    jf._text = real
     body = page.text()
+    assert "0.0 MB (1 more could not be copied exactly and stay in the journal)" in body
     assert "November 2026 (12 Nov to 13 Nov 2026): 2 lines" in body and "December 2026 (1 Dec 2026): 1 line," in body
     assert body.index("December 2026") < body.index("November 2026 (") and "/reports/scan-refusals/2026-11.jsonl.xz" in body
     assert "Next: the lines of 10 Dec 2026, on the evening of 11 Mar 2027" in body  # the 9th was due this evening and is done
+
+
+def test_a_list_that_cannot_be_read_is_not_an_empty_list(page, monkeypatch):
+    put(page.source, line())
+    jf.run()
+    monkeypatch.setattr(jf, "_heads", lambda *a: (_ for _ in ()).throw(OSError("slow")))
+    body = page.text()
+    assert "The list of files could not be read just now" in body and "No file yet" not in body and "The last run stopped" not in body
 
 
 def test_the_download_is_the_months_lines_and_the_owners_only(page):
@@ -475,7 +705,12 @@ def test_the_download_is_the_months_lines_and_the_owners_only(page):
     got = [json.loads(t)["_id"] for t in lzma.decompress(r.content).decode().splitlines()]
     assert got == rows[:2] and int(r.headers["content-length"]) == len(r.content)
     assert "mars_scan_refusals_2026-11.jsonl.xz" in r.headers["content-disposition"]
-    for bad in ("2026-10", "2026-13", "2026-1", "..", "2026-11-12"):
+    page.source[jf.FILES].update_one({"_id": "2026-11-13"}, {"$set": {"state": "checked"}})      # checked, its lines not gone yet
+    assert page.web.get("/reports/scan-refusals/2026-11.jsonl.xz").content == r.content and "12 Nov to 13 Nov 2026" in page.text()
+    one = page.web.get("/reports/scan-refusals/2026-11-13.jsonl.xz")               # one day: a bad day does not hide the others
+    assert [json.loads(t)["_id"] for t in lzma.decompress(one.content).decode().splitlines()] == [rows[1]]
+    assert "2026-11-13.jsonl.xz" in one.headers["content-disposition"] and "/reports/scan-refusals/2026-11-13.jsonl.xz" in page.text()
+    for bad in ("2026-10", "2026-13", "2026-1", "..", "2026-11-14", "2026-11-1", "2026-11-120", "２０２６-11"):
         r = page.web.get(f"/reports/scan-refusals/{bad}.jsonl.xz", follow_redirects=False)
         assert r.status_code in (303, 404), bad
     page.who["role"] = "viewer"
@@ -513,16 +748,26 @@ def test_healthz_shows_the_last_run(live):
 # ------------------------------------------------------------------ the rest of the app
 
 def test_no_other_code_removes_journal_lines():
-    root, found = Path(jf.__file__).resolve().parents[1], []
+    """Every call in the app that can take records out of the database, by name. A new
+    one fails here, whatever it calls the collection, until it is looked at."""
+    root, found = Path(jf.__file__).resolve().parents[1], set()
     for f in [*root.glob("web/**/*.py"), *root.glob("trading/**/*.py"), *root.glob("scripts/**/*.py")]:
         if "tests" in f.parts:
             continue
-        for n in ast.walk(ast.parse(f.read_text())):
-            if isinstance(n, ast.Call) and getattr(n.func, "attr", "").startswith(("delete_", "drop_", "find_one_and_delete", "remove_")):
-                found.append((f.name, n.func.attr, ast.unparse(n.func.value)))
-    ours = [x for x in found if "archive" in x[2] or x[0] == "journal_files.py"]
-    assert sorted(ours) == [("journal_files.py", "delete_many", "archive"), ("journal_files.py", "delete_many", "parts"),
-                            ("journal_files.py", "delete_one", "files")]
+        text = f.read_text()
+        mongo = "pymongo" in text or "_DB" in text or "journal_archive" in text or "collection" in text
+        for n in ast.walk(ast.parse(text)):
+            name = getattr(n, "attr", None) or getattr(n, "id", None)
+            if name in ("delete_one", "delete_many", "find_one_and_delete", "DeleteOne", "DeleteMany", "drop_collection", "drop_database", "drop_indexes", "drop_index"):
+                found.add((f.name, name, ast.unparse(n.value) if isinstance(n, ast.Attribute) else ""))
+            if name == "drop" and mongo and isinstance(n, ast.Attribute):
+                found.add((f.name, name, ast.unparse(n.value)))
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value in ("$out", "$merge", "dropDatabase", "drop", "delete", "findAndModify"):
+                found.add((f.name, n.value, "text"))
+    assert found == {("journal_files.py", "delete_many", "archive"), ("journal_files.py", "delete_many", "parts"), ("journal_files.py", "delete_one", "files"),
+                     ("storage_care.py", "drop_database", "client"), ("db.py", "delete_one", "_DB.upstox_token"),
+                     ("db.py", "delete_many", "_DB.watchlist_snapshots"), ("db.py", "delete_many", "_DB.scan_readings"),
+                     ("bt_calibration_external_v1.py", "drop", "cal.sort_values(['side', '_sort'], ascending=[True, False])")}      # a table's column
 
 
 def test_the_monthly_restore_test_covers_the_files(source):

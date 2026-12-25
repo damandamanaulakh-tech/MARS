@@ -1713,7 +1713,9 @@ def list_history_meta() -> list:
         return []
 
 
-# ---------- decision-journal archive (append-only, unbounded) ----------
+# ---------- decision-journal archive (append-only) ----------
+# One exception (owner, 25 Dec 2026, "keep 90 days"): web/journal_files.py moves
+# scan refusals older than 90 days into a checked file.
 
 def archive_journal(entries: list) -> bool:
     """Append journal entries leaving the in-RAM cap to a durable, unbounded
