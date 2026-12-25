@@ -212,3 +212,13 @@ stop distance in one day, more on a gap); more time in a losing holding. In the 
   stated under Limits. Round 8, the confirming round, found no fault opened by the last fixes and nothing blocking: its points
   were three sentences of this record and one test line.
 - Mutation check: 224 of 224 one-line breakages of the row's code are caught by its two test files. Full local suite 6,919 passed, none failed, in three parts and in GitHub's own order.
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#296 (Shipment set 2, eight parts: NEW-45, 46, 47, 49, 50, 51, 52, 54) squash-merged 06:34 IST
+25 Dec 2026 under the owner's orders of 24 Dec ("ship set 2 after New strategy once all 12 checks pass"; "build part 8 switched
+off and ship it with set 2"). All 12 CI checks passed on 8193a4c at 03:14 IST; full local suite 6,919 passed on 25 Dec IST, in
+three parts and in GitHub's own order; part 8's breakage check ran again on the merged tree, 224 of 224. Merged: write_error
+None, pending exports 0, no job running, market closed (25 December is a holiday). Main = `e964897a464e630e32793a3158ee91f68e63dfc8`.
+Live 06:36 IST: `/healthz` `build_commit` = `e964897a464e630e32793a3158ee91f68e63dfc8`, book save confirmed 06:35:56 IST by the new process, write_error None,
+pending exports 0, `stop_on_close` false. Runtime proof of the switch is the owner's: it is off, and nothing changes until they turn it on in MARS Den.

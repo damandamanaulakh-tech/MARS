@@ -37,3 +37,8 @@ None. No buy, sale, score, stop or size reads any of it; a test checks it.
   most of what the page prints. A second one, of the fixes: 5 points, all fixed (a split is now read from NSE's announcements; each side's own figure; "did not predict anything"
   was too firm for the week before the expiry).
 - Full suite pending.
+
+## Deployment
+
+Shipped in Shipment set 2: PR damandamanaulakh-tech/MARS#296, main = `e964897a464e630e32793a3158ee91f68e63dfc8`, live 06:36 IST 25 Dec 2026. The full record is in
+`docs/repairs/releases/2026-12-24-stop-on-close-switch.md`. Runtime proof is a stock's page after the first evening file of NSE's options (28 Dec).

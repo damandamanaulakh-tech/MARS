@@ -32,3 +32,8 @@ often a resample of whole quarters says the same (9 in 10 needed, in both halves
   company with a loss was left out by C01 instead of refused; (4) twelve companies without a row in the share-count file (Reliance, TCS, Mahindra and nine others)
   were missing from C02 and C03; their statements hold the count. C01L was added to show what the open reading in (3) decides.
 - No verdict changed in either.
+
+## Deployment
+
+Shipped in Shipment set 2: PR damandamanaulakh-tech/MARS#296, main = `e964897a464e630e32793a3158ee91f68e63dfc8`, live 06:36 IST 25 Dec 2026. The full record is in
+`docs/repairs/releases/2026-12-24-stop-on-close-switch.md`. A test only: no screen and no rule reads it.
