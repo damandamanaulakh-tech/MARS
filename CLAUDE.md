@@ -14,6 +14,13 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **25 DEC 10:06 IST (read first; supersedes the 06:36 bullet below for "what is live"). MAIN = `a94af6c` = the formula web's research folder
+  (PR #297, row S56, NEW-55; no app code), LIVE 10:06 IST 25 Dec** (`/healthz build_commit`, save 10:05:36 IST, write_error None, pending 0).
+  **THE SHIP QUEUE IS EMPTY.** The corrected notebook and pack (728 formulas) went to the owner ~08:10 IST 25 Dec and replace the 24 Dec ones;
+  their result zip is awaited. To rebuild: `pack.py <out> <files-read list>`; the program's own tests are in its README. Open with the owner:
+  how long to keep "looked at, not bought" journal lines (D11: ~44 MB a day; 90 days suggested), S32's two switches (GitHub, Render).
+  **Watch the saved book: 13.84 MiB of 16 on 25 Dec (13.42 on 16 Dec); S52, its trim, is parked by the owner.** 28 Dec 11:45 IST: review New
+  strategy's last changes (scheduled).
 - **25 DEC 06:36 IST (read first; supersedes the 25 Dec 01:38 bullet below for "what is live"). MAIN = `e964897` = Shipment set 2
   (PR #296, eight parts: NEW-45 46 47 49 50 51 52 54; part 8, the stop judged on the day's close, is a Den switch that is OFF), LIVE
   06:36 IST 25 Dec** (`/healthz build_commit`, save 06:35:56 IST, write_error None, pending 0, `stop_on_close` false). **THE OWNER'S WHOLE
