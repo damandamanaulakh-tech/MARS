@@ -44,3 +44,8 @@ None. No buy, size, stop, target or sale reads any of this; a test checks it.
   from before a demerger, a "range" sentence nobody could read, words given to inputs that were never read, HDFC Bank's return on a book value 40% too
   high, a fault in the company figures that would have taken the whole report card along.
 - Mutation check: every breakage caught (113 of 113). Full local suite 6,533 passed, none failed.
+
+## Deployment
+
+Shipped in Shipment set 2: PR damandamanaulakh-tech/MARS#296, main = `e964897a464e630e32793a3158ee91f68e63dfc8`, live 06:36 IST 25 Dec 2026. The full record is in
+`docs/repairs/releases/2026-12-24-stop-on-close-switch.md`. Runtime proof is the owner opening the page.

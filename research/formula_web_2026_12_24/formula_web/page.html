@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MARS formula web</title>
+<style>
+:root { color-scheme: light; --plane:#f9f9f9; --surface:#ffffff; --ink:#191919; --ink2:#666666; --line:#e7e7e7; --edge:#c2c2c2;
+  --up:#257de0; --down:#ec4647; --mid:#efefef; --chip:#f1f1f1; --pick:#e9f1fc; }
+@media (prefers-color-scheme: dark) { :root { color-scheme: dark; --plane:#0b0b0b; --surface:#191919; --ink:#efefef; --ink2:#9c9c9c; --line:#303030;
+  --edge:#474747; --up:#338ced; --down:#eb6263; --mid:#383838; --chip:#262626; --pick:#1c2a3d; } }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--plane); color:var(--ink); font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+main { max-width:1180px; margin:0 auto; padding:18px 14px 60px; }
+h1 { font-size:22px; margin:0 0 2px; } h2 { font-size:16px; margin:0; } h3 { font-size:14px; margin:0 0 6px; }
+.dim { color:var(--ink2); } .small { font-size:12px; } .num { font-variant-numeric:tabular-nums; white-space:nowrap; }
+.card { background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:14px; margin-top:14px; }
+.tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; margin-top:14px; }
+.tile { background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+.tile b { display:block; font-size:20px; font-variant-numeric:tabular-nums; }
+.chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:12px; align-items:center; }
+button, select, input { font:inherit; color:inherit; }
+.chip, .btn { border:1px solid var(--edge); background:var(--surface); border-radius:999px; padding:4px 11px; cursor:pointer; }
+.chip[aria-pressed=true] { background:var(--ink); color:var(--surface); border-color:var(--ink); }
+.btn { border-radius:6px; padding:3px 9px; } .btn:hover, .chip:hover { border-color:var(--ink); }
+input[type=search], input[type=number], select { border:1px solid var(--edge); background:var(--surface); border-radius:6px; padding:4px 8px; }
+table { border-collapse:collapse; width:100%; } th { text-align:left; font-weight:600; font-size:12px; color:var(--ink2); padding:6px 8px; border-bottom:1px solid var(--edge); vertical-align:bottom; }
+td { padding:7px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+tr.f > td:first-child { cursor:pointer; } tr.f:hover > td { background:var(--pick); }
+.tag { display:inline-block; font-size:11px; padding:0 6px; border-radius:4px; background:var(--chip); color:var(--ink2); margin-right:4px; white-space:nowrap; }
+.tag.strong { color:var(--ink); border:1px solid var(--edge); background:none; }
+.bar { position:relative; height:8px; width:110px; background:var(--mid); border-radius:4px; margin-top:4px; }
+.bar i { position:absolute; top:0; bottom:0; border-radius:4px; } .bar i.up { left:50%; background:var(--up); } .bar i.down { right:50%; background:var(--down); }
+.bar:after { content:""; position:absolute; left:50%; top:-2px; bottom:-2px; width:1px; background:var(--edge); }
+details.stage { background:var(--surface); border:1px solid var(--line); border-radius:10px; margin-top:12px; }
+details.stage > summary { padding:12px 14px; cursor:pointer; list-style:none; display:flex; gap:10px; align-items:baseline; flex-wrap:wrap; }
+details.stage > summary::-webkit-details-marker { display:none; } details.stage > summary:before { content:"▸"; color:var(--ink2); } details.stage[open] > summary:before { content:"▾"; }
+.wrap { overflow-x:auto; padding:0 6px 8px; }
+table.ft { table-layout:fixed; min-width:900px; } table.ft td { overflow-wrap:anywhere; } table.ft .num { white-space:normal; } table.ft b.num { white-space:nowrap; }
+.more td { background:var(--plane); } .more table { width:auto; min-width:60%; } .more th, .more td { padding:4px 8px; }
+.rule { display:inline-flex; gap:6px; align-items:center; background:var(--pick); border-radius:6px; padding:3px 8px; margin:3px 6px 3px 0; }
+.rule button { border:0; background:none; cursor:pointer; color:var(--ink2); padding:0 2px; }
+ul.plain { margin:6px 0 0; padding-left:18px; } .scroll { max-height:420px; overflow:auto; }
+tr.buy { cursor:pointer; } tr.buy:hover td, tr.buy.on td { background:var(--pick); }
+.grid2 { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:4px 18px; }
+.kv { display:flex; justify-content:space-between; gap:10px; border-bottom:1px solid var(--line); padding:3px 0; } .kv span:last-child { text-align:right; }
+a { color:inherit; }
+</style>
+</head>
+<body><main>
+<h1>MARS formula web</h1>
+<div class="dim" id="sub"></div>
+<div class="tiles" id="tiles"></div>
+<div class="chips" id="segs"></div>
+
+<div class="card">
+  <h3>Read this first</h3>
+  <ul class="plain">
+    <li>Every formula is read on the prices of the sessions <b>before</b> each buy, with <b>today's rules</b>. It shows what each formula says of your buys, not what MARS decided on the day.</li>
+    <li>A difference on a few months of your own trades is a <b>lead to test</b>, not proof. With hundreds of formulas, some large differences appear by luck alone. The column "Longer test" says what 12 years of prices found.</li>
+    <li>"Too few" means fewer than <span id="few"></span> buys, or fewer than <span id="fewd"></span> different buy days, on one side: every buy of one day has the same market reading. An answer that could not be known offline is left out, never guessed.</li>
+  </ul>
+  <details class="small" style="margin-top:8px"><summary class="dim">What could not be read, and other notes</summary><ul class="plain" id="notes"></ul></details>
+</div>
+
+<div class="card" id="whatif">
+  <h3>Try a change</h3>
+  <div class="dim small">Press "Try" on any formula below. You then see your own buys as if MARS had asked for it before buying. A buy whose answer is not known is kept.</div>
+  <div id="rules" style="margin-top:8px"></div>
+  <div id="wres"></div>
+</div>
+
+<div class="card">
+  <h3>Largest differences on your buys</h3>
+  <div class="dim small">Buy-day readings only, with enough buys on both sides. Read with the longer test beside it.</div>
+  <div class="wrap" id="leads" style="padding:0"></div>
+</div>
+
+<div class="chips" style="margin-top:18px">
+  <h2 style="margin-right:8px">Every formula, in the order a buy goes through</h2>
+  <input type="search" id="q" placeholder="Find a formula" aria-label="Find a formula">
+  <button class="btn" id="openall">Open all</button>
+</div>
+<div id="stages"></div>
+
+<div class="card">
+  <h3>One buy at a time</h3>
+  <div class="dim small">Press a buy to see what every formula said the session before it was bought.</div>
+  <div class="chips"><input type="search" id="bq" placeholder="Find a stock" aria-label="Find a stock"></div>
+  <div class="scroll" style="margin-top:8px"><table id="buys"></table></div>
+  <div id="one"></div>
+</div>
+</main>
+<script>
+const D = /*DATA*/null;
+const T = D.trades, FS = D.formulas, V = D.values, FEW = D.few, FEW_DAYS = D.few_days;
+const ABOUT = {"Market state":"What the market was doing the session before the buy.","Score":"The score that picks the stock, and its parts.",
+ "Timing and volume":"Whether the price and the volume were ready.","Checks before a buy":"The checks a pick must pass before money is spent.",
+ "Size":"How much a buy gets.","Stop and target":"The levels a buy gets by today's rules.",
+ "Sale rules":"What happened after the buy, and what each other way of selling would have made on the same buy.",
+ "Danger alarms":"The crash patterns that guard a holding, read as if on the buy day.","Triggers":"Your 112 patterns. MARS shows them and does not buy on them.",
+ "Candles":"Candle shapes on the last bar before the buy.","Company figures":"The company's own numbers as they were known that day.",
+ "Other apps' rules":"Rules of other apps that MARS does not use.","Other readings":"Readings MARS shows on its pages.",
+ "What MARS recorded":"What the app itself stored when it bought."};
+let seg = "All", rules = [], q = "", open = new Set(), pick = null, sortKey = "b", sortDir = 1;
+
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const sign = x => x > 0 ? "+" : x < 0 ? "\u2212" : "";
+const pct = x => x == null ? "\u2014" : sign(x) + Math.abs(x).toFixed(2) + "%";
+const pts = x => x == null ? "\u2014" : sign(x) + Math.abs(x).toFixed(2) + " points";
+function rs(n) { if (n == null) return "\u2014"; const a = Math.abs(n), s = n < 0 ? "\u2212" : "";
+  return s + "\u20B9" + (a >= 1e7 ? (a / 1e7).toFixed(2) + " Cr" : a >= 1e5 ? (a / 1e5).toFixed(2) + " L" : Math.round(a).toLocaleString("en-IN")); }
+const fmt = x => x == null ? "\u2014" : Math.abs(x) >= 1000 ? Math.round(x).toLocaleString("en-IN") : String(+x.toPrecision(4));
+const raw = (f, i) => { const c = V[f.id]; if (f.kind !== "label") return c[i]; return c.v[i] == null ? null : c.labels[c.v[i]]; };
+const shown = (f, v) => v == null ? "not known" : f.kind === "yesno" ? (v ? "yes" : "no") : f.kind === "number" ? fmt(v) : v;
+const inSeg = () => T.map((t, i) => i).filter(i => seg === "All" || T[i].s === seg);
+
+function side(ix) { const n = ix.length; if (!n) return {n: 0, days: 0, avg: null, won: null, rs: 0};
+  let p = 0, w = 0, r = 0; const days = new Set(); for (const i of ix) { p += T[i].p; r += T[i].n; if (T[i].n > 0) w++; days.add(T[i].b); }
+  return {n, days: days.size, avg: Math.round(100 * p / n) / 100, won: Math.round(1000 * w / n) / 10, rs: r}; }
+const enough = (a, b) => Math.min(a.n, b.n) >= FEW && Math.min(a.days, b.days) >= FEW_DAYS;
+function quantile(xs, qq) { const p = (xs.length - 1) * qq, a = Math.floor(p), b = Math.ceil(p); return xs[a] + (xs[b] - xs[a]) * (p - a); }
+function judge(f, ix) {
+  const known = ix.filter(i => raw(f, i) != null), out = {buys: ix.length, known: known.length};
+  if (f.kind === "yesno") { out.a = side(known.filter(i => raw(f, i) === 1)); out.b = side(known.filter(i => raw(f, i) === 0));
+    out.la = "yes"; out.lb = "no"; const both = Math.min(out.a.n, out.b.n);
+    out.diff = both ? Math.round(100 * (out.a.avg - out.b.avg)) / 100 : null; out.enough = enough(out.a, out.b); }
+  else if (f.kind === "number") { const xs = known.map(i => raw(f, i)).sort((x, y) => x - y);
+    out.mean = xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : null;
+    if (new Set(xs).size >= 3 && xs.length >= 3 * FEW / 2) { const a = quantile(xs, 1 / 3), b = quantile(xs, 2 / 3);
+      const lo = known.filter(i => raw(f, i) <= a), hi = known.filter(i => raw(f, i) > b);
+      out.a = side(hi); out.b = side(lo); out.m = side(known.filter(i => raw(f, i) > a && raw(f, i) <= b));
+      out.la = "above " + fmt(b); out.lb = "up to " + fmt(a); out.cuts = [a, b];
+      out.diff = lo.length && hi.length ? Math.round(100 * (out.a.avg - out.b.avg)) / 100 : null; out.enough = enough(out.a, out.b); } }
+  else { const by = {}; for (const i of known) (by[raw(f, i)] ??= []).push(i);
+    out.vals = Object.entries(by).sort((x, y) => y[1].length - x[1].length).slice(0, 8).map(([k, v]) => [k, side(v)]); }
+  return out; }
+
+const cell = (label, s) => !s ? '<td class="dim">\u2014</td>' : !s.n ? `<td><span class="dim small">${esc(label)}</span><br><span class="dim">no buys</span></td>` : `<td><span class="dim small">${esc(label)}</span><br><b class="num">${pct(s.avg)}</b> a buy<br><span class="dim small num">${s.n} buys on ${s.days} days \u00B7 ${rs(s.rs)} \u00B7 ${s.won ?? "\u2014"}% won</span></td>`;
+function diffCell(j) { if (j.diff == null) return '<td class="dim">\u2014</td>';
+  const w = Math.min(50, Math.abs(j.diff) * 5), cls = j.diff >= 0 ? "up" : "down";
+  return `<td class="num"><b>${pts(j.diff)}</b>${j.enough ? "" : ' <span class="tag">too few</span>'}<div class="bar" role="img" aria-label="${pts(j.diff)}"><i class="${cls}" style="width:${w}%"></i></div></td>`; }
+const tags = f => `<span class="tag ${/refuses|sells|sizes|sets/.test(f.role) ? "strong" : ""}">${esc(f.role)}</span>` + (f.where && f.where !== "all" ? `<span class="tag">${esc(f.where)}</span>` : "") + (f.exact && f.exact !== "exact" ? `<span class="tag" title="${esc(f.exact)}">${esc(f.exact.split(":")[0])}</span>` : "");
+
+function row(f, ix) { const j = judge(f, ix), isOpen = open.has(f.id);
+  let mid;
+  if (f.kind === "label") { const own = f.pair && FS.find(x => x.id === f.pair), made = k => { const xs = ix.filter(i => raw(f, i) === k && raw(own, i) != null).map(i => raw(own, i));
+      return xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : null; };
+    const said = own ? (k, s) => `<b class="num">${pct(made(k))}</b> <span class="dim small num">in the replay, ${s.n} buys (they really made ${pct(s.avg)})</span>`
+      : (k, s) => `<b class="num">${pct(s.avg)}</b> <span class="dim small num">${f.after ? "really made, " : ""}${s.n} buys</span>`;
+    mid = `<td colspan="3">${(j.vals || []).map(([k, s]) => `<span class="tag">${esc(k)}</span>${said(k, s)}`).join(" &nbsp; ") || '<span class="dim">\u2014</span>'}</td>`; }
+  else if (f.after && f.kind === "number") { const all = side(ix.filter(i => raw(f, i) != null));
+    mid = `<td colspan="3"><span class="dim small">average over ${j.known} buys</span><br><b class="num">${j.mean == null ? "\u2014" : fmt(j.mean)}</b> <span class="dim small">(these buys really made ${pct(all.avg)} a buy; a replay and the real sale differ in more than this one rule)</span></td>`; }
+  else mid = cell(j.la || "", j.a) + cell(j.lb || "", j.b) + diffCell(j);
+  let h = `<tr class="f" data-f="${esc(f.id)}"><td><b>${esc(f.name)}</b><br>${tags(f)}${f.rule ? `<div class="dim small">${f.role === "not in MARS" ? "Rule" : "MARS"}: ${esc(f.rule)}</div>` : ""}</td>${mid}<td class="small">${esc(f.record) || '<span class="dim">never tested</span>'}</td><td>${f.kind === "label" || f.after ? "" : `<button class="btn" data-try="${esc(f.id)}">Try</button>`}</td></tr>`;
+  if (isOpen) h += `<tr class="more"><td colspan="6">${detail(f, j)}</td></tr>`;
+  return h; }
+function detail(f, j) {
+  let h = `<div class="small dim">${j.known} of ${j.buys} buys have an answer \u00B7 ${esc(f.exact)} \u00B7 id ${esc(f.id)}</div>`;
+  if (j.m) h += `<div class="small">Middle third: <b class="num">${pct(j.m.avg)}</b> a buy, ${j.m.n} buys.</div>`;
+  if (f.kind !== "label") { h += `<table style="margin-top:6px"><tr><th>Buys of</th><th>${esc(f.kind === "yesno" ? "says yes" : "high third")}</th><th>${esc(f.kind === "yesno" ? "says no" : "low third")}</th><th>Difference</th></tr>`;
+    for (const s of [...new Set(T.map(t => t.s))].sort()) { const ix = T.map((t, i) => i).filter(i => T[i].s === s), k = judge(f, ix);
+      if (!k.a) continue;
+      h += `<tr><td>${esc(s)}</td><td class="num">${pct(k.a.avg)} <span class="dim">(${k.a.n})</span></td><td class="num">${pct(k.b.avg)} <span class="dim">(${k.b.n})</span></td><td class="num">${pts(k.diff)}${k.enough ? "" : ' <span class="tag">too few</span>'}</td></tr>`; }
+    h += "</table>"; }
+  return h; }
+
+function kept(i) { for (const r of rules) { const f = FS.find(x => x.id === r.id), v = raw(f, i); if (v == null) continue;
+    if (r.op === "yes" && v !== 1) return false; if (r.op === "no" && v !== 0) return false;
+    if (r.op === ">=" && !(v >= r.x)) return false; if (r.op === "<=" && !(v <= r.x)) return false; } return true; }
+function ruleText(r) { const f = FS.find(x => x.id === r.id); return esc(f.name) + (r.op === "yes" ? ": yes" : r.op === "no" ? ": no" : r.op === ">=" ? " at least " + fmt(r.x) : " at most " + fmt(r.x)); }
+function drawWhatIf() {
+  document.getElementById("rules").innerHTML = rules.map((r, n) => { const f = FS.find(x => x.id === r.id);
+    const edit = f.kind === "number" ? ` <select data-op="${n}"><option value=">=" ${r.op === ">=" ? "selected" : ""}>at least</option><option value="<=" ${r.op === "<=" ? "selected" : ""}>at most</option></select> <input type="number" step="any" style="width:90px" data-x="${n}" value="${r.x}">`
+      : ` <select data-op="${n}"><option value="yes" ${r.op === "yes" ? "selected" : ""}>must say yes</option><option value="no" ${r.op === "no" ? "selected" : ""}>must say no</option></select>`;
+    return `<span class="rule"><b>${esc(f.name)}</b>${edit}<button data-del="${n}" aria-label="Remove">\u2715</button></span>`; }).join("");
+  const el = document.getElementById("wres"); if (!rules.length) { el.innerHTML = ""; return; }
+  const ix = inSeg(), k = side(ix.filter(kept)), o = side(ix.filter(i => !kept(i))), unknown = ix.filter(i => rules.some(r => raw(FS.find(x => x.id === r.id), i) == null)).length;
+  let h = `<table style="margin-top:8px"><tr><th></th><th>Buys</th><th>Result</th><th>Average a buy</th><th>Won</th></tr>
+   <tr><td><b>Kept</b></td><td class="num">${k.n}</td><td class="num"><b>${rs(k.rs)}</b></td><td class="num">${pct(k.avg)}</td><td class="num">${k.won ?? "\u2014"}%</td></tr>
+   <tr><td><b>Left out</b></td><td class="num">${o.n}</td><td class="num"><b>${rs(o.rs)}</b></td><td class="num">${pct(o.avg)}</td><td class="num">${o.won ?? "\u2014"}%</td></tr></table>`;
+  h += `<div class="small dim" style="margin-top:6px">${esc(seg === "All" ? "All buys" : seg + " buys")}. ${unknown} buys had an answer that is not known and were kept. Money left free by the buys left out is not put to other use here.${seg === "All" ? " A rule meant for one segment should be tried on that segment's buys: pick the segment at the top." : ""}</div>`;
+  if (seg === "All") { h += '<table style="margin-top:6px"><tr><th>Segment</th><th>Kept</th><th>Result kept</th><th>Left out</th><th>Result left out</th></tr>';
+    for (const s of [...new Set(T.map(t => t.s))].sort()) { const jx = T.map((t, i) => i).filter(i => T[i].s === s), a = side(jx.filter(kept)), b = side(jx.filter(i => !kept(i)));
+      h += `<tr><td>${esc(s)}</td><td class="num">${a.n}</td><td class="num">${rs(a.rs)}</td><td class="num">${b.n}</td><td class="num">${rs(b.rs)}</td></tr>`; } h += "</table>"; }
+  el.innerHTML = h; }
+
+function drawTop() { const ix = inSeg(), s = side(ix);
+  document.getElementById("tiles").innerHTML = [["Buys read", s.n], ["Result after charges", rs(s.rs)], ["Average a buy", pct(s.avg)], ["Buys that made money", (s.won ?? "\u2014") + "%"]]
+    .map(([a, b]) => `<div class="tile"><span class="dim small">${a}</span><b>${b}</b></div>`).join("");
+  const names = ["All", ...[...new Set(T.map(t => t.s))].sort()];
+  document.getElementById("segs").innerHTML = '<span class="dim small">Buys of</span>' + names.map(n => `<button class="chip" aria-pressed="${n === seg}" data-seg="${esc(n)}">${esc(n)} <span class="small">${n === "All" ? T.length : T.filter(t => t.s === n).length}</span></button>`).join(""); }
+function head() { return '<colgroup><col style="width:27%"><col style="width:18%"><col style="width:18%"><col style="width:12%"><col style="width:19%"><col style="width:6%"></colgroup><tr><th>Formula</th><th>Buys where it says yes<br>(or the high third)</th><th>Buys where it says no<br>(or the low third)</th><th>Difference</th><th>Longer test</th><th></th></tr>'; }
+function drawLeads() { const ix = inSeg();
+  const top = FS.filter(f => !f.after && f.kind !== "label").map(f => [f, judge(f, ix)]).filter(([f, j]) => j.enough && j.diff != null)
+    .sort((a, b) => Math.abs(b[1].diff) - Math.abs(a[1].diff)).slice(0, 12);
+  document.getElementById("leads").innerHTML = top.length ? `<table class="ft">${head()}${top.map(([f]) => row(f, ix)).join("")}</table>` : '<div class="dim" style="padding:8px">No formula has enough buys on both sides in this set.</div>'; }
+function drawStages() { const ix = inSeg(), was = new Set([...document.querySelectorAll("details.stage[open]")].map(d => d.dataset.s));
+  document.getElementById("stages").innerHTML = D.stages.map(st => { const fs = FS.filter(f => f.stage === st && (!q || (f.name + " " + f.id + " " + f.role).toLowerCase().includes(q)));
+    if (!fs.length) return "";
+    const has = fs.filter(f => ix.some(i => raw(f, i) != null)), none = fs.filter(f => !has.includes(f));
+    const rest = none.length ? `<div class="small dim" style="padding:8px"><b>No answer for these buys (${none.length}):</b> ${none.map(f => esc(f.name)).join(" \u00B7 ")}</div>` : "";
+    return `<details class="stage" data-s="${esc(st)}" ${was.has(st) || q ? "open" : ""}><summary><h2>${esc(st)}</h2><span class="dim small">${has.length} of ${fs.length} formulas have answers \u00B7 ${esc(ABOUT[st] || "")}</span></summary><div class="wrap">${has.length ? `<table class="ft">${head()}${has.map(f => row(f, ix)).join("")}</table>` : ""}${rest}</div></details>`; }).join(""); }
+function drawBuys() { const bq = document.getElementById("bq").value.trim().toUpperCase();
+  const ix = inSeg().filter(i => !bq || T[i].t.includes(bq)).sort((a, b) => { const x = T[a][sortKey], y = T[b][sortKey]; return (x < y ? -1 : x > y ? 1 : 0) * sortDir; });
+  const th = (k, t) => `<th data-sort="${k}" style="cursor:pointer">${t}${sortKey === k ? (sortDir > 0 ? " \u25B4" : " \u25BE") : ""}</th>`;
+  document.getElementById("buys").innerHTML = `<tr>${th("t", "Stock")}${th("s", "Segment")}${th("b", "Bought")}${th("h", "Days held")}${th("p", "Result")}${th("n", "Rupees")}${th("y", "Sold because")}</tr>` +
+    ix.map(i => `<tr class="buy ${pick === i ? "on" : ""}" data-buy="${i}"><td><b>${esc(T[i].t)}</b></td><td>${esc(T[i].s)}</td><td class="num">${T[i].b}</td><td class="num">${T[i].h}</td><td class="num">${pct(T[i].p)}</td><td class="num">${rs(T[i].n)}</td><td class="small">${esc(T[i].y)}</td></tr>`).join("");
+  drawOne(); }
+function drawOne() { const el = document.getElementById("one"); if (pick == null) { el.innerHTML = ""; return; } const t = T[pick];
+  el.innerHTML = `<h3 style="margin-top:14px">${esc(t.t)} \u00B7 ${esc(t.s)} \u00B7 bought ${t.b}, sold ${t.o} \u00B7 ${pct(t.p)} (${rs(t.n)})</h3>` + D.stages.map(st => {
+    const fs = FS.filter(f => f.stage === st && raw(f, pick) != null); if (!fs.length) return "";
+    return `<details ${fs.every(f => f.after) ? "" : "open"}><summary><b>${esc(st)}</b> <span class="dim small">${fs.length} answers</span></summary><div class="grid2 small" style="margin:6px 0 10px">${fs.map(f => `<div class="kv"><span>${esc(f.name)}</span><span class="num"><b>${esc(shown(f, raw(f, pick)))}</b></span></div>`).join("")}</div></details>`; }).join(""); }
+function draw() { drawTop(); drawWhatIf(); drawLeads(); drawStages(); drawBuys(); }
+
+document.addEventListener("click", e => { const t = e.target.closest("[data-seg],[data-try],[data-del],[data-buy],[data-sort],tr.f,#openall"); if (!t) return;
+  if (t.dataset.seg) { seg = t.dataset.seg; draw(); }
+  else if (t.dataset.try) { const f = FS.find(x => x.id === t.dataset.try); if (!rules.some(r => r.id === f.id)) {
+      if (f.kind === "yesno") rules.push({id: f.id, op: f.good === "no" ? "no" : "yes"});
+      else { const xs = inSeg().map(i => raw(f, i)).filter(v => v != null).sort((a, b) => a - b); rules.push({id: f.id, op: f.good === "low" ? "<=" : ">=", x: xs.length ? +quantile(xs, .5).toPrecision(4) : 0}); } }
+    drawWhatIf(); document.getElementById("whatif").scrollIntoView({behavior: "smooth", block: "nearest"}); e.stopPropagation(); }
+  else if (t.dataset.del) { rules.splice(+t.dataset.del, 1); drawWhatIf(); }
+  else if (t.dataset.buy) { pick = +t.dataset.buy; drawBuys(); document.getElementById("one").scrollIntoView({behavior: "smooth", block: "nearest"}); }
+  else if (t.dataset.sort) { sortDir = sortKey === t.dataset.sort ? -sortDir : 1; sortKey = t.dataset.sort; drawBuys(); }
+  else if (t.id === "openall") { const all = [...document.querySelectorAll("details.stage")], any = all.some(d => !d.open); all.forEach(d => d.open = any); }
+  else if (t.matches("tr.f") && !e.target.closest("button")) { const id = t.dataset.f; open.has(id) ? open.delete(id) : open.add(id); drawLeads(); drawStages(); } });
+document.addEventListener("change", e => { const t = e.target; if (t.dataset.op != null) { rules[+t.dataset.op].op = t.value; drawWhatIf(); } if (t.dataset.x != null) { rules[+t.dataset.x].x = +t.value; drawWhatIf(); } });
+document.getElementById("q").addEventListener("input", e => { q = e.target.value.trim().toLowerCase(); drawStages(); });
+document.getElementById("bq").addEventListener("input", drawBuys);
+const M = D.meta || {};
+document.getElementById("sub").textContent = `${T.length} buys, ${M.first || ""} to ${M.last || ""} \u00B7 ${FS.length} formulas \u00B7 made ${M.made || ""}`;
+document.getElementById("few").textContent = FEW; document.getElementById("fewd").textContent = FEW_DAYS;
+document.getElementById("notes").innerHTML = (D.notes.length ? D.notes : ["Nothing was left out."]).map(n => `<li>${esc(n)}</li>`).join("");
+draw();
+</script>
+</body>
+</html>

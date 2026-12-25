@@ -14,6 +14,12 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **25 DEC 06:36 IST (read first; supersedes the 25 Dec 01:38 bullet below for "what is live"). MAIN = `e964897` = Shipment set 2
+  (PR #296, eight parts: NEW-45 46 47 49 50 51 52 54; part 8, the stop judged on the day's close, is a Den switch that is OFF), LIVE
+  06:36 IST 25 Dec** (`/healthz build_commit`, save 06:35:56 IST, write_error None, pending 0, `stop_on_close` false). **THE OWNER'S WHOLE
+  SHIP QUEUE OF 23-24 DEC IS LIVE.** Left: the formula web's research folder (row S56, NEW-55, no app code), the owner's result zip from
+  Colab, the approval of D11's keep-rules, S32's two switches (GitHub, Render) and the review of New strategy's last changes on 28 Dec.
+  Parked by the owner: S52, A19, A22. Do not propose a new rule for part 8 before the owner has seen it on their own book.
 - **25 DEC 01:38 IST (read first; supersedes the 24 Dec 23:34 bullet below for "what is live"). MAIN = `134e297` = New strategy
   (PR #295, NEW-43, rows A20 / A21: test a floor or a limit on the closed trades, use it with one click), LIVE 01:38 IST 25 Dec**
   (`/healthz build_commit`, save 01:37:54 IST, write_error None, pending 0). Queue: Shipment set 2 as ONE PR (parts 1 to 7 + part 8,

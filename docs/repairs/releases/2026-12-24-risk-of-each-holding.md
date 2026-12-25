@@ -36,3 +36,8 @@ None. No buy, size, stop, target or sale reads any of this.
   for Rs 1.5 lakh) and a target the engine would not give; holdings ignored the trailing stop.
 - Mutation check: 123 of 123 guards caught over parts 1 and 2.
 - Full local suite with parts 1 and 2: 6,468 passed, none failed.
+
+## Deployment
+
+Shipped in Shipment set 2: PR damandamanaulakh-tech/MARS#296, main = `e964897a464e630e32793a3158ee91f68e63dfc8`, live 06:36 IST 25 Dec 2026. The full record is in
+`docs/repairs/releases/2026-12-24-stop-on-close-switch.md`. Runtime proof is the owner opening the page.

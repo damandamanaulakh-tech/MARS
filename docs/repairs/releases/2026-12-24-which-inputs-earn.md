@@ -39,3 +39,8 @@ None. No score, weight, buy, sale or size reads any of it; a test checks it. Not
   and the Scan page's odds stood over Positional's picks; the table gave Intraday a record of daily bars; an old signal looked like today's; the company-figure test
   used today's price to judge a past year's figures (no verdict changed).
 - Full suite pending.
+
+## Deployment
+
+Shipped in Shipment set 2: PR damandamanaulakh-tech/MARS#296, main = `e964897a464e630e32793a3158ee91f68e63dfc8`, live 06:36 IST 25 Dec 2026. The full record is in
+`docs/repairs/releases/2026-12-24-stop-on-close-switch.md`. Runtime proof is the owner opening the page.

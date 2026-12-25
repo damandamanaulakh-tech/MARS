@@ -40,3 +40,8 @@ None. No buy, size, stop, target or sale reads any of this, and no option is eve
   counted as profit later in the day, a corrected fill of the same day, the largest checks missing from the scan card). 22 fixed; one is a limit above
   (the old holding typed in by hand); one (a whole book that moves against Nifty) cannot happen in practice.
 - Full suite pending.
+
+## Deployment
+
+Shipped in Shipment set 2: PR damandamanaulakh-tech/MARS#296, main = `e964897a464e630e32793a3158ee91f68e63dfc8`, live 06:36 IST 25 Dec 2026. The full record is in
+`docs/repairs/releases/2026-12-24-stop-on-close-switch.md`. Runtime proof is the owner opening the page.
