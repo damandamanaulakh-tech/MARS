@@ -27,12 +27,14 @@ def test_scheduler_gate_skips_diwali_but_trades_next_day():
     assert not is_trading_day(date(2026, 11, 14))   # Saturday — weekend
 
 
-def test_2027_keeps_failsafe_fixed_dates_only():
-    """Lunar 2027 dates aren't published yet — only the 4 fixed ones, and a
-    missed holiday fails safe via the stale-data guard (no fresh candle)."""
+def test_2027_holds_nse_s_published_list_and_no_other_day():
+    """NSE published 2027 on 22 Dec 2026 (row S9): the four fixed dates known
+    before it are in it, each once. The dates against NSE's own circular:
+    test_nse_holidays_2027_2026_12_25.py."""
+    from trading.nse_holidays import EQUITY_HOLIDAYS
     y2027 = [d for d in NSE_FIXED_HOLIDAYS if d.year == 2027]
-    assert y2027 == [date(2027, 1, 26), date(2027, 8, 15),
-                     date(2027, 10, 2), date(2027, 12, 25)]
+    assert sorted(y2027) == sorted(EQUITY_HOLIDAYS[2027]["days"])
+    assert {date(2027, 1, 26), date(2027, 8, 15), date(2027, 10, 2), date(2027, 12, 25)} <= set(y2027)
 
 
 # ---- 2. Nifty 200 secondary benchmark ----

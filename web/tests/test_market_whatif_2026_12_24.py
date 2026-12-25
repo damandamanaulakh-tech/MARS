@@ -65,14 +65,15 @@ def test_the_risk_page_shows_the_fall(owner, monkeypatch):  # noqa: F811
     p = book([], [held("A.NS", float(twice["Close"].iloc[-1]), 0, qty=100), held("NONE.NS", 100, 0)])
     docs = {"A.NS": {"_id": "A.NS", "candles": [[str(d.date()), *map(float, x)] for d, x in zip(twice.index, twice.to_numpy())]}}
     monkeypatch.setattr(db, "history_docs", lambda names, rows=0, strict=False: {n: docs[n] for n in names if n in docs})
-    monkeypatch.setattr(valuation_view, "_index_field", lambda f: nifty if f == "nifty_close" else pd.Series([13.5], index=[pd.Timestamp("2026-12-23")]))
+    seen = pd.Timestamp.today().normalize() - pd.Timedelta(days=2)                   # a reading over 7 days old is called old: never a fixed date
+    monkeypatch.setattr(valuation_view, "_index_field", lambda f: nifty if f == "nifty_close" else pd.Series([13.5], index=[seen]))
     monkeypatch.setattr(state, "engine", lambda e=TradingEngine(state.cfg(), p): e)
     K._KEPT.clear()
     got = K.view()
     a = 100 * float(twice["Close"].iloc[-1])
     assert got["fall"]["unread"] == 1 and got["fall"]["moves_with"] == pytest.approx(2 * a + 1000, rel=.01) and got["put"] == M.put_cost(got["fall"]["moves_with"], 13.5)
     html = owner.get("/positions/risk").text
-    assert "data-risk-fall" in html and "data-risk-put" in html and "India VIX 13.5 (23 Dec 2026)" in html and "already under their stop count" not in html and "1 without enough days count one to one" in html and ">-5%<" in html and "A real sale can be below the stop" in html
+    assert "data-risk-fall" in html and "data-risk-put" in html and f"India VIX 13.5 ({seen:%d %b %Y})" in html and "already under their stop count" not in html and "1 without enough days count one to one" in html and ">-5%<" in html and "A real sale can be below the stop" in html
     monkeypatch.setattr(valuation_view, "_index_field", lambda f: None)
     K._KEPT.clear()
     html = owner.get("/positions/risk").text

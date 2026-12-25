@@ -14,6 +14,16 @@ lives only there. App state (book/journal/history) lives in Mongo
 Atlas, not in any repo — repo moves never touch money or memory.
 
 ## 2026-12-01 — CURRENT STATE (READ THIS BLOCK FIRST; the 11-30 block below is history)
+- **25 DEC ~20:00 IST: NSE'S 2027 HOLIDAYS (row S9, NEW-57, PR #299) ARE BUILT, NOT YET LIVE; THEY MUST BE LIVE BEFORE FRI 1 JAN 2027 09:15 IST.**
+  Without them no stop, target or trail sells before the owner's daily login in 2027 (`session_calendar_unverified`), and nine NSE holidays count as
+  open days. Source: NSE circular NSE/CMTR/78111 of 22 Dec 2026. `trading/nse_holidays.py` holds the dates; `trading/__init__.py` hands them to the
+  two calendar files, which three frozen studies fingerprint and which may never change by a byte. **NSE's holiday page (`api/holiday-master`) lagged
+  the circular by at least three days: watch the circulars (capital market segment, "Trading holidays for the calendar year"), not that page. 2028 is
+  due in December 2027.**
+- **25 DEC 16:00 IST (read first; supersedes the 10:06 bullet below for "what is live"). MAIN = `3f249c6` = keep scan refusals 90 days (PR #298,
+  row S57, NEW-56), LIVE 16:00 IST 25 Dec** (`/healthz build_commit`, save 16:00:44 IST, write_error None, pending 0; `journal_files` keep_days 90,
+  first_removal 2027-02-11). **THE SHIP QUEUE IS EMPTY.** Awaited: the owner's result zip from Colab. Open with the owner: S32's two switches (GitHub,
+  Render).
 - **25 DEC ~13:00 IST, OWNER: "keep 90 days"** = row S57 / NEW-56, built the same afternoon (`web/journal_files.py`, 23:10 IST every evening): a
   scan's or Ocean's "looked at, not bought" lines older than 90 full days go into a checked xz file (collections `journal_files`,
   `journal_file_parts`; download on Reports > Stored data), then leave `journal_archive`. **First removal: the lines of 12 Nov 2026 on 11 Feb 2027.
