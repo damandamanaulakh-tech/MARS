@@ -14,9 +14,9 @@ import re
 from typing import Dict, Optional
 
 from fastapi import APIRouter, Request
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, StreamingResponse
 
-from .. import auth, db, state as app_state, storage_care, trades_full
+from .. import auth, db, journal_files, state as app_state, storage_care, trades_full
 from ..templating import templates
 
 
@@ -253,6 +253,7 @@ def reports_view(request: Request, generated: str | None = None,
             "watchlist": _watchlist_entries(),
             "watchlist_show": _watchlist_show(show),
             "stored": storage_care.section(),          # row D11
+            "old_refusals": journal_files.section(),   # row S57
         },
     )
 
@@ -284,6 +285,29 @@ def download_watchlist(request: Request, ts_key: str):
             return RedirectResponse("/reports?generated=missing", status_code=303)
     return FileResponse(path, media_type="text/csv",
                         filename=f"sourceborn_watchlist_{ts_key}.csv")
+
+
+@router.get("/reports/scan-refusals/{when}.jsonl.xz")
+def download_old_refusals(request: Request, when: str):
+    """Row S57: a month (or one day) of the scan refusals that left the journal. Owner only.
+    Sent as stored, piece by piece; the size is announced first, so a transfer
+    that breaks off shows as a failed download, never as a shorter file."""
+    user = auth.current_user(request)
+    if not user:
+        return RedirectResponse("/login", status_code=303)
+    if user.get("role") != "owner":
+        return RedirectResponse("/reports", status_code=303)
+    got = None
+    if re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])(-[0-3][0-9])?", when or ""):
+        try:
+            got = journal_files.download(when)
+        except Exception:
+            log.exception("old scan refusals of %s could not be read", when)
+    if not got:
+        return RedirectResponse("/reports?generated=refusals_unread#old-refusals", status_code=303)
+    size, data = got
+    return StreamingResponse(data, media_type="application/x-xz", headers={
+        "Content-Length": str(size), "Content-Disposition": f'attachment; filename="mars_scan_refusals_{when}.jsonl.xz"'})
 
 
 @router.post("/reports/restore-test")

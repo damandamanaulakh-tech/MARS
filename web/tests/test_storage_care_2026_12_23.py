@@ -42,6 +42,9 @@ class Coll:
         for b in self.data.values():
             d = bson.decode(b)
             rng, ts = (q or {}).get("ts") or {}, d.get("ts")
+            own = (q or {}).get("_id")
+            if own and not own["$gte"] <= str(d["_id"]) < own["$lt"]:
+                continue
             if rng and (not isinstance(ts, str) or ts < rng.get("$gte", "") or ts >= rng.get("$lt", "~")):
                 continue
             out.append(RawBSONDocument(b) if self.raw else d)
@@ -108,8 +111,10 @@ def test_every_record_comes_back_the_same_and_nothing_is_left_behind(client, mon
     assert rep["ok"] is True and got["trades"]["records"] == got["trades"]["restored"] == 450
     assert got["journal_archive"]["records"] == 3 and got["journal_archive"]["part"] == "2026-12-22"             # the 23rd is not over
     assert got["validation_events"]["records"] == 1                                 # each buy's only stored evidence
-    assert all(k == [("ts", -1), ("_id", -1)] for k in SORTS) and SORTS             # its own index: by _id the server walks the whole archive
-    assert set(TIMES) == {sc.SOURCE_READ_MS} and len(TIMES) >= len(sc.DRILL_SCOPE)
+    # its own index: by _id the server walks the whole archive (the files of row S57 have only _id)
+    assert [k for k in SORTS if k != [("_id", -1)]] and all(k in ([("ts", -1), ("_id", -1)], [("_id", -1)]) for k in SORTS)
+    assert SORTS.count([("_id", -1)]) == 1
+    assert set(TIMES) == {sc.SOURCE_READ_MS} and len(TIMES) >= len(sc.DRILL_SCOPE) - 1      # no file of old refusals yet: nothing to read
     assert _live(client) == {**before, **{n: {} for n in _live(client) if n not in before}}
     assert set(client.dropped) == {"mars_restore_test"} and client["mars_restore_test"].list_collection_names() == []
 
@@ -137,7 +142,17 @@ def test_the_journal_day_is_the_last_one_with_lines(client):
     del col.data[1]
     assert sc._last_full_day(col) is None
     rep = sc.restore_test(client, client["mars"])
-    assert rep["ok"] and rep["collections"][-1]["part"] == "no full day yet" and rep["collections"][-1]["records"] == 0
+    got = {r["name"]: r for r in rep["collections"]}
+    assert rep["ok"] and got["journal_archive"]["part"] == "no full day yet" and got["journal_archive"]["records"] == 0
+    assert got["journal_file_parts"]["part"] == "none yet" and got["journal_file_parts"]["records"] == 0
+
+
+def test_the_newest_file_of_old_refusals_is_copied_too(client):
+    """Row S57: what left the journal is kept only there."""
+    parts = client["mars"]["journal_file_parts"]
+    parts.insert_many([{"_id": "2026-11-12#00000", "data": b"a"}, {"_id": "2026-11-13#00000", "data": b"b"}, {"_id": "2026-11-13#00001", "data": b"c"}])
+    got = {r["name"]: r for r in sc.restore_test(client, client["mars"])["collections"]}["journal_file_parts"]
+    assert got["same"] and got["records"] == got["restored"] == 2 and got["part"] == "2026-11-13"
 
 
 def test_a_second_run_waits_and_a_dead_one_is_cleared(client):
@@ -225,7 +240,12 @@ def test_the_result_is_stored_and_journaled_whichever_way_it_goes(live, monkeypa
     rep = sc.run_drill("monthly")
     assert rep["ok"] and live.docs[sc.DRILL_DOC]["last_ok"] == rep["at"]
     assert live.p.decision_journal[-1]["action"] == "RESTORE_TEST_PASSED" and "455 records" in live.p.decision_journal[-1]["why"]
-    assert "the journal of 2026-12-22" in live.p.decision_journal[-1]["why"]
+    assert "run settings, and the journal of 2026-12-22" in live.p.decision_journal[-1]["why"]        # no file of old refusals yet
+    monkeypatch.setattr(sc, "restore_test", lambda *a, real=sc.restore_test: (lambda r: {**r, "collections": [
+        {**c, "records": 1} if c["name"] == "journal_file_parts" else c for c in r["collections"]]})(real(*a)))
+    sc.run_drill("monthly")
+    assert "run settings, the newest file of old scan refusals and the journal of" in live.p.decision_journal[-1]["why"]
+    rep = {**rep, "at": live.docs[sc.DRILL_DOC]["last_ok"]}
     monkeypatch.setattr(sc, "restore_test", lambda *a: 1 / 0)
     bad = sc.run_drill("monthly")
     assert bad["ok"] is False and live.docs[sc.DRILL_DOC]["last_ok"] == rep["at"] and live.docs[sc.DRILL_DOC]["last"]["error"].startswith("ZeroDivisionError")
@@ -292,7 +312,10 @@ def test_growth_is_measured_between_readings_and_never_guessed():
     one = {r["name"]: r for r in sc.growth({"2026-12-23": {"journal_archive": [1316.0, 619450], "trades": [2.0, 900]}})}
     assert one["trades"]["mb_day"] is None and one["trades"]["year_mb"] is None
     j = one["journal_archive"]                                      # against the reading of 27 Nov, 26 days before
-    assert j["since"] == "2026-11-27" and j["mb_day"] == 41.538 and j["records_day"] == 19183 and j["year_mb"] == round(1316 + 1080 / 26 * 365)
+    assert j["since"] == "2026-11-27" and j["mb_day"] == 41.538 and j["records_day"] == 19183
+    assert j["year_mb"] is None and j["levels"]                     # row S57: it stops growing at 90 days of scan refusals
+    v = {r["name"]: r for r in sc.growth({"2026-12-13": {"trades": [2.0, 9]}, "2026-12-23": {"trades": [3.0, 9]}})}["trades"]
+    assert v["year_mb"] == round(3 + 0.1 * 365) and not v["levels"]
     two = {r["name"]: r for r in sc.growth({"2026-12-23": {"trades": [2.0, 900]}, "2027-01-30": {"trades": [5.0, 1000]}, "2027-01-20": {"trades": [4.0, 950]}})}
     assert two["trades"]["since"] == "2027-01-20" and two["trades"]["mb_day"] == 0.1      # only the last 30 days count
     down = {r["name"]: r for r in sc.growth({"2026-12-23": {"trades": [2.0, 9], "portfolio": [12.0, 1]}, "2026-12-24": {"trades": [1.0, 9], "portfolio": [13.0, 1]}})}

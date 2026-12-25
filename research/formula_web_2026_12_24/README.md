@@ -77,3 +77,8 @@ The pack must be rebuilt when `trading/` changes: it carries a copy of the app's
 - Sale rules are replayed on daily bars, not on the app's 30-minute checks; valuation targets, rotation sales and drawdown steps are not replayed.
 - Sizes are counted on a Rs 5 crore book; what was held at each buy is rebuilt from the closed trades alone.
 - Files of the app that end before the trades (futures open interest and large deals end in August 2026) leave their four triggers empty.
+
+## Deployment
+
+In the repository since PR damandamanaulakh-tech/MARS#297, main = `a94af6c7a418d63bd17d1a6b4b776ac2c343b879`, live 10:06 IST 25 Dec 2026 (save 10:05:36 IST, write_error None).
+No app code reads this folder. The notebook and the pack were sent to the owner on 25 Dec, about 08:10 IST; their result file is awaited.

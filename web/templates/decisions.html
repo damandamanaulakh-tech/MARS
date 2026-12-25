@@ -2,7 +2,7 @@
 {% block content %}
 <p class="my-3"><a class="underline" href="/market-context">Saved stock, sector and market comparisons</a></p>
 <h1 class="text-2xl font-semibold">Decision explanations</h1>
-<p class="text-sm text-ink-soft mt-2">Saved selection, entry and exit checks. New records show what the app actually evaluated. Older missing records remain unknown.</p>
+<p class="text-sm text-ink-soft mt-2">Saved selection, entry and exit checks. New records show what the app actually evaluated. Older missing records remain unknown. A stock a scan looked at and did not buy is kept here for 90 days; older ones move to files on <a class="underline" href="/reports#old-refusals">Reports</a>.</p>
 <form class="flex gap-3 my-5" method="get">
   <input name="ticker" value="{{ ticker_filter }}" placeholder="Share name" class="border p-2">
   <select name="mode" class="border p-2"><option value="">All segments</option>{% for mode in ['intraday','short','swing','positional','nifty200_momentum'] %}<option value="{{ mode }}" {% if mode_filter == mode %}selected{% endif %}>{{ mode | replace('_',' ') }}</option>{% endfor %}</select>
