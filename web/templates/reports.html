@@ -67,7 +67,7 @@
 <div class="bg-white border border-line mt-8" id="stored-data"><!-- stored_data_marker -->
   <div class="px-4 lg:px-6 py-3 border-b border-line flex flex-wrap items-baseline justify-between gap-2">
     <div class="text-xs tracking-widest text-ink-faint uppercase">Stored data: size, growth and a keep-rule{% if stored.as_of %} (read {{ stored.as_of }}){% endif %}</div>
-    <div class="text-xs text-ink-faint">The rules are proposals. Nothing is removed until you approve a rule.</div>
+    <div class="text-xs text-ink-faint">A rule is a proposal unless it says approved. Nothing is removed until you approve a rule.</div>
   </div>
   {% if generated == 'restore_started' %}<div class="px-4 lg:px-6 py-3 text-sm bg-emerald-50 text-emerald-900 border-b border-line">The restore test has started. It takes about a minute; reload this page for the result.</div>
   {% elif generated == 'restore_wait' %}<div class="px-4 lg:px-6 py-3 text-sm bg-amber-50 text-amber-900 border-b border-line">The restore test waits until 15:45 on a trading day, so it cannot slow a stop check or the morning scan.</div>{% endif %}
@@ -78,7 +78,7 @@
     {% set last = stored.drill.last %}
     <div data-restore-test="{{ 'none' if not last else 'ok' if last.ok else 'failed' }}">
       {% if not last %}No restore test has run yet. It runs by itself once a month at 21:40.
-      {% elif last.ok %}<strong class="text-emerald-800">Restore test passed</strong> on {{ last.at | ist }}: {% for c in last.collections %}{{ c.name | replace('_', ' ') }} {{ '{:,}'.format(c.records) }}{% if c.part != 'all of it' %} ({{ c.part if c.part == 'no full day yet' else 'the day ' ~ c.part }}){% endif %}{{ ', ' if not loop.last }}{% endfor %} records written to a file, loaded into a separate database and compared: all the same.
+      {% elif last.ok %}<strong class="text-emerald-800">Restore test passed</strong> on {{ last.at | ist }}: {% for c in last.collections %}{{ c.name | replace('_', ' ') }} {{ '{:,}'.format(c.records) }}{% if c.part != 'all of it' %} ({{ c.part if c.part in ('no full day yet', 'none yet') else 'the day ' ~ c.part }}){% endif %}{{ ', ' if not loop.last }}{% endfor %} records written to a file, loaded into a separate database and compared: all the same.
       {% else %}<strong class="text-red-800">Restore test failed</strong> on {{ last.at | ist }}: {{ last.error or 'some records did not come back the same' }}. Your data was not touched.{% if stored.drill.last_ok %} Last pass: {{ stored.drill.last_ok | ist }}.{% endif %}{% endif %}
     </div>
     {% if user and user.role == 'owner' %}
@@ -103,7 +103,7 @@
         <td class="px-3 lg:px-6 py-3 min-w-[12rem]">{{ r.what }}<div class="text-xs text-ink-faint">{{ '{:,}'.format(r.records) }} records</div></td>
         <td class="px-3 py-3 text-right tabular-nums whitespace-nowrap">{{ '{:,.1f}'.format(r.mb) }} MB</td>
         <td class="px-3 py-3 text-right tabular-nums whitespace-nowrap">{% if r.mb_day is none %}<span class="text-ink-faint" title="Needs readings of two days">not known yet</span>{% else %}{{ ('{:,.1f}' if r.mb_day | abs >= 1 else '{:,.2f}').format(r.mb_day) }} MB<div class="text-xs text-ink-faint">since {{ r.since }}</div>{% endif %}</td>
-        <td class="px-3 py-3 text-right tabular-nums whitespace-nowrap">{% if r.year_mb is none %}—{% else %}{{ '{:,}'.format(r.year_mb) }} MB{% endif %}</td>
+        <td class="px-3 py-3 text-right tabular-nums whitespace-nowrap">{% if r.levels %}<span title="Scan refusals older than 90 days leave the journal, so it stops growing once it holds 90 days of them">levels off</span>{% elif r.year_mb is none %}—{% else %}{{ '{:,}'.format(r.year_mb) }} MB{% endif %}</td>
         <td class="px-3 lg:px-6 py-3 min-w-[16rem]">{{ r.rule | capitalize }}<div class="text-xs text-ink-faint">{{ r.why }}</div></td>
       </tr>
       {% endfor %}
@@ -113,6 +113,20 @@
   {% else %}
   <div class="px-4 lg:px-6 py-6 text-sm text-ink-faint">The first size reading is taken at 21:40 tonight.</div>
   {% endif %}
+  <div class="px-4 lg:px-6 py-4 border-t border-line text-sm" id="old-refusals"><!-- old_refusals_marker -->
+    <div class="font-semibold">Scan refusals older than 90 days</div>
+    <p class="mt-1 text-ink-faint">One line for each stock a scan looked at and did not buy. Each evening at 23:10 the day that is more than 90 days old is written to a file, the file is compared with the journal line by line, and only then those lines leave the journal. Trades, exits, stop changes and everything you did yourself always stay.{% if old_refusals.next %} Next: the lines of {{ old_refusals.next }}, on the evening of {{ old_refusals.next_on }}.{% endif %}</p>
+    {% if old_refusals.error %}<p class="mt-2 text-amber-900 bg-amber-50 px-3 py-2">The last run stopped: {{ old_refusals.error }}. Lines that are not in a checked file are still in the journal.</p>{% endif %}
+    {% for m in old_refusals.months %}
+    <div class="mt-2 flex flex-wrap items-baseline gap-x-4 gap-y-1" data-refusals-month="{{ m.month }}">
+      <span>{{ m.name }} ({{ m.dates }}): {{ '{:,}'.format(m.lines) }} line{{ '' if m.lines == 1 else 's' }}, {{ '{:,.1f}'.format(m.mb) }} MB</span>
+      {% if user and user.role == 'owner' %}<a class="underline" href="/reports/scan-refusals/{{ m.month }}.jsonl.xz">Download</a>{% endif %}
+    </div>
+    {% else %}
+    <p class="mt-2 text-ink-faint">No file yet: nothing is that old.</p>
+    {% endfor %}
+    {% if old_refusals.months %}<p class="mt-2 text-xs text-ink-faint">The files stay in the app's database; a download is a copy. Colab opens one with <code>pandas.read_json("the file", lines=True)</code>.</p>{% endif %}
+  </div>
   {% endif %}
 </div>
 

@@ -3,7 +3,8 @@ and a repeatable proof that a copy can be restored.
 
 NOTHING HERE DELETES THE APP'S DATA. The keep-rules are a proposal for the owner;
 each stays "proposed" until the owner approves it, and removing anything is a
-change of its own, with its scope reviewed first.
+change of its own, with its scope reviewed first. Approved so far: the journal's
+90 days (25 Dec 2026, row S57, web/journal_files.py).
 
 The restore test copies the records that cannot be rebuilt to a file, loads that
 FILE into a separate database, and compares every record byte for byte. It only
@@ -43,9 +44,11 @@ RULES = {
     "settings": ("Settings and the jobs' own notes", ALWAYS, "Small; the app needs it."),
     "validation_events": ("Decision records exported from the book", ALWAYS, "What each buy and exit saw; cannot be rebuilt."),
     "validation_runs": ("The settings in force for each run", ALWAYS, "Small; explains the decision records."),
-    "journal_archive": ("The journal: every line that left the screen", "trades and your own actions always; scan refusals 90 days",
-                        "Nearly all of it is one line per stock a scan looked at and did not buy. After 90 days those would be put "
-                        "in a compressed file you can download, and only then removed."),
+    "journal_archive": ("The journal: every line that left the screen", "trades and your own actions always; scan refusals 90 days (approved 25 Dec 2026)",
+                        "Nearly all of it is one line per stock a scan looked at and did not buy. After 90 days those go into a "
+                        "compressed file you can download below, and only then leave the journal."),
+    "journal_files": ("Old scan refusals: the list of files", ALWAYS, "Tiny; one line per day filed."),
+    "journal_file_parts": ("Old scan refusals: the files", ALWAYS, "What left the journal after 90 days, at less than a tenth of its size. The app never removes it."),
     "ohlcv": ("Daily prices of every stock", ALWAYS, "Every scan reads it. Grows by one bar per stock a day."),
     "fundamentals": ("Company figures", ALWAYS, "Refreshed in place; barely grows."),
     "delivery_daily": ("NSE delivery figures, a document a day", ALWAYS, "About 0.1 MB a day; the past is not published again for ever."),
@@ -65,9 +68,11 @@ RULES = {
     "operator_recovery_snapshots": ("Copies made before a repair", ALWAYS, "The way back from a past repair."),
     "upstox_token": ("Today's broker login", "replaced daily", "Never copied by the restore test."),
 }
-#: Copied by the restore test: what no feed can give back. (collection, only the last full day)
-DRILL_SCOPE = (("portfolio", False), ("portfolio_archive", False), ("trades", False), ("trade_evidence", False),
-               ("validation_events", False), ("validation_runs", False), ("journal_archive", True))
+#: Copied by the restore test: what no feed can give back. (collection, which part of it)
+DRILL_SCOPE = (("portfolio", "all"), ("portfolio_archive", "all"), ("trades", "all"), ("trade_evidence", "all"),
+               ("validation_events", "all"), ("validation_runs", "all"), ("journal_archive", "day"),
+               ("journal_files", "all"), ("journal_file_parts", "file"))
+LEVELS_OFF = {"journal_archive"}                 # grows only until its oldest scan refusal is 90 days old
 ONE_DOCUMENT = {"portfolio", "upstox_token"}     # rewritten in place, never a yearly figure
 
 
@@ -105,7 +110,8 @@ def growth(days: dict) -> list:
         out.append({"name": name, "what": what, "mb": mb, "records": n, "mb_day": round(rate, 3) if rate is not None else None,
                     "records_day": round((n - known[seen[0]][name][1]) / gap) if gap else None,
                     # only growth is projected
-                    "year_mb": round(mb + rate * 365) if rate is not None and rate > 0 and name not in ONE_DOCUMENT else None, "since": seen[0] if seen else "",
+                    "year_mb": round(mb + rate * 365) if rate is not None and rate > 0 and name not in ONE_DOCUMENT | LEVELS_OFF else None,
+                    "levels": name in LEVELS_OFF, "since": seen[0] if seen else "",
                     "rule": rule, "why": why})
     return out
 
@@ -126,6 +132,12 @@ def _last_full_day(collection):
         return None
     day = datetime.fromisoformat(str(row["ts"])[:10])
     return {"ts": {"$gte": day.isoformat()[:10], "$lt": (day + timedelta(days=1)).isoformat()[:10]}}
+
+
+def _newest_file(collection):
+    """The query for the pieces of the newest file of old scan refusals (row S57)."""
+    row = next(iter(collection.find({}, {"_id": 1}).sort([("_id", -1)]).limit(1)), None)
+    return row and {"_id": {"$gte": str(row["_id"])[:10] + "#", "$lt": str(row["_id"])[:10] + "$"}}
 
 
 def _raw(collection):
@@ -169,8 +181,9 @@ def restore_test(client, source, workdir=None) -> dict:
     out = {"database": test_name, "collections": [], "ok": True}
     try:
         with tempfile.TemporaryDirectory(dir=workdir, prefix="mars_restore_") as folder:
-            for name, one_day in DRILL_SCOPE:
-                src, query = _raw(source[name]), (_last_full_day(source[name]) if one_day else {})
+            for name, part in DRILL_SCOPE:
+                one_day, src = part == "day", _raw(source[name])
+                query = _last_full_day(source[name]) if one_day else _newest_file(source[name]) if part == "file" else {}
                 path = os.path.join(folder, name + ".bson")
                 want = []
                 with open(path, "wb") as fh:
@@ -194,8 +207,8 @@ def restore_test(client, source, workdir=None) -> dict:
                 out["ok"] = out["ok"] and same
                 out["collections"].append({"name": name, "records": len(want), "restored": len(got), "same": same,
                                            "mb": round(os.path.getsize(path) / 1048576, 2),
-                                           "part": ("all of it" if not one_day else "no full day yet" if query is None
-                                                    else query["ts"]["$gte"])})
+                                           "part": ("all of it" if part == "all" else "no full day yet" if query is None and one_day
+                                                    else "none yet" if query is None else (query.get("ts") or query["_id"])["$gte"][:10])})
                 os.remove(path)
     finally:
         # only while it is still ours: a run that lost its lease leaves the next one alone

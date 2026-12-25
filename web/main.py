@@ -359,6 +359,13 @@ def healthz() -> dict:
         corporate_actions = ca_window_status()
     except Exception:
         pass
+    # Row S57: the last evening run that filed old scan refusals; memory only.
+    journal_files = None
+    try:
+        from .journal_files import status as _files_status
+        journal_files = _files_status()
+    except Exception:
+        pass
     # OWNER'S PENDING LIST 2026-12-01 (row P13): which build is live, readable
     # without a login. Render's own build variable; a value that is not a git
     # commit id prints null, never a guess. Own guard: this is the probe path.
@@ -378,6 +385,7 @@ def healthz() -> dict:
             "stop_on_close": stop_on_close,
             "stop_reset": stop_reset,
             "corporate_actions": corporate_actions,
+            "journal_files": journal_files,
             "build_commit": build_commit,
             "memory": memory, "mongo": mongo,
             # audit M-3: structure only (key names / types / list lengths)

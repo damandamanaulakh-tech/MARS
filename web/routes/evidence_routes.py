@@ -156,7 +156,7 @@ def decision_view(request: Request, decision_id: str):
     if not d:
         return templates.TemplateResponse(request, "decision_evidence.html", {
             "user": auth.current_user(request), "active": "scan", "cards": [],
-            "amendments": [], "missing": "This saved decision is unavailable. No values have been reconstructed."}, status_code=404)
+            "amendments": [], "missing": "This saved decision is unavailable. No values have been reconstructed. A stock a scan refused more than 90 days ago is in the monthly files on Reports, Stored data."}, status_code=404)
     if request.query_params.get("format") == "json":
         return JSONResponse(d)
     d = _with_after_sale_context(p, d, decision_id)

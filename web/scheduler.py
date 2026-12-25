@@ -231,6 +231,9 @@ def start_if_enabled() -> None:
         # row D11: one size reading a day; the restore test when a month old
         from .storage_care import evening_job as _storage_evening
         _SCHED.add_job(_storage_evening, "cron", hour=21, minute=40, id="storage_care", max_instances=1)
+        # row S57: scan refusals older than 90 days go into a file, then leave the journal
+        from .journal_files import run as _old_refusals
+        _SCHED.add_job(_old_refusals, "cron", hour=23, minute=10, args=["23:10"], id="journal_files", max_instances=1)
         # row D27: NSE's end-of-day file for the stocks the morning top-up does
         # not cover; 21:10 is for an evening the file was late
         for _nh, _nm in ((19, 40), (21, 10)):

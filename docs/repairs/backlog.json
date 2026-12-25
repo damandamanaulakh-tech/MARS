@@ -7166,5 +7166,33 @@
     "deployment_revision": "a94af6c7a418d63bd17d1a6b4b776ac2c343b879",
     "source_sheet": "",
     "source_row": "S56"
+  },
+  {
+    "id": "NEW-56",
+    "priority": "P2",
+    "area": "Data store",
+    "finding": "The journal archive grows by about 41 MB a day (1,402 MB and 695,113 lines on 25 Dec 2026); nearly all of it is one line for each stock a scan looked at and did not buy, and nothing ever leaves it.",
+    "impact": "None on trading; at that rate about 16 GB a year on the database.",
+    "source_severity": "MEDIUM",
+    "source_status": "Owner decision 25 Dec 2026 (row S57, from D11)",
+    "updated_state": "BUILT_REVIEW_PENDING",
+    "review_note": "",
+    "draft_state": "BUILT",
+    "proposed_fix": "web/journal_files.py: every evening the scan refusals of the day that is more than 90 full days old are written to a compressed file kept in the database, the file is compared with the journal byte for byte, and only then those lines leave the journal; a monthly download on Reports. First day to go: 12 Nov 2026, on 11 Feb 2027.",
+    "effort": "M",
+    "source_evidence": "MARS Upgrade Table row S57; docs/repairs/releases/2026-12-23-stored-data-sizes-and-restore-test.md",
+    "source_origin": "Owner, 25 Dec 2026",
+    "owner_decision": "25 Dec 2026: \"keep 90 days\" (asked: how long should MARS keep the scan's looked-at, not-bought lines: 90 days, or everything?).",
+    "owner_note": "",
+    "current_evidence": "docs/repairs/releases/2026-12-25-old-scan-refusals-file.md",
+    "related_id": "OPS-05; RUN-20261126-01",
+    "acceptance": "Only scan refusals older than 90 full days leave the journal, each of them first in a file that was read back and matched byte for byte; any doubt removes nothing; the owner can download the file.",
+    "workflow": "IN_PROGRESS",
+    "assignee": "Claude",
+    "fix_commit": "",
+    "test_result": "",
+    "deployment_revision": "",
+    "source_sheet": "",
+    "source_row": "S57"
   }
 ]
