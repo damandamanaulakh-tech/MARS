@@ -63,7 +63,9 @@ def write_trades_csv(portfolio: Portfolio, archived=()) -> str:
     """All closed trades, oldest first. `archived` = trades already moved
     out of the book to the Mongo `trades` archive (audit M-10), as
     ClosedTrade.to_dict() rows; they come first, then the book's own."""
-    from .paper import ClosedTrade
+    from .category_budget import LABELS
+    from .measured_kelly import trade_category
+    from .paper import ClosedTrade, net_return_pct
     older = []
     for d in archived or ():
         try:
@@ -81,21 +83,26 @@ def write_trades_csv(portfolio: Portfolio, archived=()) -> str:
             # row S6: the reason a trade was sold under, when it was later
             # restated for a split/bonus (reason = CORPORATE_ACTION_RESTATED)
             "reason_before",
+            # rows A17 / B1: net_pct is the profit after charges; the price
+            # change it used to be; which segment bought it ('' = not on record)
+            "price_change_pct", "segment",
         ])
         for t in older + list(portfolio.trades):
-            net_pct = (t.exit_price / t.entry_price - 1) * 100 if t.entry_price else 0
+            moved = (t.exit_price / t.entry_price - 1) * 100 if t.entry_price else 0
             hold = (t.exit_date.date() - t.entry_date.date()).days
+            segment = trade_category(t)
             w.writerow([
                 t.ticker, t.qty,
                 t.entry_date.isoformat(), t.exit_date.isoformat(),
                 f"{t.entry_price:.2f}", f"{t.exit_price:.2f}",
                 f"{t.gross_pnl:.2f}", f"{t.costs:.2f}",
-                f"{t.net_pnl:.2f}", f"{net_pct:.2f}",
+                f"{t.net_pnl:.2f}", f"{net_return_pct(t):.2f}",
                 hold, t.reason, t.sector,
                 f"{t.entry_score:.2f}", t.reasoning,
                 getattr(t, "entry_notes", "") or "",
                 ",".join(getattr(t, "tags", []) or []),
                 getattr(t, "reason_before", "") or "",
+                f"{moved:.2f}", segment if segment in LABELS else "",
             ])
     return path
 
@@ -108,6 +115,17 @@ def write_equity_csv(portfolio: Portfolio) -> str:
         for ts, eq in portfolio.equity_history:
             w.writerow([ts, f"{eq:.2f}"])
     return path
+
+
+def _sale_percents(e: dict) -> dict:
+    """A sale line's result after charges and its price change, worked out alike for every
+    line: before 24 Dec 2026 `net_pct` held the price change (row A17)."""
+    try:
+        paid = float(e["entry_price"])
+        return {"net_pct": round(100 * float(e["net_pnl"]) / (paid * float(e["qty"])), 2),
+                "price_change_pct": round(100 * (float(e["exit_price"]) / paid - 1), 2)}
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        return {}
 
 
 def write_journal_csv(portfolio: Portfolio, archived=()) -> str:
@@ -124,12 +142,14 @@ def write_journal_csv(portfolio: Portfolio, archived=()) -> str:
         "unrealised_pct", "current_score", "score_at_entry", "score",
         "timing_pass", "mode", "regime", "drawdown_level",
         "peak_price", "gave_back_from_peak_pct",
-        "why", "why_bought_was", "entry_notes", "cash_after", "detail",
+        "why", "why_bought_was", "entry_notes", "cash_after", "detail", "price_change_pct",
     ]
     with open(path, "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(cols)
         for e in entries:
+            if str(e.get("action")).startswith("SELL"):
+                e = {**e, **_sale_percents(e)}
             row = []
             for c in cols:
                 v = e.get(c, "")

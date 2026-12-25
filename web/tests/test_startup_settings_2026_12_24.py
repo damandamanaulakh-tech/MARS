@@ -280,12 +280,13 @@ def test_the_exit_checks_take_the_owners_interval_late_too(boot, monkeypatch):
     monkeypatch.setattr(scheduler, "_SCHED", sched)
     scheduler.place_exit_checks()
     minutes = lambda: {j.id: str(j.trigger.fields[6]) for j in sched.get_jobs()}
-    assert minutes() == {"session_refresh": "*/30", "session_refresh_1520": "20"}
+    late = {"close_check_catchup": "23,27"}                  # row U18: two late looks, at any interval
+    assert minutes() == {"session_refresh": "*/30", "session_refresh_1520": "20", **late}
     s.refuse = set()
-    assert state.settings_ready() is True and minutes() == {"session_refresh": "*/15", "session_refresh_1520": "20"}
+    assert state.settings_ready() is True and minutes() == {"session_refresh": "*/15", "session_refresh_1520": "20", **late}
     state._CFG.intraday_refresh_minutes = 10
     scheduler.place_exit_checks()
-    assert minutes() == {"session_refresh": "*/10"}                                 # 15:20 is one of its own slots
+    assert minutes() == {"session_refresh": "*/10", **late}                         # 15:20 is one of its own slots
     sched.remove_all_jobs()
     monkeypatch.setenv("DAILY_SCHEDULER", "0")
     scheduler.place_exit_checks()

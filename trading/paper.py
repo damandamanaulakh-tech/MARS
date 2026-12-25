@@ -251,6 +251,14 @@ class ClosedTrade:
         return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
 
 
+def net_return_pct(t) -> float:
+    """Profit after charges as a percent of the money paid for the shares (row A17: the
+    figure called 'Net %' was the price change, so a trade that lost money after charges
+    could show a plus)."""
+    paid = t.qty * t.entry_price
+    return t.net_pnl / paid * 100 if paid else 0.0
+
+
 @dataclass
 class Portfolio:
     cfg: Config
@@ -263,6 +271,9 @@ class Portfolio:
     # hours (one that could buy). `last_scan` is stamped by every scan, the
     # look-only ones before 09:15 and after 15:30 included.
     last_scan_live: Optional[str] = None
+    # money that moved without a trade: [time, rupees, when the corrected fill was booked];
+    # read by the Risk page's "Today's profit" only
+    cash_moves: List[list] = field(default_factory=list)
     last_scan_picks: List[dict] = field(default_factory=list)
     last_scan_skipped: List[dict] = field(default_factory=list)
     intraday_data_status: dict = field(default_factory=dict)
@@ -432,7 +443,7 @@ class Portfolio:
             moved["equity_point"] = round(self.equity_history[-1][1], 2)
         return moved
 
-    def add_flow_point(self, delta: float, now_iso: str) -> bool:
+    def add_flow_point(self, delta: float, now_iso: str, booked_at=None) -> bool:
         """Row S24: the last equity reading, restated for cash that moved
         without a trade. The daily loss rule starts the next day from the last
         point; without this one the moved cash reads as that day's result. No
@@ -452,6 +463,7 @@ class Portfolio:
                 self.equity_history[-1] = (now_iso, value)
             else:
                 self.equity_history.append((now_iso, value))
+            self.cash_moves = [*self.cash_moves[-49:], [now_iso, float(delta), str(booked_at) if booked_at else None]]
             return True
 
     def equity(self, prices: Dict[str, float]) -> float:
@@ -491,6 +503,7 @@ class Portfolio:
             "equity_history": self.equity_history,
             "last_scan": self.last_scan,
             "last_scan_live": self.last_scan_live,
+            "cash_moves": self.cash_moves,
             "last_scan_picks": self.last_scan_picks,
             "last_scan_skipped": self.last_scan_skipped,
             "intraday_data_status": self.intraday_data_status,
@@ -577,6 +590,7 @@ class Portfolio:
             p.equity_history = list(data.get("equity_history", []))
             p.last_scan = data.get("last_scan")
             p.last_scan_live = data.get("last_scan_live")
+            p.cash_moves = list(data.get("cash_moves") or [])
             p.last_scan_picks = list(data.get("last_scan_picks", []))
             p.last_scan_skipped = list(data.get("last_scan_skipped", []))
             p.intraday_data_status = dict(data.get("intraday_data_status", {}) or {})
@@ -685,6 +699,7 @@ class Portfolio:
         self.equity_history = []
         self.last_scan = None
         self.last_scan_live = None
+        self.cash_moves = []
         self.last_scan_picks = []
         self.last_scan_skipped = []
         self.intraday_data_status = {}

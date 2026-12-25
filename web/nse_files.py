@@ -21,6 +21,7 @@ LAST_CHANCE = "12:40"                   # after it NSE serves the next day's dea
 FEEDS = {"tags": "Watch lists, price bands, F&O ban and position limits", "deals": "Bulk and block deals",
          "shorts": "Short-selling quantities", "trades": "Futures and options bought and sold by investor group",
          "cash": "FII and DII buying and selling of the day, provisional", "oi": "Open futures and options of each stock"}
+OPTION_STOCKS, OPTION_TRIES = 100, 3    # a day's option levels are whole from so many stocks on (177 to 227 on 608 real days); a poor file is read three times
 OI_SESSIONS, OI_PER_RUN = 25, 9         # the file is 1.4 MB: a gap fills over a few runs, newest day first
 _CACHE: dict = {}
 
@@ -89,10 +90,26 @@ def _run(where, today, source) -> dict:
             keep("cash", got)
 
     def oi():
-        for iso in [d for d in recent_sessions(today, OI_SESSIONS) if d not in stored["oi"]][:OI_PER_RUN]:
+        sessions = recent_sessions(today, OI_SESSIONS)
+        try:                                                    # rows P9, P10: a fault here must not cost the open interest
+            from .option_card import last_seed_day
+            tries, after = db.option_day_tries(OI_SESSIONS + 5), last_seed_day()
+            again = [d for d in sessions if d in stored["oi"] and d > after and (d not in tries or 0 < tries[d] < OPTION_TRIES)]
+        except Exception as e:                                  # noqa: BLE001
+            log.warning("options: days held unknown: %r", e)
+            tries, again = {}, []
+        for iso in [*(d for d in sessions if d not in stored["oi"]), *again][:OI_PER_RUN]:
             got = src.open_interest(date.fromisoformat(iso))
             if got:
-                keep("oi", got)
+                options = got.pop("options", None)
+                if iso not in stored["oi"]:
+                    keep("oi", got)
+                if options is not None:                         # a poor day is kept and counted too, or its file would be fetched for ever
+                    whole = min(len(options), sum(x["iv"] is not None for x in options.values())) >= OPTION_STOCKS
+                    tries[got["day"]] = 0 if whole else tries.get(got["day"], 0) + 1
+                    if not db.save_nse_day("options", {"day": got["day"], "options": options, "tries": tries[got["day"]]}):
+                        rep["refused"].append(f"options {got['day']}")
+        rep["options_poor"] = sorted(d for d, n in tries.items() if n and d in sessions[:5])
 
     for feed, step in (("deals", deals), ("tags", tags), ("shorts", shorts), ("trades", trades), ("cash", cash), ("oi", oi)):
         try:
@@ -266,11 +283,13 @@ def source_rows(led: dict | None, now_ist: datetime) -> list:
     for feed, name in FEEDS.items():
         day = (rep.get("days") or {}).get(feed) or ""
         due = sessions[at + 1] if feed == "shorts" else sessions[at]
-        lost = [x.split(" ", 1)[1] for x in rep.get("refused") or () if x.startswith(feed + " ")]
+        lost = [x.split(" ", 1)[1] for x in rep.get("refused") or () if x.startswith(feed + " ") or feed == "oi" and x.startswith("options ")]
+        poor = (rep.get("options_poor") or ())[-3:] if feed == "oi" else ()
         gone = rep.get("tags_missing") or () if feed == "tags" else ()
         error = " ".join([*(["The file could not be read at the last look; it may have changed."] if feed in (rep.get("failed") or ()) else []),
                           *([f"The database did not confirm {', '.join(lost)}."] if lost else []),
-                          *([f"Not received for {day}: {', '.join(gone)}."] if gone and day else [])])
+                          *([f"Not received for {day}: {', '.join(gone)}."] if gone and day else []),
+                          *([f"The option levels of {', '.join(poor)} are missing or incomplete: NSE may have changed its file."] if poor else [])])
         out.append({"key": f"nse_{feed}", "name": f"{name} (NSE)", "url": urls[feed], "kind": "Exchange files",
                     "status": "UNKNOWN" if led is None else "DATA_NEEDED" if not day else "STALE" if day < due else "PARTIAL" if gone else "STORED",
                     "as_of": day, "last_attempt": rep.get("at") or "", "last_success": "",

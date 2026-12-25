@@ -1531,7 +1531,7 @@ def shift_baselines(portfolio, delta: float, now: datetime, booked_at=None) -> d
     if peak > 0:
         portfolio.dd_peak_equity = max(0.0, peak + delta)
         moved["dd_peak_equity"] = round(portfolio.dd_peak_equity, 2)
-    if _reading_held(portfolio, booked_at) and portfolio.add_flow_point(delta, now.isoformat()):
+    if _reading_held(portfolio, booked_at) and portfolio.add_flow_point(delta, now.isoformat(), booked_at):
         moved["equity_point"] = round(portfolio.equity_history[-1][1], 2)
     return moved
 

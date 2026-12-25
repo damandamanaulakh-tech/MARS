@@ -21,6 +21,8 @@ def record_virtual(book: dict, ticker: str, price: float, score: float,
     existing = book.get(ticker)
     if existing and existing.get("status") == "open":
         return                       # already tracking this one
+    if existing:                     # a finished one keeps its result (row A17)
+        book[f"{ticker}#{existing.get('first_seen', '')}"] = existing
     book[ticker] = {
         "ticker": ticker,
         "first_seen": now_iso,

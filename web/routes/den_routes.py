@@ -44,7 +44,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 
 from trading import entry_rules
 
-from .. import auth, db, state
+from .. import auth, db, score_record, state
 from ..templating import templates
 
 log = logging.getLogger(__name__)
@@ -348,6 +348,19 @@ def _scan_history() -> tuple:
 
 
 _BLIND: Optional[dict] = None
+
+
+def _stop_on_close_block(cfg) -> dict:
+    """Row U18: what the Den prints about "stop judged on the close" - the
+    switch, the segments it covers (in the owner's words) and the clock, read
+    from trading/stop_on_close.py so the page cannot drift from the rule."""
+    from trading import stop_on_close as soc
+    names = {"nifty200_momentum": "Momentum", "intraday": "Intraday", "short": "Short",
+             "swing": "Swing", "positional": "Positional", "ocean": "Ocean"}
+    return {"enabled": soc.enabled(cfg),
+            "segments": [names.get(m, m) for m in soc.modes(cfg)],
+            "from": soc.CLOSE_CHECK_FROM.strftime("%H:%M"),
+            "multiple": soc.HARD_STOP_MULTIPLE}
 
 
 def _danger_blind() -> dict:
@@ -998,6 +1011,8 @@ def _engines(cfg, p) -> dict:
             "modes": list(T.ATR_STOP_MODES), "source": T.ATR_STOP_SOURCE,
             "enabled": bool(getattr(cfg, "atr_stop_enabled", True)),
             "window": T.ATR_WINDOW,
+            # Row U18: the stop judged on the day's close (a switch, off as shipped)
+            "on_close": _stop_on_close_block(cfg),
         },
         "target": {
             "k": dict(T.ATR_TARGET_K), "median_atr_pct": T.MEDIAN_ATR_PCT_OF_PRICE,
@@ -1597,6 +1612,7 @@ def den_page(request: Request, draft: Optional[str] = None,
         "seq": _safe(_sequence, cfg, default={}),
         "eng": eng,
         "wts": _safe(_weights, cfg, default={}),
+        "rec": _safe(score_record.inputs, cfg, default=None),
         "trg": _safe(_triggers, p, default={}),
         "tim": _safe(_timing, cfg, p, eng.get("categories") or [], default={}),
         "cap": _safe(_capacity, cfg, default={}),

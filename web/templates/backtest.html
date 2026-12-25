@@ -154,8 +154,8 @@
     <strong>Time in market:</strong> {{ "%.1f"|format(result.time_in_market_pct) }}%
   </div>
   <div class="mt-2 text-sm text-ink-soft">
-    Avg win <span class="text-emerald-700 font-semibold">{{ "%+.2f"|format(result.avg_win_pct) }}%</span> ·
-    Avg loss <span class="text-red-700 font-semibold">{{ "%+.2f"|format(result.avg_loss_pct) }}%</span>
+    <span title="Price change, before charges">Avg win</span> <span class="text-emerald-700 font-semibold">{{ "%+.2f"|format(result.avg_win_pct) }}%</span> ·
+    <span title="Price change, before charges">Avg loss</span> <span class="text-red-700 font-semibold">{{ "%+.2f"|format(result.avg_loss_pct) }}%</span>
   </div>
 </div>
 

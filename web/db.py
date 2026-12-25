@@ -1344,6 +1344,24 @@ def load_nse_days(feed: str, limit: int, strict: bool = False) -> list:
         return []
 
 
+def option_day_tries(limit: int) -> dict:
+    """Rows P9, P10: {day: 0 when that day's option levels are whole, else how often its poor file was
+    read}, the newest days, without their contents. Raises on a fault."""
+    if not _CONNECTED or _DB is None:
+        raise RuntimeError("database_unavailable")
+    find = _DB.nse_daily.find({"_id": {"$gte": "options|", "$lt": "options}"}}, {"day": 1, "tries": 1}, max_time_ms=8000)
+    return {d["day"]: int(d.get("tries") or 0) for d in find.sort("_id", -1).limit(int(limit))}
+
+
+def option_rows(symbol: str, limit: int) -> list:
+    """Rows P9, P10: [(day, the stock's option levels or None, is that day whole?)], newest first,
+    without the other stocks' part of each day. Raises on a fault."""
+    if not _CONNECTED or _DB is None:
+        raise RuntimeError("database_unavailable")
+    find = _DB.nse_daily.find({"_id": {"$gte": "options|", "$lt": "options}"}}, {"day": 1, "tries": 1, f"options.{symbol}": 1}, max_time_ms=8000)
+    return [(d["day"], (d.get("options") or {}).get(symbol), not d.get("tries")) for d in find.sort("_id", -1).limit(int(limit))]
+
+
 def save_intraday_day(head: dict, docs: list) -> int:
     """Row D39: one session's 5-minute bars, a document a stock, then the day's own
     (the list, what is missing). -1 when the database did not confirm all of it:
@@ -2014,7 +2032,7 @@ def load_scan_readings(segment: str, since: str):
 
 
 def buy_records(trade_ids: list) -> dict:
-    """{trade id: the buy's score, its parts and volume readings} of trades whose record
+    """{trade id: the buy's score, its parts, volume readings, fill and price day} of trades whose record
     was moved out of the book (state._archive_trade_overflow). Raises as above."""
     if not trade_ids:
         return {}
@@ -2022,7 +2040,8 @@ def buy_records(trade_ids: list) -> dict:
         raise RuntimeError("buy records: no database")
     gates = {f"entry.gates.{g}.value": 1 for g in ("score", "volume", "volume_spike")}
     _DB.trade_evidence.create_index("trade_id")
-    rows = _DB.trade_evidence.find({"trade_id": {"$in": list(trade_ids)}}, {"_id": 0, "trade_id": 1, "entry.components": 1, **gates})
+    rows = _DB.trade_evidence.find({"trade_id": {"$in": list(trade_ids)}}, {"_id": 0, "trade_id": 1, "entry.components": 1, **gates,
+                                                                                         **{f"entry.fill.{k}": 1 for k in ("price", "stop", "target")}, "entry.bar.interval": 1, "entry.bar.last_bar": 1})
     return {r["trade_id"]: r["entry"] for r in rows if r.get("entry")}
 
 

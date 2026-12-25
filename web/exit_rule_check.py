@@ -429,6 +429,32 @@ def check_trade(trade) -> dict:
                 "why": f"Closed by the Intraday square-off, but the position was "
                        f"recorded as segment '{prot.get('mode')}'."}
     why = f"The {rule} fired: {_rule_text(gate, g)}."
+    # Row U18 ("stop judged on the close", a switch): which stop sold it. The
+    # gate "stop" was judged against the level the exit pass used: the hard
+    # stop in the day, the holding's own stop at the close check.
+    on_close = (ex or {}).get("stop_on_close")
+    if gate == "stop" and isinstance(on_close, dict) and on_close.get("sold_by"):
+        own = _f(on_close.get("stop"))
+        own_txt = f" {own:,.2f}" if own is not None else ""
+        if on_close.get("sold_by") == "hard_stop":
+            why = why.replace("at or below the stop", "at or below the HARD stop")
+            notes.append("\"Stop judged on the close\" was on: of its two stops only the hard stop "
+                         f"sells in the day; the holding's own stop{own_txt} is judged at the close check.")
+        elif on_close.get("sold_by") == "close_check":
+            notes.append("\"Stop judged on the close\" was on: sold at the close check "
+                         f"(from {on_close.get('close_check_from', '15:15')} IST), on that check's price.")
+        elif on_close.get("why") == "last_close_under_stop":
+            notes.append("\"Stop judged on the close\" was on: the session before had closed at or "
+                         "under the holding's stop of that day, so the close had decided and it "
+                         "was sold at this check.")
+        elif on_close.get("why") == "last_close_not_judged":
+            notes.append("\"Stop judged on the close\" was on, but the last session's close could "
+                         "not be judged for this holding (no price bar for that day, a split or "
+                         "bonus not yet applied, no record of its stop then, or a failed read), so "
+                         "its stop acted at this check as before.")
+        else:
+            notes.append("\"Stop judged on the close\" was on, but this holding's hard stop "
+                         "could not be worked out, so its stop acted in the day as before.")
     if gate in BOOK_GATES:
         return {**base, "verdict": BOOK,
                 "why": "Sold by a whole-book rule, not a rule on this stock: "
@@ -501,6 +527,7 @@ def losing_intraday(trades: Iterable, removed: dict | None = None) -> dict:
     removal of that half has run (`removed`, stored with the removal policy),
     what remains is listed without a new "worst half" mark, so the page never
     points at a second half to remove."""
+    from trading.paper import net_return_pct
     all_intraday, losers = _intraday_split(trades)
     half = 0 if removed else (len(losers) + 1) // 2   # the worst half, rounded up
     rows = []
@@ -515,7 +542,7 @@ def losing_intraday(trades: Iterable, removed: dict | None = None) -> dict:
             "exit_time": t_ist.strftime("%Y-%m-%d %H:%M") if t_ist else "",
             "entry_price": entry, "exit_price": exit_,
             "net_pnl": float(t.net_pnl),
-            "net_pct": ((exit_ / entry - 1) * 100) if entry and exit_ is not None else None,
+            "net_pct": net_return_pct(t) if entry and t.qty else None,          # after charges (row A17)
             "reason": t.reason, "verdict": chk["verdict"], "why": chk["why"],
         })
     total_loss = sum(r["net_pnl"] for r in rows)

@@ -13,7 +13,8 @@
       {% if show_archive %}<a href="/trades" class="underline">Hide them</a>{% else %}<a href="/trades?archive=1" class="underline">Show them</a>{% endif %}
     </p>
     {% endif %}
-    {% if user and user.role == 'owner' %}<p class="text-sm mt-2"><a class="underline" href="/trades/cost-comparison">Compare recorded costs with the dated Upstox Basic model</a> · read-only; original ledger preserved</p>{% endif %}
+    {% if user and user.role == 'owner' %}<p class="text-sm mt-2"><!-- trade_report_link_marker --><a class="underline font-semibold" href="/trades/report">📋 Trade report card</a>: each segment side by side, worst falls, where prices go after a buy and after a sale.</p>
+    <p class="text-sm mt-2"><a class="underline" href="/trades/cost-comparison">Compare recorded costs with the dated Upstox Basic model</a> · read-only; original ledger preserved</p>{% endif %}
     {% if user and user.role == 'owner' and not audit %}
     <p class="text-xs text-ink-faint mt-1"><!-- trade_audit_link_marker --><a href="/trades?audit=1" class="underline">🔎 Check every buy/sell price against the Upstox candles of its day</a> (your ask 2026-10-21; nothing changes until you tap Correct).</p>
     {% endif %}
@@ -268,7 +269,7 @@
         <td class="px-3 lg:px-6 py-3 tabular-nums whitespace-nowrap {% if r.net_pnl >= 0 %}text-emerald-700{% else %}text-red-700{% endif %}">
           ₹{{ r.net_pnl | inr }}
         </td>
-        <td class="px-3 lg:px-6 py-3 tabular-nums whitespace-nowrap">{{ r.net_pct | pct }}</td>
+        <td class="px-3 lg:px-6 py-3 tabular-nums whitespace-nowrap">{{ r.net_pct | pct }}<span class="block text-[10px] text-ink-faint" title="Price change from buy to sale, before charges">price {{ r.moved | pct }}</span></td>
         <td class="px-3 lg:px-6 py-3 text-ink-soft uppercase text-xs tracking-widest whitespace-nowrap">{{ r.reason }}{% if r.reason_before %}<div class="normal-case tracking-normal text-[10px] text-ink-faint" data-trade-reason-before title="Restated for a split/bonus by your audit tap; left out of the strategy statistics (row S6)">sold as {{ r.reason_before }}</div>{% endif %}</td>
       </tr>
       {% endfor %}

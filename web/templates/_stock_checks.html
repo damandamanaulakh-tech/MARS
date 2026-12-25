@@ -1,0 +1,62 @@
+{# Shipment set 2, part 3: one stock's grades, levels, ranks and formula checks. Display only. #}
+{% macro rs(v) %}₹{{ v | inr(2) }}{% endmacro %}
+{% if c is none %}
+<p class="px-4 lg:px-6 py-3 text-xs text-ink-soft" data-checks-unknown>{{ ticker }} is not on the exchange's list.</p>
+{% else %}
+<div class="px-4 lg:px-6 py-3 text-sm" data-checks>
+  {% if c.failed %}<p class="text-xs text-amber-800 mb-2" data-checks-failed>Could not be worked out just now: {{ c.failed | join(', ') }}.</p>{% endif %}
+  <div class="grid grid-cols-1 lg:grid-cols-2 gap-x-8 gap-y-5">
+    <div>
+      {% if c.standing %}<p data-checks-standing><b>Score {{ c.standing.score | round(1) }}</b> ({{ c.standing.segment }}): higher than {{ c.standing.beats | int }}% of the {{ c.standing.n }} stocks of the last scan.</p>{% else %}<p class="text-ink-faint text-xs" data-checks-no-standing>Not scored in the last scan.</p>{% endif %}
+      {% if c.parts and c.parts.words %}<ul class="mt-1 text-xs text-ink-soft flex flex-wrap gap-x-4" data-checks-parts><li>Its inputs {{ c.parts.when }}:</li>{% for name, v, word in c.parts.words %}<li>{{ name }}: <b class="text-ink">{{ word }}</b> ({{ v | round(0) | int }})</li>{% endfor %}</ul>{% endif %}
+
+      {% if c.odds %}<p class="mt-2 text-xs" data-checks-odds><b>What followed a Momentum score like its {{ '%.1f' % c.momentum.score }}</b> ({{ c.odds.band }}, {{ 'above' if c.odds.above200 else 'below' }} the 200-day average; {{ '{:,}'.format(c.odds.n) }} cases in 11 years): {% for a in c.odds.ahead %}{{ a.up | round(0) | int }} of 100 were higher after {{ a.months }} month{{ 's' if a.months > 1 }} (all stocks {{ a.up_all | round(0) | int }}){{ ', ' if not loop.last else '.' }}{% endfor %} <span class="text-ink-faint">Only companies that are still large today are in it, so all these figures flatter.</span></p>{% endif %}
+      {% if c.signals %}<p class="mt-2 text-xs" data-checks-signals>{% if c.signals.why %}<b>Signals</b>: {{ c.signals.why }}.{% elif not c.signals.fired %}<b>Signals of {{ c.signals.asof }}</b>: none fired.{% else %}<b>Signals of {{ c.signals.asof }}</b>: {{ c.signals.fired }} fired, {{ c.signals['rows'] | length or 'none' }} of them better than chance in the past.{% endif %}</p>
+      {% if c.signals['rows'] %}<ul class="text-xs text-ink-soft list-disc pl-4">{% for x in c.signals['rows'] %}<li>{{ x.name }}: {{ '%.1f' % x.hit if x.hit < 10 else x.hit | round(0) | int }} of 100 {{ x.what }} (usually {{ '%.1f' % x.usual if x.usual < 10 else x.usual | round(0) | int }})</li>{% endfor %}</ul><p class="text-xs text-ink-faint">Over 20 trading days, starting within the next 10; counted on 191 stocks from 2015 to 2026.</p>{% endif %}{% endif %}
+
+      {% if c.options %}{% set o, t = c.options, c.options.test %}<h3 class="font-semibold mt-4">Options</h3>
+      {% if o.why %}<p class="text-xs text-ink-faint" data-checks-no-options>Nothing to show: {{ o.why }}.</p>
+      {% else %}<table class="w-full text-sm tabular-nums mt-1" data-checks-options><tbody>
+        <tr class="border-b border-line"><th scope="row" class="text-left font-normal py-1">Most open calls above the price</th><td class="text-right py-1">{% for k, n in o.calls %}{{ rs(k) }}{{ ', ' if not loop.last }}{% else %}—{% endfor %}</td></tr>
+        <tr class="border-b border-line"><th scope="row" class="text-left font-normal py-1">Most open puts below the price</th><td class="text-right py-1">{% for k, n in o.puts %}{{ rs(k) }}{{ ', ' if not loop.last }}{% else %}—{% endfor %}</td></tr>
+        <tr class="border-b border-line"><th scope="row" class="text-left font-normal py-1">Max pain <span class="text-xs text-ink-faint">where option holders get least</span></th><td class="text-right py-1">{{ rs(o.pain) if o.pain else '—' }}</td></tr>
+        <tr><th scope="row" class="text-left font-normal py-1">Move priced in by {{ o.until.strftime('%d %b') }}{% if o.move %} <span class="text-xs text-ink-faint">the price ended inside it in {{ t.inside | round(0) | int }} of 100 cases</span>{% endif %}</th><td class="text-right py-1">{% if o.move %}up or down {{ '%.1f' % o.move }}%{% else %}—{% endif %}</td></tr>
+      </tbody></table>
+      <p class="text-xs text-ink-faint mt-1">From NSE's file of {{ o.day.strftime('%d %b') }}, with the stock at {{ rs(o.spot) }}.{% if o.iv and o.iv_rank %} Implied volatility {{ '%.0f' % (100 * o.iv) }}% a year, {% if o.iv_rank.below < 1 %}lower than on almost every one{% elif o.iv_rank.below >= 99 %}higher than on almost every one{% else %}higher than on {{ o.iv_rank.below | int }} of 100{% endif %} of its past {{ o.iv_rank.n }} days.{% elif o.iv %} Implied volatility {{ '%.0f' % (100 * o.iv) }}% a year; too few past days to rank it.{% endif %}</p>
+      <p class="text-xs text-ink-soft mt-1" data-checks-options-test><b>These levels neither held nor pulled the price</b> in {{ '{:,}'.format(t.cases) }} cases on {{ t.expiries }} expiry days of {{ t.from }} to {{ t.to }}, read about {{ t.when }} before the expiry. It ended above the call strike with the most open contracts in {{ t.call | round(0) | int }} of 100 cases (by chance {{ t.call_chance | round(0) | int }}) and below the put strike with the most in {{ t.put | round(0) | int }} (by chance {{ t.put_chance | round(0) | int }}). It ended nearer to max pain in {{ t.nearer | round(0) | int }} of 100, by chance 50. With volatility in the highest fifth of its year, options priced in {{ t.priced | round(0) | int }}% a year and {{ t.moved | round(0) | int }}% followed.</p>{% endif %}{% endif %}
+
+      {% if c.shape %}<h3 class="font-semibold mt-4">Shape of the trend</h3>
+      <p data-checks-shape="{{ c.shape.label }}"><b>{{ c.shape.label | capitalize }}</b>: {{ c.shape.why }}{% for x in c.shape.at %}{{ ' to ' if not loop.first else ' ' }}{{ rs(x) }}{% endfor %}.{% if c.shape.above or c.shape.below %} A close {% if c.shape.above %}above {{ rs(c.shape.above) }}{% endif %}{{ ' or ' if c.shape.above and c.shape.below }}{% if c.shape.below %}under {{ rs(c.shape.below) }}{% endif %} would prove it wrong.{% endif %}</p>{% endif %}
+
+      {% if c.graham %}<h3 class="font-semibold mt-4">Graham number</h3>
+      {% if c.graham.value is defined %}<p data-checks-graham><b>{{ rs(c.graham.value) }}</b>. The price is {{ '%.2f' % c.graham.times }} times that ({{ 'above' if c.graham.times > 1.1 else 'below' if c.graham.times < 0.9 else 'near' }}).</p>
+      <p class="text-xs text-ink-faint">Square root of 22.5 x earnings x book value a share, year to {{ c.graham.year }}. Not suited to fast growers.{% if c.graham.unsure %} The app could not check whether the shares were split since; if they were, the number is too high.{% endif %}</p>
+      {% else %}<p class="text-xs text-ink-faint" data-checks-no-graham>None: {{ c.graham.why }}.</p>{% endif %}{% endif %}
+
+      {% if c.peers and c.peers['rows'] %}<h3 class="font-semibold mt-4">Within its industry</h3>
+      <table class="w-full text-sm tabular-nums mt-1" data-checks-peers><tbody>{% for x in c.peers['rows'] %}<tr class="border-b border-line last:border-0"><th scope="row" class="text-left font-normal py-1">{{ x.name }}</th><td class="text-right py-1">{{ '%.1f' % (100 * x.value) }}%</td><td class="text-right py-1 whitespace-nowrap">{{ x.rank }} of {{ x.n }}</td></tr>{% endfor %}</tbody></table>
+      <p class="text-xs text-ink-faint mt-1">{{ c.peers.industry }}, companies with stored figures; year to {{ c.peers.year }}, as Yahoo Finance reports it. 1 is the best.{% if c.peers.once %} No margin and no return: the company made an operating loss, so its profit came from elsewhere.{% endif %}</p>
+      {% elif 'peers' not in c.failed %}<p class="text-xs text-ink-faint mt-4" data-checks-no-peers>No rank within its industry: the company's figures are not stored, or fewer than five companies there have them.</p>{% endif %}
+    </div>
+    <div>
+      {% if c.levels %}<h3 class="font-semibold">Price levels</h3>
+      <table class="w-full text-sm tabular-nums mt-1" data-checks-levels><tbody>
+      {% set ns = namespace(shown=false) %}
+      {% macro price_line() %}<tr class="border-y border-ink"><th scope="row" class="text-left py-1">Last close</th><td class="text-right py-1 font-semibold">{{ rs(c.levels.last) }}</td><td></td></tr>{% endmacro %}
+      {% for x in c.levels['rows'] %}{% if not ns.shown and (x.to or x.price) < c.levels.last %}{{ price_line() }}{% set ns.shown = true %}{% endif %}
+        <tr class="border-b border-line last:border-0"><th scope="row" class="text-left font-normal py-1">{{ x.name }}{% if x.note %} <span class="text-xs text-ink-faint">{{ x.note }}</span>{% endif %}</th><td class="text-right py-1 whitespace-nowrap">{{ rs(x.price) }}{% if x.to %} to {{ rs(x.to) }}{% endif %}</td><td class="text-right py-1 pl-3 whitespace-nowrap text-ink-soft">{{ '%+.1f%%' % (100 * x.away) if x.away else 'here' }}</td></tr>{% endfor %}
+      </tbody></table>
+      <p class="text-xs text-ink-faint mt-1">From the stored daily bars to {{ c.levels.day }}.{% if c.levels.since %} Read from {{ c.levels.since.strftime('%d %b %Y') }} on: the price jumped by 30% or more that morning, as at a split or when a part of the company is split off.{% endif %} "Heavy trading" spreads each day's shares evenly over its range.</p>{% endif %}
+    </div>
+  </div>
+
+  {% if c.formulas %}
+  <h3 class="font-semibold mt-6">Other apps' buy formulas on {{ c.day.strftime('%d %b %Y') }}</h3>
+  <p class="text-xs text-ink-soft mt-1">Each was tried on 11,043 finished Momentum trades of 2015 to 2026. The two columns say how many percentage points an average trade made more or less when only the "yes" ones were bought. <b>None passed its test, so none decides a buy here.</b></p>
+  <div class="overflow-x-auto mt-2"><table class="w-full text-sm tabular-nums" data-checks-formulas><thead class="text-[10px] tracking-widest text-ink-faint uppercase border-b border-line"><tr><th class="text-left px-1 py-2">Formula</th><th class="text-center px-1 py-2">Now</th><th class="text-right px-1 py-2 whitespace-nowrap">To June 2020</th><th class="text-right px-1 py-2">After</th></tr></thead><tbody>
+  {% for x in c.formulas %}<tr class="border-b border-line last:border-0"><th scope="row" class="text-left px-1 py-1.5 font-normal">{{ x.name }}</th><td class="text-center px-1 py-1.5">{{ '—' if x.today is none else 'yes' if x.today else 'no' }}</td>{% for v in (x.before, x.after) %}<td class="text-right px-1 py-1.5 whitespace-nowrap">{{ '—' if v != v else '%+.2f' % v if v | abs >= 0.005 else '0.00' }}</td>{% endfor %}</tr>{% endfor %}
+  </tbody></table></div>
+  <p class="text-xs text-ink-faint mt-1">"—": too few stored days, or too few since a split (the longest looks back three years). Left out: rules on Nifty's trend, the calendar, delivery shares, and what else was bought that day.</p>{% endif %}
+  {% if not c.stored %}<p class="text-xs text-ink-faint mt-2" data-checks-no-days>No daily prices are stored for this stock.</p>{% endif %}
+</div>
+{% endif %}

@@ -1,0 +1,15 @@
+{# Shipment set 2, part 6 (row P12): each score input's record in 11 years. Display only. #}
+{% macro pts(v) %}{{ '%+.1f' % v }}{% endmacro %}
+<div class="bg-white border border-line mt-4" data-score-record>
+  <div class="px-4 py-3 border-b border-line"><div class="font-bold">Which inputs earned in 11 years</div>
+    <p class="text-xs text-ink-soft mt-1">The fifth of stocks with the highest value against the fifth with the lowest: how many percentage points more the first made over the next 63 trading days (three months), on average. {{ rec.stocks }} stocks, {{ rec['from'] }} to {{ rec.to }}.</p></div>
+  <div class="overflow-x-auto"><table class="w-full text-sm tabular-nums"><thead class="text-[10px] tracking-widest text-ink-faint uppercase border-b border-line"><tr><th class="text-left px-4 py-2">Input, and its weight now</th><th class="text-right px-2 py-2">To June 2020</th><th class="text-right px-2 py-2">After</th><th class="text-left px-2 py-2">Record</th></tr></thead><tbody>
+  {% macro weights(w) %}{% for seg, v in w %}{{ seg }} {{ '%g' % (100 * v) | round(1) }}%{{ ', ' if not loop.last }}{% else %}in no score{% endfor %}{% endmacro %}
+  {% for x in rec.rows %}<tr class="border-b border-line" data-score-record-row="{{ x.verdict }}"><th scope="row" class="text-left px-4 py-2 font-normal">{{ x.name }}<div class="text-xs text-ink-faint">{{ weights(x.weights) }}</div></th><td class="text-right px-2 py-2">{{ pts(x.before) }}</td><td class="text-right px-2 py-2">{{ pts(x.after) }}</td><td class="px-2 py-2 {{ 'text-emerald-700 font-semibold' if x.verdict == 'earned' else 'text-red-700 font-semibold' if x.verdict == 'against' else 'text-ink-soft' }}">{{ x.word }}</td></tr>{% endfor %}
+  {% for x in rec.no_past %}<tr class="border-b border-line last:border-0 text-ink-faint"><th scope="row" class="text-left px-4 py-2 font-normal">{{ x.name }}<div class="text-xs">{{ weights(x.weights) }}</div></th><td colspan="3" class="px-2 py-2 text-xs">no past to test: these figures are not stored for earlier years</td></tr>{% endfor %}
+  </tbody></table></div>
+  <div class="px-4 py-3 text-xs text-ink-soft space-y-1"><p>"Earned" = ahead in both periods, and by more than luck alone would give in 1 of 20 tries. The whole Momentum score: {{ pts(rec.score.before) }} and {{ pts(rec.score.after) }}, no clear record.</p>
+    <p><b>Read quality with care.</b> The list holds only companies that are still large today, so risky stocks that failed are missing and calm ones look worse than they were. Calm stocks also fall less, which this table does not count.</p>
+    <p>Intraday uses the same formulas on 5-minute bars, so this record says nothing about it and its weights are not listed here.</p>
+    <p>Nothing is re-weighted from this. A change of weights would be a separate decision of yours, tested on the whole book first.</p></div>
+</div>

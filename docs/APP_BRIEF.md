@@ -116,6 +116,17 @@ one-page record, every number checked against the code, is
    at the old +12 it could never fire), a score-decay exit that dumps dead
    leaders (never your own manual picks — those only you sell, or the
    stop/target does), and a 200-day maximum hold.
+   A switch, **"Stop Judged On The Day's Close"**, is built and OFF (row
+   U18, your order of 24 Dec 2026, "build part 8 switched off"). Off =
+   every stop acts at each 30-minute check, as above. On (MARS Den, Algo
+   settings, Momentum only) = a dip under the stop in the day does not
+   sell; the stop is judged at the 15:20 check, and a hard stop one more
+   stop distance lower still sells at once. A day that closes under the
+   stop without a sale is sold at the next check (when that close cannot
+   be read, the stop acts at that check as before). Target, trail and the
+   danger checks act in the day as before. It passed its 12-year test
+   narrowly (`research/formula_batch_2026_12_24`): the one pass of 41
+   tried rules, and worse in two of the three losing periods.
 3. **Bad weather = brake — SWITCHED OFF at your order (2026-08-09,
    "i want to take risk on 200 DMA"):** a correction (Nifty below its
    200-day average) no longer blocks buying by itself. Still standing:

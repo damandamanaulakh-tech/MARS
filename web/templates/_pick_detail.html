@@ -69,6 +69,7 @@
           <div class="flex-1 text-center truncate" title="{{ name }}">{{ name.split('_')[0] }}</div>
         {% endfor %}
       </div>
+      <p class="mt-2 text-[11px] text-ink-soft" data-grades>{% for name, val, word in comps | grades(p.mode) %}{{ name }} <b class="text-ink">{{ word }}</b>{{ ' · ' if not loop.last }}{% endfor %}</p>
       {% else %}
       <div class="flex h-28 lg:h-32 items-center justify-center rounded-lg border border-dashed border-line text-[11px] text-ink-faint text-center px-3">
         factor scores not recorded for this entry<br>

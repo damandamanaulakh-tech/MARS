@@ -9,6 +9,13 @@
   </div>
 </div>
 
+{% if day_profit %}{% set d = day_profit %}
+<div class="bg-white border border-line p-4 lg:p-6 mb-6" data-day-profit>
+  <div class="text-xs tracking-widest text-ink-faint uppercase">Today's profit</div>
+  <div class="font-black text-2xl tabular-nums mt-1 {{ 'text-emerald-700' if d.now > 0 else 'text-red-700' if d.now < 0 }}">₹{{ d.now | inr }}</div>
+  <p class="text-sm text-ink-soft mt-1">at {{ d.at }}. Best today ₹{{ d.best | inr }} at {{ d.best_at }}{% if d.best > d.now %}, ₹{{ (d.best - d.now) | inr }} more than now{% endif %}; worst ₹{{ d.worst | inr }} at {{ d.worst_at }}. Read at each price check since 09:15, against the mark of {{ d.base_at }}.</p>
+</div>
+{% endif %}
 <div class="bg-white border border-line p-4 lg:p-6 mb-6" data-portfolio-mark-evidence>
   <div class="font-bold">Portfolio valuation: ₹{{ equity | inr }}</div>
   <p class="mt-2 text-sm text-ink-soft">Last observed prices are retained when a quote is missing. They are estimates for valuation, never prices used to fill an exit. Times are India time, when the app received the price; provider quote age is not yet verified.</p>
@@ -148,6 +155,14 @@
     The cap never goes below the ₹{{ cfg.position_slab_value|inr }} slab and never raises a size. Your own BUY button is not blocked by it.
     {% if not mk_vetoes %}<strong>Owner decision 2026-11-27 — "cap only, never block":</strong> a reading with no measured edge now caps every new scan entry at the minimum ticket instead of refusing it, so the book can go on recording exits. Switch "Measured Kelly Veto On" back to 1 in MARS Den → 9 · Algo settings to restore the refusal.{% endif %}
   </div>
+</div>
+{% endif %}
+
+{% if too_small and too_small.rows %}
+<div class="bg-white border border-line p-4 lg:p-6 mb-6 border-l-4 border-l-slate-400" data-too-small="too_small_marker">
+  <div class="text-xs tracking-widest text-ink-faint uppercase mb-2">PICKS REFUSED AS TOO SMALL (UNDER ₹{{ too_small.limit | inr }})</div>
+  <p class="text-xs text-ink-soft mb-2">Each segment's latest pass. A pick is refused when the money left for it cannot buy the smallest trade.</p>
+  <ul class="text-sm space-y-1">{% for x in too_small.rows %}<li data-too-small-row="{{ x.label }}"><b>{{ x.label }}</b>{% if x.at %} <span class="text-xs text-ink-faint">{{ x.at | ist }}</span>{% endif %}: {% if x.error %}the pass failed{% elif x.n %}{{ x.n }} of {{ x.picks }} picks{% if x.names %} ({% for k in x.names %}{{ k.ticker }}{{ ', ' if not loop.last }}{% endfor %}{% if x.n > x.names | length %} and {{ x.n - x.names | length }} more{% endif %}){% endif %}{% else %}none of {{ x.picks }} picks{% endif %}</li>{% endfor %}</ul>
 </div>
 {% endif %}
 

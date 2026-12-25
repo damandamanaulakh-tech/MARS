@@ -9,8 +9,26 @@ from trading import decision_evidence as de, entry_rules, quote_evidence as qe
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from .. import auth, market_gate, market_panels as mp, nse_files, state
+from .. import auth, market_gate, market_panels as mp, market_whatif, nse_files, score_record, state, stock_checks
 from ..templating import templates
+
+
+def _odds_bands() -> list:
+    """What followed a Momentum score in 11 years; a missing file costs the card, never the page."""
+    try:
+        return score_record.bands()
+    except Exception:                                   # noqa: BLE001
+        log.exception("past odds")
+        return []
+
+
+def _funnel(p) -> list:
+    """What each check left out; a damaged record costs the card, never the page."""
+    try:
+        return market_whatif.funnel(p)
+    except Exception:                                   # noqa: BLE001
+        log.exception("what each check left out")
+        return []
 
 
 log = logging.getLogger(__name__)
@@ -173,7 +191,7 @@ def scan_view(request: Request, error: str | None = None):
     vbook = list((p.virtual_book or {}).values())
     vbook.sort(key=lambda v: -(v.get("pnl_pct") or 0))
     v_open = [v for v in vbook if v.get("status") == "open"]
-    v_closed = [v for v in vbook if v.get("status") != "open"]
+    v_closed = sorted((v for v in vbook if v.get("status") != "open"), key=lambda v: str(v.get("exit_at") or ""), reverse=True)
     v_summary = {
         "count": len(vbook),
         "open": len(v_open),
@@ -194,6 +212,10 @@ def scan_view(request: Request, error: str | None = None):
             "segments": {segment: LABELS[segment] for segment in OWNER_SEGMENTS},
             "scan_mode": scan_mode,
             "picks": picks,
+            "beats": stock_checks.beats(p),
+            "signals": score_record.signals_of(p, [k.get("ticker") for k in (picks or []) if isinstance(k, dict)]),
+            "odds_bands": _odds_bands(),
+            "funnel": _funnel(p),
             "watch": watch,
             "volume_view": _volume_gates_view(p.scan_matrix or {}, cfg),
             "pre_rise_on": _pre_rise_on(p),
@@ -218,7 +240,7 @@ def scan_view(request: Request, error: str | None = None):
             "running": running,
             "error": error or last_err,
             "sector_counts": sorted(sector_counts.items(), key=lambda kv: -kv[1]),
-            "vbook": vbook[:40],
+            "vbook": v_open[:25] + v_closed[:15],       # both kinds, whichever fills up first
             "v_summary": v_summary,
             "holdings": holdings,
             "nse_tags": nse_files.tags_for([pk["ticker"] for pk in picks if pk.get("ticker")]),

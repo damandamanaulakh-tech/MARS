@@ -57,6 +57,16 @@ def chart_news(request: Request, ticker: str):
     return templates.TemplateResponse(request, "_company_news.html", {"ticker": ticker, "news": news, "order_kind": company_filings.ORDER})
 
 
+@router.get("/chart/{ticker}/checks", response_class=HTMLResponse)
+def chart_checks(request: Request, ticker: str):
+    """Shipment set 2, part 3: grades, levels, ranks and formula checks, worked out when the section opens."""
+    if not auth.current_user(request):
+        return RedirectResponse("/login", status_code=303)
+    from .. import stock_checks
+    ticker, known = _listed(ticker)
+    return templates.TemplateResponse(request, "_stock_checks.html", {"ticker": ticker, "c": stock_checks.view(ticker) if known else None})
+
+
 @router.get("/chart/{ticker}", response_class=HTMLResponse)
 def chart_page(request: Request, ticker: str):
     if not auth.current_user(request):

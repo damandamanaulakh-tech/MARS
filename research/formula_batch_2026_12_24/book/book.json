@@ -1,0 +1,203 @@
+[
+ {
+  "arm": "live",
+  "window": "T1_2015-16",
+  "half": "train",
+  "return_pct": -6.32,
+  "max_dd_pct": -11.14,
+  "trades": 614,
+  "win_rate_pct": 22.1,
+  "net_pnl": -3160072,
+  "exits": {
+   "STOP_LOSS": 439,
+   "TAKE_PROFIT": 102,
+   "TRAILING_STOP": 34,
+   "BACKTEST_END": 39
+  }
+ },
+ {
+  "arm": "close",
+  "window": "T1_2015-16",
+  "half": "train",
+  "return_pct": -7.15,
+  "max_dd_pct": -11.85,
+  "trades": 514,
+  "win_rate_pct": 26.8,
+  "net_pnl": -3572782,
+  "exits": {
+   "STOP_LOSS": 314,
+   "TAKE_PROFIT": 98,
+   "TRAILING_STOP": 58,
+   "MAX_HOLD": 2,
+   "BACKTEST_END": 42
+  }
+ },
+ {
+  "arm": "live",
+  "window": "T2_2017-18",
+  "half": "train",
+  "return_pct": 23.68,
+  "max_dd_pct": -16.18,
+  "trades": 611,
+  "win_rate_pct": 40.8,
+  "net_pnl": 11838735,
+  "exits": {
+   "STOP_LOSS": 314,
+   "TAKE_PROFIT": 178,
+   "TRAILING_STOP": 70,
+   "MAX_HOLD": 8,
+   "BACKTEST_END": 41
+  }
+ },
+ {
+  "arm": "close",
+  "window": "T2_2017-18",
+  "half": "train",
+  "return_pct": 28.19,
+  "max_dd_pct": -15.77,
+  "trades": 566,
+  "win_rate_pct": 44.9,
+  "net_pnl": 14097260,
+  "exits": {
+   "STOP_LOSS": 247,
+   "TAKE_PROFIT": 176,
+   "TRAILING_STOP": 87,
+   "MAX_HOLD": 15,
+   "BACKTEST_END": 41
+  }
+ },
+ {
+  "arm": "live",
+  "window": "T3_2019-20H1",
+  "half": "train",
+  "return_pct": -1.15,
+  "max_dd_pct": -2.37,
+  "trades": 407,
+  "win_rate_pct": 19.2,
+  "net_pnl": -577165,
+  "exits": {
+   "STOP_LOSS": 305,
+   "TAKE_PROFIT": 64,
+   "TRAILING_STOP": 31,
+   "MAX_HOLD": 7
+  }
+ },
+ {
+  "arm": "close",
+  "window": "T3_2019-20H1",
+  "half": "train",
+  "return_pct": -0.82,
+  "max_dd_pct": -2.55,
+  "trades": 341,
+  "win_rate_pct": 22.9,
+  "net_pnl": -408574,
+  "exits": {
+   "STOP_LOSS": 229,
+   "TAKE_PROFIT": 61,
+   "TRAILING_STOP": 42,
+   "MAX_HOLD": 9
+  }
+ },
+ {
+  "arm": "live",
+  "window": "H1_2020H2-22",
+  "half": "test",
+  "return_pct": 26.52,
+  "max_dd_pct": -17.34,
+  "trades": 964,
+  "win_rate_pct": 35.5,
+  "net_pnl": 13261497,
+  "exits": {
+   "STOP_LOSS": 527,
+   "TAKE_PROFIT": 241,
+   "TRAILING_STOP": 109,
+   "MAX_HOLD": 12,
+   "BACKTEST_END": 75
+  }
+ },
+ {
+  "arm": "close",
+  "window": "H1_2020H2-22",
+  "half": "test",
+  "return_pct": 30.99,
+  "max_dd_pct": -15.96,
+  "trades": 811,
+  "win_rate_pct": 41.6,
+  "net_pnl": 15492741,
+  "exits": {
+   "STOP_LOSS": 376,
+   "TAKE_PROFIT": 239,
+   "TRAILING_STOP": 110,
+   "MAX_HOLD": 16,
+   "BACKTEST_END": 70
+  }
+ },
+ {
+  "arm": "live",
+  "window": "H2_2023-24",
+  "half": "test",
+  "return_pct": 58.45,
+  "max_dd_pct": -13.57,
+  "trades": 643,
+  "win_rate_pct": 40.6,
+  "net_pnl": 29223328,
+  "exits": {
+   "STOP_LOSS": 348,
+   "TAKE_PROFIT": 225,
+   "TRAILING_STOP": 34,
+   "MAX_HOLD": 10,
+   "BACKTEST_END": 26
+  }
+ },
+ {
+  "arm": "close",
+  "window": "H2_2023-24",
+  "half": "test",
+  "return_pct": 58.91,
+  "max_dd_pct": -12.92,
+  "trades": 586,
+  "win_rate_pct": 45.4,
+  "net_pnl": 29457163,
+  "exits": {
+   "STOP_LOSS": 279,
+   "TAKE_PROFIT": 218,
+   "TRAILING_STOP": 45,
+   "MAX_HOLD": 16,
+   "BACKTEST_END": 28
+  }
+ },
+ {
+  "arm": "live",
+  "window": "H3_2025-26H1",
+  "half": "test",
+  "return_pct": -5.18,
+  "max_dd_pct": -5.71,
+  "trades": 416,
+  "win_rate_pct": 24.0,
+  "net_pnl": -2587671,
+  "exits": {
+   "STOP_LOSS": 292,
+   "TAKE_PROFIT": 72,
+   "TRAILING_STOP": 29,
+   "MAX_HOLD": 19,
+   "BACKTEST_END": 4
+  }
+ },
+ {
+  "arm": "close",
+  "window": "H3_2025-26H1",
+  "half": "test",
+  "return_pct": -6.3,
+  "max_dd_pct": -7.17,
+  "trades": 372,
+  "win_rate_pct": 28.2,
+  "net_pnl": -3148265,
+  "exits": {
+   "STOP_LOSS": 240,
+   "TAKE_PROFIT": 68,
+   "TRAILING_STOP": 31,
+   "MAX_HOLD": 26,
+   "BACKTEST_END": 7
+  }
+ }
+]

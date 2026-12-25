@@ -1,0 +1,127 @@
+{% extends "base.html" %}
+{% block title %}Trade report card — Sourceborn MARS{% endblock %}
+{% macro rs(v) %}{% if v is none %}—{% else %}₹{{ v | inr }}{% endif %}{% endmacro %}
+{% macro pc(v, d=1) %}{% if v is none %}—{% else %}{{ ('%+.' ~ d ~ 'f') % v }}%{% endif %}{% endmacro %}
+{% macro tone(v) %}{% if v is not none and v > 0 %}text-emerald-700{% elif v is not none and v < 0 %}text-red-700{% endif %}{% endmacro %}
+{% block content %}
+<style>.viz{--s1:#257de0;--s2:#f47230;--grid:#e5e7eb;--ink2:#666}</style>
+<div class="text-xs tracking-widest text-ink-faint uppercase mb-3">PORTFOLIO / <a href="/trades" class="underline">CLOSED TRADES</a> / REPORT CARD</div>
+<h1 class="font-black text-3xl lg:text-5xl tracking-tight">Trade report card</h1>
+<p class="text-ink-soft mt-2 max-w-3xl">What each segment really did with your paper money, after charges. Nothing on this page changes a trade.</p>
+{% if r.error %}
+<p class="text-sm text-red-700 mt-4" data-report-error>The report could not be worked out just now ({{ r.error }}). Open the page again in a minute.</p>
+{% elif not r.cards %}
+<p class="text-sm mt-4" data-report-empty>No trades yet.</p>
+{% else %}
+<p class="text-xs text-ink-faint mt-1" data-report-asof>{{ r.days }} trading days, {{ r.since }} to {{ r.to }} · worked out {{ r.asof.strftime('%d %b %H:%M') }} IST from the closed trades, the holdings and the stored daily prices.</p>
+{% if r.no_prices %}<p class="text-xs text-amber-800 mt-1" data-report-no-prices>{{ r.no_prices | length }} stock(s) have no stored prices: {{ r.no_prices[:8] | join(', ') }}{% if r.no_prices | length > 8 %} …{% endif %}. Their profit counts, their daily moves do not.</p>{% endif %}
+{% if r.bad %}<p class="text-xs text-amber-800 mt-1" data-report-bad>{{ r.bad }} record(s) could not be read and are left out.</p>{% endif %}
+{% if intraday_removed %}<p class="text-xs text-amber-800 mt-1" data-report-removed>Intraday leaves out the worst half of its losing trades ({{ intraday_removed.n }}, ₹{{ (intraday_removed.net_pnl | abs) | inr }}), taken out on your order of 1 December: its real record is worse than shown.</p>{% endif %}
+
+<section class="bg-white border border-line p-4 lg:p-6 mt-6" id="cards" data-report-cards>
+  <h2 class="font-bold text-lg">Each segment, side by side</h2>
+  <p class="text-xs text-ink-soft mt-1 mb-3">One buy is one trade, its partial sales together. "—" means under {{ few }} trades for that figure; for best and worst, trades sold on the day they were bought do not count.</p>
+  <div class="overflow-x-auto"><table class="w-full text-sm">
+    <thead class="text-[10px] tracking-widest text-ink-faint uppercase border-b border-line"><tr><th class="text-left px-2 py-2"></th>
+      {% for c in r.cards %}<th class="text-right px-2 py-2 whitespace-nowrap" data-card="{{ c.key }}">{{ c.label }}</th>{% endfor %}</tr></thead>
+    <tbody class="tabular-nums">
+    {% macro line(name, help) %}<tr class="border-b border-line last:border-0 align-top"><th scope="row" class="text-left px-2 py-2 font-semibold min-w-[11rem]">{{ name }}<div class="font-normal text-xs text-ink-faint">{{ help }}</div></th>{% for c in r.cards %}<td class="text-right px-2 py-2 whitespace-nowrap">{{ caller(c) }}</td>{% endfor %}</tr>{% endmacro %}
+    {% call(c) line('Trades', 'finished, and still held') %}{{ c.done }}<div class="text-xs text-ink-faint">{{ c.held }} held</div>{% endcall %}
+    {% call(c) line('Profit after charges', 'what was sold') %}<span class="{{ tone(c.net) }}">{{ rs(c.net) }}</span>{% endcall %}
+    {% call(c) line('Still open', 'holdings at the last stored close, buying charges off') %}<span class="{{ tone(c.open_net) }}">{{ rs(c.open_net) }}</span>{% endcall %}
+    {% call(c) line('Charges', 'and as a share of the shares sold') %}{{ rs(c.costs) }}<div class="text-xs text-ink-faint">{{ '%.2f' % c.costs_pct if c.costs_pct is not none else '—' }}%</div>{% endcall %}
+    {% call(c) line('Return on the money in it', 'sold and open, on the average amount in it on the days it held something') %}<span class="{{ tone(c.on_money) }}">{{ pc(c.on_money) }}</span><div class="text-xs text-ink-faint">{{ rs(c.money) }}</div>{% endcall %}
+    {% call(c) line('Winners', 'of finished trades') %}{{ '%.0f%%' % c.win if c.win is defined and c.win is not none else '—' }}{% endcall %}
+    {% call(c) line('Average win / loss', 'after charges') %}{{ pc(c.avg_win) if c.avg_win is defined else '—' }}<div class="text-red-700">{{ pc(c.avg_loss) if c.avg_loss is defined else '—' }}</div>{% endcall %}
+    {% call(c) line('Each trade makes', 'on average, after charges') %}{% if c.each is defined %}<span class="{{ tone(c.each) }}">{{ rs(c.each) }}</span><div class="text-xs text-ink-faint">{{ pc(c.each_pct, 2) }}</div>{% else %}—{% endif %}{% endcall %}
+    {% call(c) line('Per rupee risked', 'risk = buy price down to the first stop') %}{% if c.r is defined and c.r is not none %}<span class="{{ tone(c.r) }}">{{ '%+.2f' % c.r }}</span><div class="text-xs text-ink-faint">{{ c.r_n }} trades</div>{% else %}—{% endif %}{% endcall %}
+    {% call(c) line('Worst fall from its peak', 'holdings counted every day') %}<span class="{{ tone(c.worst) }}">{{ rs(c.worst) }}</span>{% endcall %}
+    {% call(c) line('Days under its peak', 'longest, and now') %}{{ c.under }}<div class="text-xs text-ink-faint">now {{ c.under_now }}</div>{% endcall %}
+    {% call(c) line('Bad luck alone', 'finished results only, in 10,000 other orders: the usual worst fall, the one 1 order in 20 passes, and the real order') %}{% if c.luck %}{{ rs(c.luck.middle) }}<div class="text-red-700">{{ rs(c.luck.one_in_20) }}</div><div class="text-xs text-ink-faint">real {{ rs(c.luck.real) }}</div>{% else %}—{% endif %}{% endcall %}
+    {% call(c) line('Sharpe / Sortino', 'profit against its daily ups and downs; needs ' ~ few_days ~ ' trading days') %}{{ '%.2f' % c.sharpe if c.sharpe is not none else '—' }}<div class="text-xs text-ink-faint">{{ '%.2f' % c.sortino if c.sortino is not none else '—' }}</div>{% endcall %}
+    {% call(c) line('Longest run of losses', 'and winners among the buys sold after two losses') %}{{ c.longest if c.longest is defined else '—' }}<div class="text-xs text-ink-faint">{% if c.after_two is defined and c.after_two %}{{ c.won_after_two }} of {{ c.after_two }}{% else %}—{% endif %}</div>{% endcall %}
+    {% call(c) line('Best and worst while held', 'average, against the buy price') %}{{ pc(c.seen.best) if c.seen.best is defined else '—' }}<div class="text-red-700">{{ pc(c.seen.worst) if c.seen.worst is defined else '—' }}</div>{% endcall %}
+    {% call(c) line('Kept of the best gain', 'the middle winner') %}{% if c.seen.kept is defined and c.seen.kept is not none %}{{ '%.0f%%' % c.seen.kept }}{% else %}—{% endif %}{% endcall %}
+    {% call(c) line('Losers that were up first', 'by 3% or more') %}{% if c.seen.losers_up is defined and c.seen.losers_up is not none %}{{ '%.0f%%' % c.seen.losers_up }}{% else %}—{% endif %}{% endcall %}
+    </tbody></table></div>
+</section>
+
+{% set drawn = r.cards | selectattr('drawing') | list %}
+{% if drawn %}
+<section class="bg-white border border-line p-4 lg:p-6 mt-6 viz" id="paths" data-report-paths>
+  <h2 class="font-bold text-lg">Where the price goes after a buy</h2>
+  <p class="text-xs text-ink-soft mt-1">Percent from the buy price, 1 to 60 trading days later, whether the stock was sold or not. The dashed lines are the average first stop and target of these buys.</p>
+  <p class="text-xs text-ink-soft mt-2 flex gap-4"><span><svg width="22" height="8" class="inline"><line x1="1" y1="4" x2="21" y2="4" stroke="var(--s1)" stroke-width="2"/></svg> average buy</span><span><svg width="22" height="8" class="inline"><line x1="1" y1="4" x2="21" y2="4" stroke="var(--s2)" stroke-width="2"/></svg> middle buy</span></p>
+  <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6 mt-4">
+    {% for c in drawn %}{% set g = c.drawing %}
+    <figure data-path="{{ c.key }}"><figcaption class="text-sm font-semibold">{{ c.label }}</figcaption>
+      <svg viewBox="0 0 {{ g.w }} {{ g.h }}" class="w-full h-auto" role="img" aria-label="{{ c.label }}: average move after a buy">
+        <line x1="{{ g.left }}" y1="{{ g.zero }}" x2="{{ g.right }}" y2="{{ g.zero }}" stroke="var(--grid)"/>
+        <text x="{{ g.left - 5 }}" y="{{ g.zero + 3 }}" text-anchor="end" font-size="10" fill="var(--ink2)">0%</text>
+        {% for x, h in g.ticks %}<text x="{{ x }}" y="{{ g.base + 14 }}" text-anchor="middle" font-size="10" fill="var(--ink2)">{{ h }}{{ ' days' if loop.last }}</text>{% endfor %}
+        {% for name, at in (('target', g.target), ('stop', g.stop)) %}{% if at %}<line x1="{{ g.left }}" y1="{{ at[0] }}" x2="{{ g.right }}" y2="{{ at[0] }}" stroke="var(--ink2)" stroke-width="1.5" stroke-dasharray="6 4"/><text x="{{ g.right + 4 }}" y="{{ at[0] + 3 }}" font-size="10" fill="var(--ink2)">{{ name }} {{ '%+.0f' % at[1] }}%</text>{% endif %}{% endfor %}
+        <polyline points="{{ g.middle }}" fill="none" stroke="var(--s2)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+        <polyline points="{{ g.mean }}" fill="none" stroke="var(--s1)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+        {% for d in g.dots %}<g><circle cx="{{ d.x }}" cy="{{ d.y }}" r="10" fill="transparent"/><title>{{ d.h }} day(s) later: average {{ '%+.1f' % d.mean }}%, middle {{ '%+.1f' % d.middle }}%, {{ d.n }} buys</title></g>{% endfor %}
+      </svg></figure>
+    {% endfor %}
+  </div>
+  <details class="mt-3"><summary class="text-xs underline cursor-pointer">The same as a table</summary>
+    <div class="overflow-x-auto"><table class="text-xs tabular-nums mt-2"><thead><tr class="border-b border-line"><th class="text-left px-2 py-1">Days later</th>{% for d in drawn | map(attribute='path') | sort(attribute='length', reverse=true) | first %}<th class="text-right px-2 py-1">{{ d.h }}</th>{% endfor %}</tr></thead>
+    <tbody>{% for c in drawn %}<tr class="border-b border-line"><th scope="row" class="text-left px-2 py-1 whitespace-nowrap">{{ c.label }}</th>{% for d in c.path %}<td class="text-right px-2 py-1 whitespace-nowrap">{{ '%+.1f' % d.mean }}% / {{ '%+.1f' % d.middle }}%<div class="text-ink-faint">{{ d.n }} buys</div></td>{% endfor %}</tr>{% endfor %}</tbody></table></div></details>
+</section>
+{% endif %}
+
+<section class="bg-white border border-line p-4 lg:p-6 mt-6" id="after" data-report-after>
+  <h2 class="font-bold text-lg">What the stock did after the sale</h2>
+  <p class="text-xs text-ink-soft mt-1 mb-3">Average move from the sale price. A plus means it went on rising without you.</p>
+  <div class="overflow-x-auto"><table class="w-full text-sm tabular-nums"><thead class="text-[10px] tracking-widest text-ink-faint uppercase border-b border-line"><tr><th class="text-left px-2 py-2">Segment</th>{% for h in (5, 10, 20) %}<th class="text-right px-2 py-2 whitespace-nowrap">{{ h }} days later</th>{% endfor %}</tr></thead><tbody>
+  {% macro moves(name, list) %}<tr class="border-b border-line last:border-0"><th scope="row" class="text-left px-2 py-2 font-semibold">{{ name }}</th>{% for h in (5, 10, 20) %}{% set m = list | selectattr('h', 'equalto', h) | first %}<td class="text-right px-2 py-2 whitespace-nowrap">{% if m %}<span class="{{ tone(m.mean) }}">{{ pc(m.mean) }}</span><div class="text-xs text-ink-faint">{{ '%.0f' % m.up }}% up · {{ m.n }}</div>{% else %}—{% endif %}</td>{% endfor %}</tr>{% endmacro %}
+  {% for c in r.cards %}{{ moves(c.label, c.after) }}{% endfor %}
+  {% if r.n_picks %}{{ moves('Intraday picks nobody bought (' ~ r.n_picks ~ ')', r.picks) }}{% endif %}
+  </tbody></table></div>
+  {% if r.n_picks %}<p class="text-xs text-ink-faint mt-2">{% if intraday_off %}Intraday buying is off since 1 December; its{% else %}The{% endif %} picks refused while Intraday buying was off are followed from the close of the day they were picked.</p>{% endif %}
+</section>
+
+{% if r.fills and (r.fills.signal or r.fills.buy or r.fills.sell) %}
+<section class="bg-white border border-line p-4 lg:p-6 mt-6" id="fills" data-report-fills>
+  <h2 class="font-bold text-lg">How good the paper prices were</h2>
+  {% if r.fills.buy or r.fills.sell %}<p class="text-sm mt-1" data-report-middle>Against the middle of each day's prices{% if r.fills.buy %}, buys paid {{ '%.2f' % (r.fills.buy.mean | abs) }}% {{ 'more' if r.fills.buy.mean > 0 else 'less' }} ({{ r.fills.buy.n }}){% endif %}{% if r.fills.sell %}, sales got {{ '%.2f' % (r.fills.sell.mean | abs) }}% {{ 'more' if r.fills.sell.mean > 0 else 'less' }} ({{ r.fills.sell.n }}){% endif %}.</p>{% endif %}
+  {% if r.fills.signal %}<p class="text-xs text-ink-soft mt-2 mb-2">How far above the price the score had read the stock was bought, and what those trades made after charges.</p>
+  <div class="overflow-x-auto"><table class="w-full text-sm tabular-nums"><thead class="text-[10px] tracking-widest text-ink-faint uppercase border-b border-line"><tr><th class="text-left px-2 py-2">Bought</th><th class="text-right px-2 py-2">Buys</th><th class="text-right px-2 py-2 whitespace-nowrap">Average gap</th><th class="text-right px-2 py-2">Winners</th><th class="text-right px-2 py-2 whitespace-nowrap">Each trade</th></tr></thead><tbody>
+  {% for x in r.fills.signal %}<tr class="border-b border-line last:border-0"><th scope="row" class="text-left px-2 py-2 font-normal">{{ x.label }}</th><td class="text-right px-2 py-2">{{ x.n }}</td><td class="text-right px-2 py-2">{{ pc(x.gap, 2) }}</td><td class="text-right px-2 py-2">{{ '%.0f%%' % x.win if x.win is not none else '—' }}</td><td class="text-right px-2 py-2 {{ tone(x.each) }}">{{ pc(x.each, 2) }}</td></tr>{% endfor %}
+  </tbody></table></div>{% endif %}
+</section>
+{% endif %}
+
+{% if r.company == "failed" %}<p class="text-xs text-amber-800 mt-6" data-report-companies-failed>Momentum buys in weak companies could not be worked out just now.</p>
+{% elif r.company and (r.company.weak.n or r.company.rest.n) %}{% set co = r.company %}
+<section class="bg-white border border-line p-4 lg:p-6 mt-6" id="companies" data-report-companies>
+  <h2 class="font-bold text-lg">Momentum buys in weak companies</h2>
+  <p class="text-xs text-ink-soft mt-1 mb-3">Weak: a return on equity under {{ '%.1f' % co.low }}% (the lowest third of the companies with figures), debt above the equity, or no equity left (banks and lenders aside), on the figures of the last year that had ended 45 days before the buy. {{ co.unknown }} trade(s) have no such figures.</p>
+  <div class="overflow-x-auto"><table class="w-full text-sm tabular-nums"><thead class="text-[10px] tracking-widest text-ink-faint uppercase border-b border-line"><tr><th class="text-left px-2 py-2">Company</th><th class="text-right px-2 py-2">Trades</th><th class="text-right px-2 py-2">Winners</th><th class="text-right px-2 py-2 whitespace-nowrap">Each trade</th></tr></thead><tbody>
+  {% for name, x in (('Weak', co.weak), ('The others', co.rest)) %}<tr class="border-b border-line last:border-0"><th scope="row" class="text-left px-2 py-2 font-normal">{{ name }}</th><td class="text-right px-2 py-2">{{ x.n }}</td><td class="text-right px-2 py-2">{{ '%.0f%%' % x.win if x.win is not none else '—' }}</td><td class="text-right px-2 py-2 {{ tone(x.each) }}">{{ pc(x.each, 2) }}</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+{% endif %}
+
+<section class="bg-white border border-line p-4 lg:p-6 mt-6" id="patterns" data-report-patterns>
+  <h2 class="font-bold text-lg">Patterns in the buys</h2>
+  <p class="text-xs text-ink-soft mt-1 mb-3">The {{ r.n_plan }} finished trades the segments bought and sold themselves. Few trades in a line prove little.</p>
+  <div class="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-6">{% for p in r.patterns %}
+    <div class="overflow-x-auto"><table class="w-full text-sm tabular-nums"><thead class="text-[10px] tracking-widest text-ink-faint uppercase border-b border-line"><tr><th class="text-left px-2 py-2">{{ p.title }}</th><th class="text-right px-2 py-2">Trades</th><th class="text-right px-2 py-2">Winners</th><th class="text-right px-2 py-2">Profit</th></tr></thead><tbody>
+    {% for x in p.rows %}<tr class="border-b border-line last:border-0"><th scope="row" class="text-left px-2 py-2 font-normal whitespace-nowrap">{{ x.label }}</th><td class="text-right px-2 py-2">{{ x.n }}</td><td class="text-right px-2 py-2">{{ '%.0f' % x.win }}%</td><td class="text-right px-2 py-2 whitespace-nowrap {{ tone(x.net) }}">{{ rs(x.net) }}</td></tr>{% endfor %}
+    </tbody></table></div>{% endfor %}</div>
+</section>
+
+<section class="mt-6 text-xs text-ink-soft max-w-3xl" id="how">
+  <h2 class="font-bold text-sm text-ink">How it is counted</h2>
+  <ul class="list-disc pl-5 mt-2 space-y-1">
+    <li>"Yours and book-wide" holds the trades a segment did not finish by its own rules: your buys, a holding you typed in, your sales, the one-time sales, a halt of the whole book and a trade corrected for a split.</li>
+    <li>Worst fall, days under the peak, Sharpe and Sortino read each day's stored closes, so an open loss counts before it is sold.{% set un = r.cards | sum(attribute='unmarked') %}{% if un %} {{ un }} part(s) have prices that do not fit their buy or sale (a split, or no stored day); their profit counts on the day of the sale only.{% endif %}</li>
+    <li>"Best and worst while held" leaves out the buying day and the selling day's high and low: the daily price does not say what came first.</li>
+    <li>A few months of trades are little evidence. Read a figure as a question to test, not as a rule.</li>
+  </ul>
+</section>
+{% endif %}
+{% endblock %}

@@ -1526,7 +1526,8 @@ def test_only_the_wanted_fields_are_asked_from_the_archive(monkeypatch):
     monkeypatch.setattr(db, "_DB", type("D", (), {"trade_evidence": c})())
     assert db.buy_records([]) == {} and er.readings_of_buy(db.buy_records(["a", "b"])["a"]) == {"score": 70.0, "part:quality": 5.0}
     assert c.q == {"trade_id": {"$in": ["a", "b"]}} and c.index == "trade_id" and set(c.fields) == {
-        "_id", "trade_id", "entry.components", "entry.gates.score.value", "entry.gates.volume.value", "entry.gates.volume_spike.value"}
+        "_id", "trade_id", "entry.components", "entry.gates.score.value", "entry.gates.volume.value", "entry.gates.volume_spike.value",
+        "entry.fill.price", "entry.fill.stop", "entry.fill.target", "entry.bar.interval", "entry.bar.last_bar"}        # these five: the report card
 
 
 # ------------------------------------------------------------ the rule, at random --

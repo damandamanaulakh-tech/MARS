@@ -172,7 +172,7 @@ def dashboard(request: Request):
         # (styling derives from candles.BEARISH_PATTERNS, the 18->34 lesson)
         "candle_key": str(r.get("candle", "") or ""),
         # expand-row detail (_pick_detail.html): pass through what the scan stored
-        "components": r.get("components") or {},
+        "components": r.get("components") or {}, "mode": (getattr(p, "scan_matrix", None) or {}).get("mode"),
         "candles": r.get("candles"),
         "timing_pass": r.get("timing_pass"),
         "reasoning": r.get("reasoning", ""),

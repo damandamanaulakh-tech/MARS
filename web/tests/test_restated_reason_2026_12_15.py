@@ -548,8 +548,7 @@ def test_closed_trades_and_the_csv_show_the_booked_reason(book, tmp_path):
     assert RESTATED in page and "data-trade-reason-before" in page and "sold as STOP_LOSS" in page
     book.cfg = state.cfg()
     rows = list(csv.reader(open(write_trades_csv(book))))
-    assert rows[0][-1] == "reason_before"
-    assert rows[1][rows[0].index("reason")] == RESTATED and rows[1][-1] == "STOP_LOSS"
+    assert rows[1][rows[0].index("reason")] == RESTATED and rows[1][rows[0].index("reason_before")] == "STOP_LOSS"
 
 
 def test_the_trade_check_names_the_reason_it_was_sold_under(book):

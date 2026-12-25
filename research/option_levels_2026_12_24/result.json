@@ -1,0 +1,172 @@
+{
+ "from": "2024-07-08",
+ "to": "2026-12-22",
+ "days": 608,
+ "stocks": 285,
+ "stock_expiries": 5930,
+ "expiries": 29,
+ "walls": {
+  "call1": {
+   "n": 2972,
+   "beyond": 27.8,
+   "chance": 26.8,
+   "median_away": 5.1,
+   "se": 3.5
+  },
+  "call2": {
+   "n": 2886,
+   "beyond": 27.0,
+   "chance": 27.1,
+   "median_away": 4.9,
+   "se": 4.4
+  },
+  "put1": {
+   "n": 2968,
+   "beyond": 26.9,
+   "chance": 26.9,
+   "median_away": 4.7,
+   "se": 4.4
+  },
+  "put2": {
+   "n": 2885,
+   "beyond": 34.0,
+   "chance": 34.5,
+   "median_away": 4.1,
+   "se": 6.2
+  }
+ },
+ "pain": {
+  "1": {
+   "n": 2552,
+   "nearer": 45.4,
+   "se": 2.6
+  },
+  "2": {
+   "n": 2377,
+   "nearer": 52.8,
+   "se": 4.1
+  }
+ },
+ "walls_hold": false,
+ "pain_pulls": false,
+ "iv": {
+  "1|0": {
+   "n": 2296,
+   "iv": 25.0,
+   "moved": 23.0,
+   "over": 0.06,
+   "gap_se": 1.8
+  },
+  "1|1": {
+   "n": 1024,
+   "iv": 27.5,
+   "moved": 25.0,
+   "over": -0.35,
+   "gap_se": 1.7
+  },
+  "1|2": {
+   "n": 889,
+   "iv": 28.9,
+   "moved": 27.5,
+   "over": -0.02,
+   "gap_se": 1.8
+  },
+  "1|3": {
+   "n": 1093,
+   "iv": 31.3,
+   "moved": 31.1,
+   "over": -0.09,
+   "gap_se": 2.0
+  },
+  "1|4": {
+   "n": 1258,
+   "iv": 36.4,
+   "moved": 32.4,
+   "over": 0.27,
+   "gap_se": 2.7
+  },
+  "2|0": {
+   "n": 2745,
+   "iv": 23.1,
+   "moved": 25.2,
+   "over": -0.03,
+   "gap_se": 1.3
+  },
+  "2|1": {
+   "n": 1945,
+   "iv": 26.5,
+   "moved": 28.6,
+   "over": -0.03,
+   "gap_se": 1.3
+  },
+  "2|2": {
+   "n": 1902,
+   "iv": 28.7,
+   "moved": 29.1,
+   "over": 0.01,
+   "gap_se": 1.2
+  },
+  "2|3": {
+   "n": 2254,
+   "iv": 31.2,
+   "moved": 30.9,
+   "over": 0.28,
+   "gap_se": 1.1
+  },
+  "2|4": {
+   "n": 2096,
+   "iv": 36.4,
+   "moved": 33.0,
+   "over": -0.25,
+   "gap_se": 1.3
+  }
+ },
+ "inside": 69.4,
+ "last_days": {
+  "stock_expiries": 5957,
+  "days_left": 7,
+  "walls": {
+   "call1": {
+    "n": 3037,
+    "beyond": 15.9,
+    "chance": 15.9,
+    "median_away": 4.7,
+    "se": 3.1
+   },
+   "call2": {
+    "n": 2915,
+    "beyond": 12.0,
+    "chance": 10.4,
+    "median_away": 4.5,
+    "se": 1.0
+   },
+   "put1": {
+    "n": 3037,
+    "beyond": 21.4,
+    "chance": 21.3,
+    "median_away": 3.4,
+    "se": 4.4
+   },
+   "put2": {
+    "n": 2915,
+    "beyond": 23.8,
+    "chance": 22.5,
+    "median_away": 3.3,
+    "se": 3.7
+   }
+  },
+  "pain": {
+   "1": {
+    "n": 2629,
+    "nearer": 45.0,
+    "se": 4.2
+   },
+   "2": {
+    "n": 2561,
+    "nearer": 42.2,
+    "se": 2.8
+   }
+  },
+  "inside": 71.5
+ }
+}

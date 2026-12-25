@@ -583,6 +583,28 @@
 </div>
 {% endif %}
 
+{% if odds_bands %}
+<div class="bg-white border border-line mb-6" data-scan-odds>
+  <div class="px-4 lg:px-6 py-3 border-b border-line text-xs tracking-widest text-ink-faint uppercase">What followed a Momentum score, 2015 to 2026</div>
+  <div class="overflow-x-auto"><table class="w-full text-sm tabular-nums"><thead class="text-[10px] tracking-normal lg:tracking-widest text-ink-faint uppercase border-b border-line"><tr><th class="text-left px-3 lg:px-6 py-2">Score</th>{% for a in odds_bands[0].ahead %}<th class="text-right px-1 lg:px-2 py-2 last:pr-3 lg:last:pr-6">{{ a.months }} month{{ 's' if a.months > 1 }}</th>{% endfor %}</tr></thead><tbody>
+  {% for b in odds_bands %}<tr class="border-b border-line last:border-0"><th scope="row" class="text-left px-3 lg:px-6 py-2 font-semibold">{{ b.band }}</th>{% for a in b.ahead %}<td class="text-right px-1 lg:px-2 py-2 last:pr-3 lg:last:pr-6">{{ a.up | round(0) | int }} <span class="text-xs text-ink-faint">({{ a.up_all | round(0) | int }})</span></td>{% endfor %}</tr>{% endfor %}
+  </tbody></table></div>
+  <p class="px-4 lg:px-6 py-2 text-xs text-ink-faint border-t border-line">Of 100 stocks above their 200-day average with that score, how many were higher later; in brackets, of all 191 studied stocks on the same days.{% if scan_mode != 'nifty200_momentum' %} <b>The picks on this page are {{ segments[scan_mode] }}'s: this table is not about their scores.</b>{% endif %} The score sorts by a few in 100 only. Counted on companies that are still large today, so all figures flatter. Display only.</p>
+</div>
+{% endif %}
+
+{% if funnel %}
+<div class="bg-white border border-line mb-6" data-scan-funnel>
+  <div class="px-4 lg:px-6 py-3 border-b border-line text-xs tracking-widest text-ink-faint uppercase">What each check left out, newest rotation pass of each segment</div>
+  <div class="overflow-x-auto"><table class="w-full text-sm tabular-nums"><thead class="text-[10px] tracking-normal lg:tracking-widest text-ink-faint uppercase border-b border-line"><tr><th class="text-left px-3 lg:px-6 py-2">Segment</th><th class="text-right px-1 lg:px-2 py-2">Scored</th><th class="text-right px-1 lg:px-2 py-2">At the floor</th><th class="text-right px-1 lg:px-2 py-2">Picks</th><th class="text-right pl-1 pr-3 lg:px-6 py-2">Bought</th></tr></thead><tbody>
+  {% for x in funnel %}<tr class="align-top" data-scan-funnel-row="{{ x.label }}"><th scope="row" class="text-left px-3 lg:px-6 py-2 font-semibold whitespace-nowrap">{{ x.label }}<div class="font-normal text-xs text-ink-faint">{{ x.at | ist }}</div></th>
+    {% if x.error %}<td colspan="4" class="px-2 py-2 text-xs text-red-700">The pass failed: {{ x.error }}</td>{% else %}<td class="text-right px-1 lg:px-2 py-2">{{ '{:,}'.format(x.scanned) }}</td><td class="text-right px-1 lg:px-2 py-2">{{ x.above }}<div class="text-xs text-ink-faint">{{ x.floor | num }}</div></td><td class="text-right px-1 lg:px-2 py-2">{{ x.picks }}</td><td class="text-right pl-1 pr-3 lg:px-6 py-2 font-semibold">{{ x.opened }}</td>{% endif %}</tr>
+  <tr class="border-b border-line last:border-0"><td colspan="5" class="px-3 lg:px-6 pb-3 text-xs text-ink-soft" data-scan-funnel-left="{{ x.label }}">{% if x.left or x.more %}Left out: {% for why, n in x.left %}{{ n }} {{ why }}{{ ' · ' if not loop.last or x.more }}{% endfor %}{% if x.more %}{{ x.more }} for other reasons{% endif %}.{% elif not x.error %}Nothing was left out by a check.{% endif %}{% if x.unscored %} {{ '{:,}'.format(x.unscored) }} more were not scored: no usable 5-minute prices.{% endif %}</td></tr>{% endfor %}
+  </tbody></table></div>
+  <p class="px-4 lg:px-6 py-2 text-xs text-ink-faint border-t border-line">From the 09:20 and 14:30 rotations and their repeats. The 5-minute Intraday pass, the Scan button and a strategy batch are not in it. Ocean's picks count in the pass that found them.</p>
+</div>
+{% endif %}
+
 {% if v_summary.count %}
 <div class="bg-white border border-line mb-6">
   <div class="px-4 lg:px-6 py-4 border-b border-line flex flex-wrap items-center justify-between gap-2">
@@ -600,7 +622,7 @@
   <div class="overflow-x-auto">
   <table class="w-full text-sm">
     <thead class="text-[10px] tracking-widest text-ink-faint uppercase border-b border-line">
-      <tr><th class="text-left px-4 lg:px-6 py-2 whitespace-nowrap">Ticker</th><th class="text-right px-4 py-2 whitespace-nowrap">Score</th>
+      <tr><th class="text-left px-4 lg:px-6 py-2 whitespace-nowrap">Ticker</th><th class="text-left px-4 py-2 whitespace-nowrap">Skipped on</th><th class="text-right px-4 py-2 whitespace-nowrap">Score</th>
           <th class="text-right px-4 py-2 whitespace-nowrap">Entry ₹</th><th class="text-right px-4 py-2 whitespace-nowrap">Now ₹</th>
           <th class="text-right px-4 py-2 whitespace-nowrap">Virtual P&amp;L</th><th class="text-left px-4 py-2 whitespace-nowrap">Status</th>
           <th class="text-left px-4 lg:px-6 py-2 whitespace-nowrap">Why skipped</th></tr>
@@ -609,6 +631,7 @@
       {% for v in vbook %}
       <tr class="border-b border-line last:border-0">
         <td class="px-4 lg:px-6 py-2 font-semibold whitespace-nowrap">{{ v.ticker }}</td>
+        <td class="px-4 py-2 text-xs whitespace-nowrap">{{ (v.first_seen or '—')[:10] }}</td>
         <td class="px-4 py-2 tabular-nums text-right whitespace-nowrap">{{ v.score }}</td>
         <td class="px-4 py-2 tabular-nums text-right whitespace-nowrap">₹{{ v.entry_px | inr(2) }}</td>
         <td class="px-4 py-2 tabular-nums text-right whitespace-nowrap">₹{{ v.last_px | inr(2) }}</td>
@@ -712,6 +735,7 @@
 {% endif %}
 
 
+{% if picks and user and user.role == 'owner' %}<p class="mb-3 text-sm"><!-- risk_sheet_picks_link_marker --><a class="underline font-semibold" href="/positions/risk#picks">⚖️ Risk of each pick</a>: rupees at the stop, the win rate it needs, charges and worst mornings.</p>{% endif %}
 {% if picks and slots %}
 <!-- ============ SLOT FUNNEL (owner's design: candidates sized to cash) ============ -->
 <div class="bg-white border border-line mb-4 px-4 lg:px-6 py-3 text-sm"><!-- slot_funnel_marker -->
@@ -782,8 +806,8 @@
       <tr class="border-b border-line last:border-0 {% if slots and loop.index > slots.divider_row %}opacity-50{% endif %}">
         <td class="px-3 lg:px-6 py-3 text-ink-faint whitespace-nowrap">{{ loop.index }}</td>
         <td class="px-3 lg:px-6 py-3 font-semibold whitespace-nowrap">{{ p.ticker }}{% if p.decision_id %}<a class="block text-xs font-normal underline" href="/decisions/{{ p.decision_id }}">Why selected or blocked</a>{% endif %}
-          <a href="/chart/{{ p.ticker }}" title="candle chart" class="ml-1 no-underline">📈</a>{% set pr = (pre_rise_on or {}).get(p.ticker) %}{% if pr %} <a href="/triggers/{{ p.ticker }}" class="ml-1 px-1.5 py-0.5 text-[10px] font-bold bg-violet-100 text-violet-800 no-underline" data-pre-rise-chip title="Pre-rise label from the last trigger pass (bars to {{ pr.asof }}): volume ignition with compression in the 5 sessions before it. Measured no better than chance; a label only, nothing is bought on it.">PRE-RISE</a>{% endif %}{{ nse_tag_list((nse_tags or {}).get(p.ticker)) }}</td>
-        <td class="px-3 lg:px-6 py-3 tabular-nums whitespace-nowrap {% if p.score is not none and p.score is number and p.score >= 75 %}font-bold{% endif %}">{% if p.score is not none and p.score is number %}{{ p.score | round(2) }}{% else %}—{% endif %}{% if watch and watch.labels.get(p.ticker) == 'watch' %} <span class="ml-1 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide bg-amber-50 text-amber-800 border border-amber-200" data-watch-label="watch" title="score from the watch floor {{ watch.floor | num }} up to the {{ watch.segment }} buy mark {{ watch.buy_floor | num }} — shown, never bought on the score alone">WATCH</span>{% endif %}</td>
+          <a href="/chart/{{ p.ticker }}" title="candle chart" class="ml-1 no-underline">📈</a>{% set pr = (pre_rise_on or {}).get(p.ticker) %}{% if pr %} <a href="/triggers/{{ p.ticker }}" class="ml-1 px-1.5 py-0.5 text-[10px] font-bold bg-violet-100 text-violet-800 no-underline" data-pre-rise-chip title="Pre-rise label from the last trigger pass (bars to {{ pr.asof }}): volume ignition with compression in the 5 sessions before it. Measured no better than chance; a label only, nothing is bought on it.">PRE-RISE</a>{% endif %}{{ nse_tag_list((nse_tags or {}).get(p.ticker)) }}{% set sg = (signals or {}).get(p.ticker) %}{% if sg %}<span class="block text-[10px] font-normal text-ink-faint whitespace-normal min-w-[9rem]" data-pick-signal title="{{ sg.name }}, on {{ sg.asof }}. Counted on 191 stocks from 2015 to 2026: over 20 trading days, starting within the next 10. Display only.">Signal: {{ '%.1f' % sg.hit if sg.hit < 10 else sg.hit | round(0) | int }} of 100 {{ sg.what }} (usually {{ '%.1f' % sg.usual if sg.usual < 10 else sg.usual | round(0) | int }})</span>{% endif %}</td>
+        <td class="px-3 lg:px-6 py-3 tabular-nums whitespace-nowrap {% if p.score is not none and p.score is number and p.score >= 75 %}font-bold{% endif %}">{% if p.score is not none and p.score is number %}{{ p.score | round(2) }}{% if beats and p.ticker in beats %}<span class="block text-[10px] font-normal text-ink-faint" title="Share of the other stocks this scan scored that have a lower score. Display only." data-beats>above {{ beats[p.ticker] | int }}%</span>{% endif %}{% else %}—{% endif %}{% if watch and watch.labels.get(p.ticker) == 'watch' %} <span class="ml-1 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide bg-amber-50 text-amber-800 border border-amber-200" data-watch-label="watch" title="score from the watch floor {{ watch.floor | num }} up to the {{ watch.segment }} buy mark {{ watch.buy_floor | num }} — shown, never bought on the score alone">WATCH</span>{% endif %}</td>
         <td class="px-3 lg:px-6 py-3 whitespace-nowrap text-xs"><!-- multi_formula_cell_marker -->
           {% set mf = p.multi %}
           {% if mf and mf.rows %}

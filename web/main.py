@@ -333,6 +333,13 @@ def healthz() -> dict:
                                            True))
     except Exception:
         pass
+    # Row U18: is "stop judged on the close" on (a switch that starts off)?
+    # One boolean from memory, own guard (probe path).
+    stop_on_close = None
+    try:
+        stop_on_close = bool(getattr(state.cfg(), "stop_on_close_enabled", False))
+    except Exception:
+        pass
     # Row S53: did the one-time stop reset run? Counts only (no names), read
     # from memory, own guard (probe path).
     stop_reset = None
@@ -368,6 +375,7 @@ def healthz() -> dict:
             "intraday_buying": intraday_buying,
             "daily_kill_switch": daily_kill_switch,
             "drawdown_deep_steps": drawdown_deep_steps,
+            "stop_on_close": stop_on_close,
             "stop_reset": stop_reset,
             "corporate_actions": corporate_actions,
             "build_commit": build_commit,

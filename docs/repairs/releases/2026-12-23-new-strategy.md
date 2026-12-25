@@ -114,3 +114,15 @@ or stop was saved between its test and the click. Breakage check of these fixes:
 A fifteenth, of those fixes again: 5 points, all fixed; none could lose money in ordinary use. The main ones: a save given up after 20 seconds could land later and undo a newer one,
 and on a very slow database the retry never finished. Breakage check: 16 of 16.
 Full suite pending.
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#295 squash-merged 01:36 IST 25 Dec 2026 under the owner's order of 24 Dec ("ship New strategy
+after S7 part 2 once all 12 checks pass"). The first run of its checks (head f81e50f, 00:12 IST 25 Dec) failed on one older
+test, `web/tests/test_startup_settings_2026_12_24.py::test_a_try_that_could_not_buy_is_not_used_up` (row S54, on main since
+PR #289): it took the date owed from the real clock and "today" from a clock fixed at 24 Dec, so it passed on 24 December
+India time only. The test was fixed in this PR (6ef01e4, test only). All 12 CI checks passed on 6ef01e4 at 01:35 IST; full
+local suite 6,512 passed on 25 Dec IST, in three parts and in GitHub's own order. Merged: write_error None, pending exports 0, no job running (after midnight, market closed). Main = `134e297a0b1b58b7fd635dc0a7e1e0112232d993`.
+Live 01:38 IST: `/healthz` `build_commit` = `134e297a0b1b58b7fd635dc0a7e1e0112232d993`, book save confirmed 01:37:54 IST by the new process,
+write_error None, pending exports 0. Runtime proof is the owner's first Run on the New strategy page and the first evening
+search at 18:52 IST.
