@@ -100,3 +100,10 @@ before a step of the unpacker ended the run without naming the day; a count and 
 
 On the final version: 18,509 replayed combinations of killed, sleeping and overlapping runs, no line lost; 105 steps broken on purpose, one at a
 time, every one noticed by a test.
+
+## Deployment
+
+PR damandamanaulakh-tech/MARS#298, all 12 CI checks passed on head `9133762`; merged 15:59 IST 25 Dec 2026 as main = `3f249c6ddbf745979f1ca1ae7381ae7170da6f59`, live 16:00 IST
+(`/healthz build_commit`, save 16:00:44 IST, write_error None, pending 0). `/healthz journal_files` then read `keep_days` 90, `first_removal` 2027-02-11,
+`last_run` null (no evening run since the start-up). Still to be seen on the live app: the 23:10 IST run of 25 Dec, which has nothing to remove, and the
+first removal, the evening of 11 Feb 2027.
