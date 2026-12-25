@@ -240,7 +240,12 @@ def test_the_result_is_stored_and_journaled_whichever_way_it_goes(live, monkeypa
     rep = sc.run_drill("monthly")
     assert rep["ok"] and live.docs[sc.DRILL_DOC]["last_ok"] == rep["at"]
     assert live.p.decision_journal[-1]["action"] == "RESTORE_TEST_PASSED" and "455 records" in live.p.decision_journal[-1]["why"]
-    assert "the journal of 2026-12-22" in live.p.decision_journal[-1]["why"]
+    assert "run settings, and the journal of 2026-12-22" in live.p.decision_journal[-1]["why"]        # no file of old refusals yet
+    monkeypatch.setattr(sc, "restore_test", lambda *a, real=sc.restore_test: (lambda r: {**r, "collections": [
+        {**c, "records": 1} if c["name"] == "journal_file_parts" else c for c in r["collections"]]})(real(*a)))
+    sc.run_drill("monthly")
+    assert "run settings, the newest file of old scan refusals and the journal of" in live.p.decision_journal[-1]["why"]
+    rep = {**rep, "at": live.docs[sc.DRILL_DOC]["last_ok"]}
     monkeypatch.setattr(sc, "restore_test", lambda *a: 1 / 0)
     bad = sc.run_drill("monthly")
     assert bad["ok"] is False and live.docs[sc.DRILL_DOC]["last_ok"] == rep["at"] and live.docs[sc.DRILL_DOC]["last"]["error"].startswith("ZeroDivisionError")

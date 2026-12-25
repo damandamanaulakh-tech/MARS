@@ -64,8 +64,9 @@ None. No trading rule, holding or order reads these lines.
 - MongoDB reuses the freed space but does not give it back to the disk, so the figure Atlas bills by does not shrink.
 - A stock a scan refused and the owner then bought by hand: the buy keeps its own full record, but the scan's line it points to
   (`selection_reference`) moves to the file with the others, and its page then says where it is.
-- A file harmed between its check and the end of the removal is the one case in which lines can be lost; the app then says how many are still in
-  the journal, and the way back is a copy of the file or the database's own backup. A checked day whose file is harmed stays as it is until then.
+- A file harmed between its check and the end of the removal is the one case in which a run can lose lines (a finished file harmed later is what
+  the monthly reading looks for). The app then says how many lines the file had and how many of that day are in the journal; the way back is a copy
+  of the file or the database's own backup. A checked day whose file is harmed stays as it is until then, and Reports names it as the next day.
 - A run that ends at the wrong moment while starting a day again can leave the pieces of the abandoned file behind, up to 5 MB; nothing reads or
   clears them.
 - A line that reaches the archive more than 90 days late (a spill file replayed months afterwards) stays in the journal.
@@ -75,7 +76,7 @@ None. No trading rule, holding or order reads these lines.
 
 ## Tests
 
-`web/tests/test_journal_files_2026_12_25.py` (84), on a small stand-in in CI and, with `SB_TEST_MONGO` set, the same 84 on a real MongoDB 8, alone
+`web/tests/test_journal_files_2026_12_25.py` (97), on a small stand-in in CI and, with `SB_TEST_MONGO` set, the same 97 on a real MongoDB 8, alone
 and as a replica set; `web/tests/test_storage_care_2026_12_23.py` (22, one new).
 
 ## Independent review (25 Dec, two rounds: losing a line, living inside the app, is every sentence true; then the steps and the words again; a skeptic each time)
@@ -92,3 +93,10 @@ The second round replayed 19,000 more combinations (killed, sleeping, up to four
 corrected version and lost nothing. Its points, all fixed or stated as limits: one day that cannot be done held up all later days and the reading
 again; a finding could go untold or be told every evening; a harmed first piece stopped the run without naming the day; the page calmed the owner
 when lines of a harmed file were gone; the test that lists every removal call did not count them.
+
+A last look at that version found nothing that loses a line, and nine small points, fixed: a stuck day that was never told when the app ended at the
+wrong moment, or told again whenever another day joined it; a copy that lost its turn in the middle of a day went on to the next; harmed text just
+before a step of the unpacker ended the run without naming the day; a count and a date range that could mislead.
+
+On the final version: 18,509 replayed combinations of killed, sleeping and overlapping runs, no line lost; 105 steps broken on purpose, one at a
+time, every one noticed by a test.

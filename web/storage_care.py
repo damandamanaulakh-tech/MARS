@@ -239,10 +239,11 @@ def run_drill(where: str) -> dict:
         db.save_settings({"last": rep, **({"last_ok": at.isoformat()} if rep["ok"] else {})}, doc_id=DRILL_DOC)
         p = state.portfolio()
         n = sum(c["records"] for c in rep["collections"])
+        old_files = "the newest file of old scan refusals " if any(c["name"] == "journal_file_parts" and c["records"] for c in rep["collections"]) else ""
         day = next((c["part"] for c in rep["collections"] if c["name"] == "journal_archive"), "")
         p.decision_journal.append({
             "ts": at.isoformat(), "action": "RESTORE_TEST_PASSED" if rep["ok"] else "RESTORE_TEST_FAILED", "where": where,
-            "why": (f"A copy of {n:,} records (the book, closed trades and their evidence, decision records, run settings, the newest file of old scan refusals and "
+            "why": (f"A copy of {n:,} records (the book, closed trades and their evidence, decision records, run settings, {old_files}and "
                     f"{'no journal line: ' + day if day == 'no full day yet' else 'the journal of ' + day}) "
                     "was written to a file, loaded into a separate test database and compared: every record came back the same. "
                     "The test database was removed." if rep["ok"] else

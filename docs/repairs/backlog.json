@@ -7175,7 +7175,7 @@
     "impact": "None on trading; at that rate about 15 GB a year on the database.",
     "source_severity": "MEDIUM",
     "source_status": "Owner decision 25 Dec 2026 (row S57, from D11)",
-    "updated_state": "BUILT_REVIEW_PENDING",
+    "updated_state": "BUILT_REVIEWED",
     "review_note": "",
     "draft_state": "BUILT",
     "proposed_fix": "web/journal_files.py: every evening the scan refusals of the day that is more than 90 full days old are written to a compressed file kept in the database, the file is compared with the journal byte for byte, and only then those lines leave the journal; a monthly download on Reports. First day to go: 12 Nov 2026, on 11 Feb 2027.",
@@ -7190,7 +7190,7 @@
     "workflow": "IN_PROGRESS",
     "assignee": "Claude",
     "fix_commit": "",
-    "test_result": "",
+    "test_result": "97 tests of its own (stand-in, real MongoDB 8, replica set); 105 of 105 deliberate breakages noticed; 18,509 replayed combinations of killed, sleeping and overlapping runs without a lost line; three independent review rounds.",
     "deployment_revision": "",
     "source_sheet": "",
     "source_row": "S57"
